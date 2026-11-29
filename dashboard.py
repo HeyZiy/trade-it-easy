@@ -323,6 +323,14 @@ class Handler(BaseHTTPRequestHandler):
             self.respond((APP_ROOT / "dashboard" / "settings.html").read_bytes(), "text/html; charset=utf-8")
         elif self.path == TIMING_URL or re.fullmatch(TIMING_URL + r"/[0-9]{6}", self.path):
             self.respond((APP_ROOT / "dashboard" / "timing.html").read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/research/rotation":
+            self.send_response(302)
+            self.send_header("Location", "/research/rotation/")
+            self.end_headers()
+        elif self.path == "/research/rotation/":
+            self.respond((APP_ROOT / "dashboard/rotation/index.html").read_bytes(), "text/html; charset=utf-8")
+        elif re.fullmatch(r"/research/rotation/(?:rotation\.css|(?:history|holdings|candles|time)\.js)", self.path):
+            self.serve_asset(APP_ROOT / "dashboard/rotation" / Path(self.path).name)
         elif self.path == TIMING_API or self.path.startswith(TIMING_API + "/"):
             self.read_timing()
         elif self.path.startswith("/assets/") and Path(self.path).suffix in ASSET_TYPES:

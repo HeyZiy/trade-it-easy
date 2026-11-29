@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>跨资产轮动 · 持仓轨迹</title>
+<link rel="stylesheet" href="rotation.css">
+<script defer src="history.js"></script>
+<script defer src="holdings.js"></script>
+<script defer src="candles.js"></script>
+<script defer src="time.js"></script>
+</head>
+<body><main><header><p><a href="/" id="workbench">交易工作台</a>　/　策略研究</p><h1>跨资产轮动 · 持仓轨迹</h1><p>收盘信号，次日开盘模拟换仓　·　2016.01 — 2026.09</p></header>
+<div class="toolbar"><div class="datewindow"><label>从 <input type="date" id="dateFrom" aria-label="可视起始日期"></label><label>至 <input type="date" id="dateTo" aria-label="可视结束日期"></label></div>
+<details id="jump"><summary>快速定位</summary><div><label>年份<select id="year"></select></label><label>范围<select id="quarter"><option value="0">全年</option><option value="1">一季度</option><option value="2">二季度</option><option value="3">三季度</option><option value="4">四季度</option></select></label><button class="ctl" id="jumpPeriod">定位</button><button class="ctl" id="allTime">全部历史</button></div></details>
+<label>定位持仓<select id="asset"></select></label><div class="tabs"><button id="chartTab">持仓时间带</button><button id="listTab">换仓记录</button></div></div>
+<div class="layout">
+<div class="rail"><section class="card ledger" id="ledger"><div class="charthead"><h2 id="chartTitle">持仓时间带</h2><div class="legend" id="legend"></div></div><div class="scroll" id="visual"></div><p class="hint" id="hint"></p></section><aside class="card side" id="side" aria-live="polite"></aside></div>
+<section class="card compare" id="compare" aria-labelledby="compareTitle">
+<div class="comparehead"><h2 id="compareTitle">换仓 K 线对照</h2><div id="eventMode" class="switch"><button data-mode="entry">看建仓</button><button data-mode="exit">看退出</button></div></div>
+<p id="compareEmpty" class="empty" hidden>所选范围没有持仓可对照。</p>
+<div id="compareBody"><div class="tradehead"><div class="tradeDate" id="tradeDate"></div><h3 id="pairTitle"></h3><label id="pairLabel" hidden><span id="pairLabelText"></span><select id="partner"></select></label></div>
+<div class="chartkey"><span><i class="keyUp"></i>阳线</span><span><i class="keyDown"></i>阴线</span><span><i class="keyHeld"></i>模拟持有期</span><span class="unit">两图同尺度 · 换仓日开盘 = 0%</span></div>
+<div id="candlePlot" tabindex="0" aria-label="联动行情图。滚轮或双指缩放，拖动平移，左右键查看日行情。"></div>
+<div class="time-tools"><div><span id="windowCaption"></span><span class="gesture-tip">滚轮或双指缩放 · 拖动平移</span></div><div><button id="zoomOut" aria-label="缩小时间轴">−</button><button id="zoomIn" aria-label="放大时间轴">＋</button><button id="fitTrade">回到本次换仓</button></div></div>
+<div class="readout"><b id="cursorDate"></b><div id="quotes"></div></div>
+<div class="results"><div class="resulthead"><h3 id="resultTitle">换仓后，谁走得更好？</h3><label>比较区间 <select id="horizon"><option value="holding">至新仓退出</option><option value="5">至第 5 个交易日</option><option value="20">至第 20 个交易日</option><option value="60">至第 60 个交易日</option><option value="visible">当前可视区间</option></select></label></div>
+<div id="resultStats"></div><p id="resultNote"></p></div>
+<a class="back" href="#ledger">返回持仓时间带 ↑</a></div></section></div>
+<p class="method">历史模拟 · 按本次研究的 16 只基金回放。区间涨跌用复权价计算，未扣费用。持续持有的标的即使调整份额，也合并为同一段。</p></main>
+</body>
+</html>
