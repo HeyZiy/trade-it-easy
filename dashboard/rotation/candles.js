@@ -128,7 +128,7 @@ function drawCandles(){
     const y=value=>bottom-(((value/base-1)*100-lo)/(hi-lo))*plotHeight;
     const [score,rank]=d.eventScores[p.at][c];
     label(5,top-13,role+'  '+d.names[c],{'font-size':13,'font-weight':650,fill:'#203a30'});
-    const sig=score===null?'无有效分数':('动量 '+score.toFixed(2)+' · '+(rank?'合格第 '+rank+' 名':'未入围'));
+    const sig=score===null?'无有效分数':('斜率 '+(score*100).toFixed(3)+'%/日 · '+(rank?'合格第 '+rank+' 名':'未入围'));
     label(right,top-13,shortDate(p.at-1)+' 收盘  '+sig,{'text-anchor':'end'});
     const holdLeft=Math.max(left,x(ep.a)-dx/2),holdRight=Math.min(right,x(ep.b??dates.length)-dx/2);
     if(holdRight>holdLeft)element(svg,'rect',{x:holdLeft,y:top,width:holdRight-holdLeft,height:plotHeight,fill:'#e8f2e8'});

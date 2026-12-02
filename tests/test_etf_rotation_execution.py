@@ -73,7 +73,7 @@ def test_rotation_uses_eastmoney_only_for_unusable_amazingdata_series(monkeypatc
     healthy = "510500"
 
     invalid = {
-        "short": primary.tail(24),
+        "short": primary.tail(rotation.LOOKBACK_DAYS - 1),
         "stale": primary.iloc[:-1],
         "bad_close": primary.assign(hfq_close=primary.hfq_close.mask(primary.index == 24)),
         "duplicate": pd.concat([primary, primary.tail(1)]),
@@ -125,10 +125,12 @@ def test_rotation_signal_requires_qualified_backup_and_live_quote(monkeypatch, b
     monkeypatch.setattr(rotation, "fetch_prices", lambda codes: {
         requested: 10. for requested in codes if requested == healthy or has_quote
     })
+    short = full.tail(rotation.LOOKBACK_DAYS - 1)
     monkeypatch.setattr("data_provider.bars.get_etf_daily_em",
-                        lambda requested, end_date: full if requested == healthy else full.tail(24))
+                        lambda requested, end_date: full if requested == healthy else short)
     monkeypatch.setattr(client, "is_configured", lambda: True)
-    monkeypatch.setattr(market, "fetch_etf_hfq_bars", lambda *args, **kw: {code: full if backup_ok else full.tail(23)})
+    backup = full if backup_ok else short
+    monkeypatch.setattr(market, "fetch_etf_hfq_bars", lambda *args, **kw: {code: backup})
 
     pool = [(requested, requested, "国内权益") for requested in (code, healthy)]
     rows, prices, diag = rotation.rotation_snapshot(decision, pool=pool)

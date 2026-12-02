@@ -1,11 +1,11 @@
-"""ETF/LOF 跨资产趋势轮动，聚宽分钟频率单文件策略。"""
+"""聚宽跨资产轮动：20 日等权对数斜率，严格正值准入。"""
 
 from jqdata import *
+import builtins
 import math
 import numpy as np
 
-MOMENTUM_WINDOWS = (15, 20, 25, 30)
-LOOKBACK_DAYS = max(MOMENTUM_WINDOWS)
+LOOKBACK_DAYS = 20
 TARGET_COUNT = 2
 COMMISSION = 0.0002
 MIN_COMMISSION = 5.0
@@ -48,20 +48,12 @@ def reset_statistics(total_value):
     g.stats_last_total_value = float(total_value)
 
 
-def weighted_trend_score(prices):
+def equal_weight_trend_score(prices):
     log_prices = np.log(prices)
-    days = np.arange(len(prices))
-    weights = np.linspace(1, 2, len(prices))
-    slope, intercept = np.polyfit(days, log_prices, 1, w=weights)
-    effective_weights = weights ** 2
-    mean_log_price = np.average(log_prices, weights=effective_weights)
-    ss_total = np.sum(effective_weights * (log_prices - mean_log_price) ** 2)
-    if ss_total <= 0:
-        return 0.0
-    residuals = log_prices - (slope * days + intercept)
-    ss_residual = np.sum(effective_weights * residuals ** 2)
-    r_squared = np.clip(1 - ss_residual / ss_total, 0.0, 1.0)
-    return math.expm1(slope * 250) * r_squared
+    days = np.arange(len(prices), dtype=float)
+    centered_days = days - days.mean()
+    return float(np.dot(centered_days, log_prices - log_prices.mean()) /
+                 np.dot(centered_days, centered_days))
 
 
 def affordable_shares(cash, price):
@@ -86,7 +78,7 @@ class EtfRotationStrategy:
             '513100.XSHG',  # 纳指100（海外科技）
             '159920.XSHE',  # 恒生ETF（港股宽基）
             '513520.XSHG',  # 日经225（日本权益）
-            '513030.XSHG',  # 德国DAX（德国权益，欧洲的部分代表）
+            '159561.XSHE',  # 德国ETF嘉实
 
             # 商品
             '518880.XSHG',  # 黄金（避险+通胀）
@@ -94,8 +86,10 @@ class EtfRotationStrategy:
             '159985.XSHE',  # 豆粕期货ETF（农业单品种，不代表全部农产品）
 
             # 利率
-            '511090.XSHG',  # 30年国债（久期）
-            '511010.XSHG',  # 5年期国债（有久期风险，不是现金）
+            '511220.XSHG',  # 城投债ETF海富通
+
+            # 可转债
+            '511380.XSHG',  # 可转债ETF博时
 
             '501018.XSHG',  # 南方原油：QDII-FOF-LOF，境外原油基金暴露
         ]
@@ -110,10 +104,7 @@ class EtfRotationStrategy:
             prices = np.append(closes, float(last_price))
             if not np.isfinite(prices).all() or np.any(prices <= 0):
                 return np.nan
-            if np.any(prices[-3:] / prices[-4:-1] < 0.95):
-                return 0.0
-            scores = [weighted_trend_score(prices[-(window + 1):]) for window in MOMENTUM_WINDOWS]
-            return float(np.mean(scores))
+            return equal_weight_trend_score(prices)
         except (KeyError, ValueError, TypeError, OverflowError):
             return np.nan
 
@@ -121,7 +112,7 @@ class EtfRotationStrategy:
         scores = {}
         for code in self.etf_pool:
             score = self.calculate_momentum_score(code, quotes[code].last_price)
-            if math.isfinite(score) and 0 < score < 5:
+            if math.isfinite(score) and score > 0:
                 scores[code] = score
         return sorted(scores, key=lambda code: (-scores[code], code))
 
@@ -137,7 +128,7 @@ class EtfRotationStrategy:
         exits = held - target_set
         for code in sorted(exits):
             order_target(code, 0)
-        if not targets or any(self.position_shares(portfolio, code) for code in exits):
+        if not targets or builtins.any(self.position_shares(portfolio, code) for code in exits):
             return
 
         allocation = portfolio.total_value / len(targets)

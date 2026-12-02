@@ -225,25 +225,48 @@ def scores_of(world):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def cross_asset_script():
+def cross_asset_script(monkeypatch):
+    jqdata = sys.modules['jqdata']
+    monkeypatch.setattr(jqdata, 'any', np.any, raising=False)
+    script_path = ROTATION_SCRIPT
     namespace = {}
-    exec(compile(ROTATION_SCRIPT.read_text(encoding='utf-8'), str(ROTATION_SCRIPT), 'exec'), namespace)
+    exec(compile(script_path.read_text(encoding='utf-8'), str(script_path), 'exec'), namespace)
     return namespace
 
 
-def test_cross_asset_pool_and_scores_match_account(cross_asset_script):
-    from src.etf.rotation import ensemble_score
-    from src.portfolio_config import example
+def test_cross_asset_platform_and_replay_use_same_pool(cross_asset_script):
+    from research.studies.rotation.build_replay import POOL
+
+    platform_pool = cross_asset_script['EtfRotationStrategy']().etf_pool
+    assert [symbol.split('.', 1)[0] for symbol in platform_pool] == list(POOL)
+
+
+def test_cross_asset_scores_match_account(cross_asset_script):
+    from src.etf.rotation import trend_slope
 
     strategy = cross_asset_script['EtfRotationStrategy']()
-    assert [code.split('.')[0] for code in strategy.etf_pool] == [
-        member['code'] for member in example()['rotation']['pool']]
     closes = np.r_[np.linspace(1, 1.3, 14), np.linspace(1.29, 1.4, 16)]
     history = pd.DataFrame({'close': closes})
     cross_asset_script['attribute_history'] = lambda *args, **kwargs: history
     score = strategy.calculate_momentum_score(strategy.etf_pool[0], 1.42)
-    assert score == pytest.approx(ensemble_score(closes, 1.42))
-    assert strategy.calculate_momentum_score(strategy.etf_pool[0], 1.3) == 0.0
+    assert score == pytest.approx(trend_slope(closes, 1.42))
+    assert strategy.calculate_momentum_score(strategy.etf_pool[0], 1.3) == pytest.approx(
+        trend_slope(closes, 1.3))
+
+
+def test_cross_asset_places_first_orders_when_jqdata_shadows_any(cross_asset_script):
+    strategy = cross_asset_script['EtfRotationStrategy']()
+    quotes = {'511220.XSHG': NS(last_price=100.0), '513500.XSHG': NS(last_price=1.228)}
+    portfolio = NS(positions={}, available_cash=100000.0, total_value=100000.0)
+    orders = []
+    cross_asset_script['get_current_data'] = lambda: quotes
+    cross_asset_script['order'] = lambda code, shares: orders.append((code, shares))
+    strategy.rank_and_filter = lambda quotes: list(quotes)
+    cross_asset_script['g'] = NS(strategy=strategy)
+
+    cross_asset_script['trade_handler'](NS(portfolio=portfolio))
+
+    assert orders == [('511220.XSHG', 400), ('513500.XSHG', 40700)]
 
 
 @pytest.mark.parametrize('blocked_exit', [False, True])

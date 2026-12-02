@@ -11,16 +11,13 @@ import pandas as pd
 
 from data_provider.etf import EtfBars, etf_daily_bars
 from data_provider.security_names import security_name
-from src.etf.momentum import DIVE_RATIO, EtfOrder, weighted_trend_score
+from src.etf.momentum import EtfOrder
 from src.mx.executor import floor_lot
 from src.trading_calendar import latest_trading_day_on_or_before
 
 
-MOMENTUM_WINDOWS = (15, 20, 25, 30)
-LOOKBACK_DAYS = max(MOMENTUM_WINDOWS)
+LOOKBACK_DAYS = 20
 TARGET_COUNT = 2
-SCORE_LOW = 0.0          # 合格下限（严格大于）
-SCORE_HIGH = 5.0         # 合格上限（严格小于）
 STALE_DAYS = 10          # 交易日历不可用时：最后日线距今 > N 自然日 → 剔除
 
 ACCOUNT = "etf_rotation"
@@ -46,7 +43,7 @@ class RotationRow:
     group: str
     close: float          # 最近一根已完成日线的复权收盘（锚定最新原始价）
     price: float          # 实时报价；缺失时收盘价仅供截面展示，入口不执行
-    score: float          # 动量评分；数据不足/非法为 nan，跳水为 0
+    score: float          # 对数价格回归斜率；数据不足或非法为 nan
     eligible: bool = False
     rank: int = 0         # 合格候选内排名（1 = 最强）；不合格为 0
 
@@ -54,24 +51,23 @@ class RotationRow:
 # ── 判定核（零 I/O）──
 
 
-def ensemble_score(closes: Sequence[float], last_price: float) -> float:
+def trend_slope(closes: Sequence[float], last_price: float) -> float:
+    """20 根已完成日线加当日价格，返回等权对数价格回归斜率。"""
     prices = [*closes[-LOOKBACK_DAYS:], last_price]
     if len(prices) != LOOKBACK_DAYS + 1 or not all(
             math.isfinite(price) and price > 0 for price in prices):
         return math.nan
-    if any(current / previous < DIVE_RATIO
-           for previous, current in zip(prices[-4:-1], prices[-3:])):
-        return 0.0
-    try:
-        return math.fsum(weighted_trend_score(prices[-(window + 1):])
-                         for window in MOMENTUM_WINDOWS) / len(MOMENTUM_WINDOWS)
-    except OverflowError:
-        return math.nan
+
+    center = LOOKBACK_DAYS / 2
+    origin = math.log(prices[0])
+    numerator = math.fsum((i - center) * (math.log(price) - origin)
+                          for i, price in enumerate(prices))
+    return numerator / sum((i - center) ** 2 for i in range(len(prices)))
 
 
 def is_eligible(score: float) -> bool:
-    """合格候选：有限分且 0 < score < 5（严格两端）。"""
-    return math.isfinite(score) and SCORE_LOW < score < SCORE_HIGH
+    """合格候选：斜率有限且严格为正。"""
+    return math.isfinite(score) and score > 0.0
 
 
 def affordable_shares(cash: float, price: float) -> int:
@@ -93,9 +89,9 @@ def affordable_shares(cash: float, price: float) -> int:
 def _prepare_bars(df: pd.DataFrame, decision_date: date,
                   prev_trading_day: Optional[date]) -> Tuple[Optional[List[float]],
                                                             Optional[float], str]:
-    """单只日线 → (30 根已完成收盘, 当日 bar 收盘 fallback, 跳过原因)。
+    """单只日线 → (20 根已完成收盘, 当日 bar 收盘 fallback, 跳过原因)。
 
-    决策日当天的 bar 不进历史窗口（研究线用 30 根此前日线 + 当日现价）；
+    决策日当天的 bar 不进历史窗口（研究线用 20 根此前日线 + 当日现价）；
     若供应商日线盘中已包含当日 bar，其收盘作为现价缺失时的回退。
     日历可用时严格要求最后一根历史 bar = 上一交易日（与聚宽 skip_paused=False
     下缺行即 NaN 的口径一致）；日历不可用时退化为自然日陈旧检查。
@@ -117,8 +113,8 @@ def _prepare_bars(df: pd.DataFrame, decision_date: date,
                                            and intraday_close > 0):
         intraday_close = None
 
-    # 只有 30 个历史点可进入打分；交易日历可用时还要求最后一根就是上一交易日。
-    # 先按"上一交易日"截断，再检查短缺，避免把更早的历史补成 30 根。
+    # 只有 20 个历史点可进入打分；交易日历可用时还要求最后一根就是上一交易日。
+    # 先按"上一交易日"截断，再检查短缺，避免把更早的历史补成 20 根。
     if prev_trading_day is not None:
         history = history[history.index <= pd.Timestamp(prev_trading_day)]
     if len(history) < LOOKBACK_DAYS:
@@ -157,7 +153,7 @@ def build_rows(bars: Dict[str, pd.DataFrame], prices: Dict[str, float], *,
         if not (math.isfinite(price) and price > 0):
             price = intraday_close if intraday_close is not None else tail[-1]
             realtime_missing += 1
-        score = ensemble_score(tail, price)
+        score = trend_slope(tail, price)
         rows.append(RotationRow(code=code, name=name, group=group,
                                 close=tail[-1], price=price, score=score))
 

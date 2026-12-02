@@ -7,13 +7,13 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-from src.etf.rotation import LOOKBACK_DAYS, TARGET_COUNT, ensemble_score, is_eligible
+from src.etf.rotation import LOOKBACK_DAYS, TARGET_COUNT, trend_slope, is_eligible
 
 
 ROOT = Path(__file__).resolve().parents[3]
 START = "2016-01-04"
 END = "2026-09-30"
-# The historical sample uses the pool selected for this study, including 159561 for Germany.
+# Fixed pool for the historical replay, matching the JoinQuant script.
 POOL = {
     "510300": ("沪深300", "国内权益"),
     "159915": ("创业板", "国内权益"),
@@ -28,8 +28,8 @@ POOL = {
     "518880": ("黄金", "商品"),
     "159980": ("有色金属", "商品"),
     "159985": ("豆粕", "商品"),
-    "511090": ("30年国债", "利率"),
-    "511010": ("5年国债", "利率"),
+    "511220": ("城投债", "利率"),
+    "511380": ("可转债", "可转债"),
     "501018": ("南方原油", "商品"),
 }
 
@@ -61,14 +61,14 @@ def build_snapshot(directory):
         target, signal_scores = next_target, next_scores
         row = first + i
         scores = {
-            code: ensemble_score(prices[row - LOOKBACK_DAYS:row, j], prices[row, j])
+            code: trend_slope(prices[row - LOOKBACK_DAYS:row, j], prices[row, j])
             for j, code in enumerate(POOL)
         }
         ranked = sorted((c for c in POOL if is_eligible(scores[c])), key=lambda c: (-scores[c], c))
         ranks = {c: k for k, c in enumerate(ranked, 1)}
         next_target = set(ranked[:TARGET_COUNT])
         next_scores = {
-            c: [round(score, 5) if np.isfinite(score) else None, ranks.get(c)]
+            c: [round(score, 8) if np.isfinite(score) else None, ranks.get(c)]
             for c, score in scores.items()
         }
         if positions == target:

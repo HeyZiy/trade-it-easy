@@ -2,13 +2,9 @@
 """跨资产动量：判定核纯函数 + 入口台账闭环。
 
 规则单点（src/etf/rotation.py）：
-- 打分 = 30 根已完成日线收盘 + 当日现价共 31 点的对数价格加权回归
-  （w=linspace(1,2)）→ 年化 = exp(slope×250)−1，score = 年化 × 加权 R²；
-- 合格候选 0 < score < 5（严格两端）；近 3 个日环比任一 <0.95 记 0；
-- 单只全仓：空仓买合格第一名；持仓=第一名不动；否则先卖后买；
-  无合格候选清仓，空仓则持有现金；
-- 入口 etf_rotation.run：独立台账（account=etf_rotation），dry-run 不记账，
-  取数故障 fail-closed（不清仓、不记账）。
+- 20 根已完成日线收盘 + 当日现价，对数价格做等权回归，斜率为正才入围；
+- 按斜率排名持有前二，目标成员不变不交易；无合格候选则持有现金；
+- 数据故障 fail-closed（不清仓、不记账）。
 
 测试风格：纯函数优先、造数注入；
 入口集成用 tmp_path 独立台账，monkeypatch 截面取数，禁止真实网络。
@@ -22,7 +18,7 @@ import pytest
 from src.etf import rotation as rot
 from src.etf.rotation import (
     ACCOUNT, RotationRow,
-    affordable_shares, build_rows, is_eligible, ensemble_score,
+    affordable_shares, build_rows, is_eligible, trend_slope,
     plan_rotation, top_targets,
 )
 
@@ -34,8 +30,8 @@ END = PREV.isoformat()
 GEO_STEP = 1.001
 
 
-def _geo(n: int = 30, step: float = GEO_STEP, base: float = 10.0) -> list:
-    """严格几何级数收盘（对数价格共线 → 加权 R²=1）。"""
+def _geo(n: int = 20, step: float = GEO_STEP, base: float = 10.0) -> list:
+    """严格几何级数收盘（对数价格共线）。"""
     return [base * step ** k for k in range(n)]
 
 
@@ -75,84 +71,40 @@ def _position(code: str, count: int = 1000, price: float = 10.0,
             "market_value": count * price, "account": account}
 
 
-# ══════════════ ensemble_score：消费侧口径 ══════════════
-# 引擎公式直测见 tests/test_etf_momentum.py（趋势分单点，对拍测试已随之退役）。
+# ══════════════ 趋势斜率与准入 ══════════════
 
 class TestMomentumScore:
-    @pytest.mark.parametrize("step", [1.002, 1.001, 0.999])
-    def test_geometric_series_r2_one_matches_exp_formula(self, step):
-        """等比价格对数线性 → R²=1，分数精确等于 exp(slope×250)−1。"""
-        closes = _geo(30, step)
-        last = closes[-1] * step                    # 第 31 点继续等比
-        score = ensemble_score(closes, last)
-        assert score == pytest.approx(step ** 250 - 1.0, rel=1e-9)
+    def test_equal_weight_slope_uses_last_twenty_closes_despite_sharp_drop(self):
+        closes = _geo(20, step=1.02)
+        last = closes[-1] * 0.90
+        score = trend_slope([math.nan, *closes], last)
+        expected = math.log(1.02) + 10 * math.log(0.90 / 1.02) / 770
+        assert score == pytest.approx(expected)
 
-    def test_four_windows_include_the_current_price_and_average(self, monkeypatch):
-        samples = []
-
-        def score(prices):
-            samples.append(prices)
-            return len(prices)
-
-        closes = _geo()
-        current = closes[-1] * GEO_STEP
-        monkeypatch.setattr(rot, "weighted_trend_score", score)
-        assert ensemble_score(closes, current) == 23.5
-        assert samples == [closes[-window:] + [current] for window in (15, 20, 25, 30)]
+    @pytest.mark.parametrize("step", [1.002, 1.0, 0.999])
+    def test_geometric_series_returns_log_slope(self, step):
+        closes = _geo(20, step)
+        assert trend_slope(closes, closes[-1] * step) == pytest.approx(math.log(step))
 
     def test_insufficient_bars_returns_nan(self):
-        assert math.isnan(ensemble_score(_geo(29), 10.0))       # 29+1 < 31 点
-        assert math.isnan(ensemble_score([], 10.0))
-        # 边界：30 根历史 + 当日现价 = 31 点，够数
-        assert math.isfinite(ensemble_score(_geo(30), 10.0 * GEO_STEP ** 30))
+        assert math.isnan(trend_slope(_geo(19), 10.0))
+        assert math.isnan(trend_slope([], 10.0))
+        assert math.isfinite(trend_slope(_geo(20), 10.0 * GEO_STEP ** 20))
 
-    def test_nan_and_nonpositive_prices_return_nan(self):
-        closes = _geo(30)
-        for tail in (closes[:-1] + [float("nan")],   # 历史含 nan
-                     closes[:-1] + [0.0],            # 历史含 0
-                     closes[:-1] + [-1.0]):          # 历史含负价
-            assert math.isnan(ensemble_score(tail, closes[-1]))
-        for last in (float("nan"), 0.0, -3.0,
-                     float("inf"), float("-inf")):
-            assert math.isnan(ensemble_score(closes, last))
+    @pytest.mark.parametrize("price", [math.nan, 0.0, -1.0, math.inf, -math.inf])
+    def test_invalid_historical_or_current_price_returns_nan(self, price):
+        closes = _geo(20)
+        assert math.isnan(trend_slope(closes[:-1] + [price], closes[-1]))
+        assert math.isnan(trend_slope(closes, price))
 
-    def test_any_of_recent_3_days_dive_clears_to_zero(self):
-        """近 3 个日环比（今日、昨日、前日的环比）任一 <0.95 → score=0。"""
-        step = GEO_STEP
-
-        # ① 今日跳水 -10%
-        closes = _geo(30)
-        assert ensemble_score(closes, closes[-1] * 0.90) == 0.0
-
-        # ② 昨日环比 -6%：随后今日恢复等比
-        closes = _geo(30)
-        closes[-1] = closes[-2] * 0.94
-        assert ensemble_score(closes, closes[-1] * step) == 0.0
-
-        # ③ 前日环比 -6%：后两日继续等比（避免再触发其它日）
-        closes = _geo(30)
-        closes[-2] = closes[-3] * 0.94
-        closes[-1] = closes[-2] * step
-        assert ensemble_score(closes, closes[-1] * step) == 0.0
-
-        # 恰好 0.96（不 <0.95）不清零：分数有限且非 0
-        closes = _geo(30)
-        closes[-2] = closes[-3] * 0.96
-        score = ensemble_score(closes, closes[-1] * step)
-        assert math.isfinite(score) and score != 0.0
-
-
-# ══════════════ is_eligible：严格两端 ══════════════
 
 class TestIsEligible:
-    @pytest.mark.parametrize("score", [0.0, 5.0, float("nan"),
-                                       float("inf"), float("-inf"),
-                                       -0.0001, 5.0001])
-    def test_out_of_range_rejected(self, score):
+    @pytest.mark.parametrize("score", [0.0, -0.0001, math.nan, math.inf, -math.inf])
+    def test_nonpositive_or_nonfinite_rejected(self, score):
         assert is_eligible(score) is False
 
-    @pytest.mark.parametrize("score", [0.0001, 4.9999])
-    def test_inside_range_eligible(self, score):
+    @pytest.mark.parametrize("score", [0.0001, 5.0, 5.0001])
+    def test_finite_positive_eligible(self, score):
         assert is_eligible(score) is True
 
 
@@ -202,11 +154,11 @@ class TestAffordableShares:
 
 class TestBuildRows:
     def test_decision_day_bar_stays_out_of_history_window(self):
-        """决策日 bar 不进 30 根历史窗口；进窗口会给出完全不同的分数。"""
-        closes = _geo(30)
+        """决策日 bar 不进 20 根历史窗口；进窗口会给出完全不同的分数。"""
+        closes = _geo(20)
         bars = {"510001": _dt_bars(closes)}
         bars["510001"].loc[pd.Timestamp(DECISION)] = 1000.0   # 决策日盘中 bar
-        price = closes[-1] * GEO_STEP                          # 第 31 点
+        price = closes[-1] * GEO_STEP                          # 第 21 点
 
         rows, diag = build_rows(bars, {"510001": price},
                                 decision_date=DECISION,
@@ -217,8 +169,8 @@ class TestBuildRows:
         row = rows[0]
         assert row.close == pytest.approx(closes[-1])          # 最后一根历史日线
         assert row.price == pytest.approx(price)
-        # 31 点全等比 → R²=1；若把决策日 1000 收盘算进历史，此断言必失败
-        assert row.score == pytest.approx(GEO_STEP ** 250 - 1.0, rel=1e-9)
+        # 21 点全等比；若把决策日 1000 收盘算进历史，此断言必失败
+        assert row.score == pytest.approx(math.log(GEO_STEP), rel=1e-9)
         assert row.eligible is True and row.rank == 1
         assert diag == {
             "decision_date": DECISION.isoformat(),
@@ -229,7 +181,7 @@ class TestBuildRows:
         }
 
     def test_missing_price_falls_back_to_decision_bar_close(self):
-        closes = _geo(30)
+        closes = _geo(20)
         bars = {"510001": _dt_bars(closes)}
         bars["510001"].loc[pd.Timestamp(DECISION)] = 12.5
 
@@ -240,7 +192,7 @@ class TestBuildRows:
         assert diag["realtime_missing"] == 1
 
     def test_missing_price_falls_back_to_latest_close(self):
-        closes = _geo(30)
+        closes = _geo(20)
         rows, diag = build_rows({"510001": _dt_bars(closes)}, {},
                                 decision_date=DECISION,
                                 prev_trading_day=PREV,
@@ -250,7 +202,7 @@ class TestBuildRows:
         assert diag["realtime_missing"] == 1
 
     def test_valid_price_not_counted_as_missing(self):
-        closes = _geo(30)
+        closes = _geo(20)
         price = closes[-1] * GEO_STEP
         rows, diag = build_rows({"510001": _dt_bars(closes)},
                                 {"510001": price},
@@ -262,7 +214,7 @@ class TestBuildRows:
 
     def test_last_bar_not_previous_trading_day_is_stale(self):
         """日历可用（给了 prev_trading_day）时，最后一根必须正好是上一交易日。"""
-        bars = {"510001": _dt_bars(_geo(30), end="2026-09-18")}   # 缺 09-21
+        bars = {"510001": _dt_bars(_geo(20), end="2026-09-18")}   # 缺 09-21
         rows, diag = build_rows(bars, {"510001": 10.0},
                                 decision_date=DECISION,
                                 prev_trading_day=PREV,
@@ -271,10 +223,10 @@ class TestBuildRows:
         assert diag["skipped"]["stale"] == 1
 
     def test_no_prev_trading_day_uses_short_and_natural_day_stale(self):
-        """日历不可用（prev=None）：不足 30 根记 short，距今 >10 自然日记 stale。"""
+        """日历不可用（prev=None）：不足 20 根记 short，距今 >10 自然日记 stale。"""
         bars = {
-            "510001": _dt_bars(_geo(29)),                     # 29 根 → short
-            "510002": _dt_bars(_geo(30), end="2026-08-20"),   # 33 天前 → stale
+            "510001": _dt_bars(_geo(19)),                     # 19 根 → short
+            "510002": _dt_bars(_geo(20), end="2026-08-20"),   # 33 天前 → stale
         }
         rows, diag = build_rows(bars, {}, decision_date=DECISION,
                                 prev_trading_day=None,
@@ -284,20 +236,20 @@ class TestBuildRows:
         assert diag["skipped"]["stale"] == 1
 
     def test_every_skip_reason_counted(self):
-        bad_close = _dt_bars(_geo(30))
+        bad_close = _dt_bars(_geo(20))
         bad_close.iloc[-1, 0] = 0.0
-        duplicate = pd.concat([_dt_bars(_geo(30)), _dt_bars(_geo(30)).tail(1)])
-        healthy = _dt_bars(_geo(30))
+        duplicate = pd.concat([_dt_bars(_geo(20)), _dt_bars(_geo(20)).tail(1)])
+        healthy = _dt_bars(_geo(20))
         bars = {
-            "510001": _dt_bars(_geo(30), end="2026-09-18"),   # stale
-            "510002": _dt_bars(_geo(29)),                     # short
+            "510001": _dt_bars(_geo(20), end="2026-09-18"),   # stale
+            "510002": _dt_bars(_geo(19)),                     # short
             "510003": bad_close,                              # bad_close
             "510005": duplicate,                              # duplicate
             "510006": healthy,                                # 健康
             # 510004 缺日线 → no_bars
         }
         pool = _pool("510001", "510002", "510003", "510004", "510005", "510006")
-        prices = {"510006": _geo(30)[-1] * GEO_STEP}
+        prices = {"510006": _geo(20)[-1] * GEO_STEP}
         rows, diag = build_rows(bars, prices, decision_date=DECISION,
                                 prev_trading_day=PREV, pool=pool)
 
@@ -311,16 +263,14 @@ class TestBuildRows:
         drifts = {"510001": 1.003, "510002": 1.001, "510003": 1.0005}
         bars, prices = {}, {}
         for code, drift in drifts.items():
-            closes = _geo(30, drift)
+            closes = _geo(20, drift)
             bars[code] = _dt_bars(closes)
-            prices[code] = closes[-1] * drift             # 31 点继续等比
+            prices[code] = closes[-1] * drift             # 21 点继续等比
 
-        # 跳水过滤 → score=0（ineligible）
-        dive = _geo(30)
-        bars["510004"] = _dt_bars(dive)
-        prices["510004"] = dive[-1] * 0.90
-        # 阴跌 → 负分（ineligible，但非跳水清零）
-        down = _geo(30, 0.998)
+        # 横盘为零，阴跌为负，均不合格。
+        bars["510004"] = _dt_bars(_geo(20, 1.0))
+        prices["510004"] = 10.0
+        down = _geo(20, 0.998)
         bars["510005"] = _dt_bars(down)
         prices["510005"] = down[-1] * 0.998
 
@@ -340,25 +290,6 @@ class TestBuildRows:
         assert rows[4].score < 0
         for row in rows[3:]:
             assert row.eligible is False and row.rank == 0
-
-    @pytest.mark.parametrize("score,expected_eligible", [
-        (5.0, False), (0.0, False), (4.9999, True), (-0.1, False),
-    ])
-    def test_score_at_filter_boundary_never_enters_candidates(
-            self, monkeypatch, score, expected_eligible):
-        """build_rows 用 is_eligible 严格判两端：恰为 5/0 不进候选。"""
-        monkeypatch.setattr(rot, "ensemble_score", lambda tail, last: score)
-        rows, _ = build_rows({"510001": _dt_bars(_geo(30))},
-                             {"510001": 10.0},
-                             decision_date=DECISION,
-                             prev_trading_day=PREV,
-                             pool=_pool("510001"))
-        assert rows[0].eligible is expected_eligible
-        assert rows[0].rank == (1 if expected_eligible else 0)
-        if expected_eligible:
-            assert top_targets(rows) == rows
-        else:
-            assert top_targets(rows) == []
 
 
 # ══════════════ plan_rotation：单只全仓换仓 ══════════════

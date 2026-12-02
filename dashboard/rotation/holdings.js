@@ -3,7 +3,7 @@ if(location.protocol==='file:')document.getElementById('workbench').removeAttrib
 const d=rotationHistory, el=id=>document.getElementById(id), dates=d.dates;
 const entries=d.segments.map(([code,a,b,ret],id)=>({code,a,b,ret,id})), byCode=new Map();
 for(const e of entries){if(!byCode.has(e.code))byCode.set(e.code,[]);byCode.get(e.code).push(e)}
-const colors={'国内权益':'#326f63','海外权益':'#537ea5','商品':'#b77536','利率':'#78689c'};
+const colors={'国内权益':'#326f63','海外权益':'#537ea5','商品':'#b77536','利率':'#78689c','可转债':'#935b78'};
 let sel=entries[d.example],view='chart', focusAsset='';
 let timeRange=null,followTrade=true;
 const dom=(tag,cls,txt)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n};

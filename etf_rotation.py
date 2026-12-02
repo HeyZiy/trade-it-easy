@@ -48,8 +48,6 @@ def _status_text(row) -> str:
         return "✅ 合格候选"
     if row.score != row.score:
         return "数据不足/价格非法"
-    if row.score == 0:
-        return "跳水过滤记 0"
     return "不合格"
 
 
