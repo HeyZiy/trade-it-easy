@@ -151,7 +151,18 @@ def _fund_event(payload, view, day):
         qty = payload.get("qty")
         if not positive(qty) or qty > 1e9 or round(qty, 6) != qty:
             raise ValueError("申请份额须为正数，最多六位小数")
-        return {"code": fund_code(payload.get("code")), "qty": qty, "strategy": fund_strategy(payload)}
+        terms = {}
+        rate = payload.get("redemption_rate")
+        if rate is not None:
+            if type(rate) not in (int, float) or not 0 <= rate < 100:
+                raise ValueError("赎回费率须在 0%（含）至 100%（不含）之间")
+            terms["redemption_rate"] = rate
+        if payload.get("nav_date") is not None:
+            nav_date = validate_day(payload["nav_date"])
+            if nav_date < day:
+                raise ValueError("赎回净值日不能早于申请日")
+            terms["nav_date"] = nav_date
+        return {"code": fund_code(payload.get("code")), "qty": qty, "strategy": fund_strategy(payload), **terms}
     if side == "fund_void":
         # 撤销只引用在途申购，不带 code/amount：金额与标的取自原申购流水。
         pending_id = payload.get("voided_pending_id")

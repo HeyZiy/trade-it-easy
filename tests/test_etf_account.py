@@ -61,6 +61,31 @@ def test_fund_redemption_reserves_shares_until_manual_receipt(account):
     assert after['custody_cash']['unlocated'] == before['custody_cash']['unlocated'] + 69
 
 
+@pytest.mark.parametrize(('rate', 'estimate'), [(1.5, 68.95), (0, 70.0), (None, None)])
+def test_redemption_quote_uses_registered_rate_and_exact_nav(account, monkeypatch, rate, estimate):
+    from src.etf_account import lookup_fund_nav
+
+    record_event(account, event(account, 'fund_buy', code='000051', qty=50, amount=100))
+    before = account_data(account)['cash']
+    order = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=35,
+                                        redemption_rate=rate, nav_date='2025-01-07'))
+    assert account_data(account)['fund_redeem_pending'][order['id']].get('redemption_rate') == rate
+    request = {'redemption_id': order['id']}
+    if estimate is None:
+        with pytest.raises(ValueError, match='费率'):
+            lookup_fund_nav(account, request)
+    else:
+        monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda *_: ('2025-01-06', 2))
+        with pytest.raises(ValueError, match='净值暂不可用'):
+            lookup_fund_nav(account, request)
+        monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda *_: ('2025-01-07', 2))
+        assert lookup_fund_nav(account, request)['estimated_amount'] == estimate
+    assert account_data(account)['cash'] == before
+    record_event(account, event(account, 'fund_redeem', pending_id=order['id'], amount=68.90,
+                                date='2025-01-07'))
+    assert account_data(account)['cash'] == pytest.approx(before + 68.90)
+
+
 def test_fund_redemption_void_releases_reserved_shares(account):
     record_event(account, event(account, 'fund_buy', code='000051', qty=50, amount=100))
     order = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=50))

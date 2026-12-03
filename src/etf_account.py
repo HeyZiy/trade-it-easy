@@ -93,14 +93,28 @@ def lookup_fund_names(_path, payload):
     return {"names": fund_names.lookup({fund_code(code) for code in codes})}
 
 
-def lookup_fund_nav(_path, payload):
-    """按申购适用日期查询单位净值。"""
+def lookup_fund_nav(path, payload):
+    """按适用日期查询单位净值，或只读估算待到账赎回。"""
     from data_provider.fund_nav import latest_fund_nav
 
-    code, day = fund_code(payload.get("code")), validate_day(payload.get("date", ""))
+    order = None
+    if "redemption_id" in payload:
+        order_id = payload["redemption_id"]
+        order = snapshot(load(path), _today().isoformat())["fund_redeem_pending"].get(order_id) if isinstance(order_id, str) else None
+        if not order or "redemption_rate" not in order or "nav_date" not in order:
+            raise ValueError("缺少待到账赎回、费率或适用净值日")
+        code, day = order["code"], order["nav_date"]
+    else:
+        code, day = fund_code(payload.get("code")), validate_day(payload.get("date", ""))
     mark = latest_fund_nav(code, day)
     if mark is None or mark[0] != day:
+        if order:
+            raise ValueError("赎回净值暂不可用，可按实际到账金额填写")
         raise ValueError("该买入日的单位净值暂不可用，请确认日期或稍后重试")
+    if order:
+        gross = Decimal(str(order["qty"])) * Decimal(str(mark[1]))
+        estimated = gross * (1 - Decimal(str(order["redemption_rate"])) / 100)
+        return {"date": day, "nav": mark[1], "estimated_amount": float(estimated.quantize(Decimal(".01"), rounding=ROUND_HALF_UP))}
     return {"date": day, "nav": mark[1]}
 
 

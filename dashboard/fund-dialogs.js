@@ -188,7 +188,11 @@ export function createFundDialogs({
       ? (installment.row.possible_manual ? '账本已有同日同额的手动申购。请核对基金 App，确认这笔扣款尚未登记后再补记。' : '请先核对基金 App 的实际扣款。扣款计入在途资金，之后按公布净值确认份额。')
       : pending
       ? '扣款计入在途资金。每日更新或刷新估值时查到买入日净值，就会自动确认份额。'
-      : confirming ? '按交易确认单更正份额。' : registerRedemption ? '登记申请份额，实际到账后再录入到账金额。' : '请按交易确认单和实际资金变动记账。';
+      : confirming ? '按交易确认单更正份额。' : registerRedemption ? '按平台填写赎回适用净值日和费率；未知可留空，免手续费请填 0。实际到账前不增加可用现金。' : '请核对平台实际到账金额后再确认。';
+    for (const name of ['redemption_nav_date', 'redemption_rate']) {
+      field(name).parentElement.hidden = !registerRedemption;
+      field(name).disabled = !registerRedemption;
+    }
     document.querySelector('#fund-amount-label').textContent = buy ? '实际扣款 / 元' : '实际到账 / 元';
     field('amount').parentElement.hidden = registerRedemption;
     field('amount').disabled = registerRedemption;
@@ -254,6 +258,7 @@ export function createFundDialogs({
       return net > 0 ? Number((Math.round(net * 100) / 100 / nav).toFixed(2)) : 0;
     }
     function update() {
+      field('redemption_nav_date').min = field('date').value;
       const code = field('code').value;
       const planAccount = installment?.plan.trading_account;
       const location=custodySelect(account,field('trading_account'),{side,kind:'fund',code,strategy:owner.value,
@@ -310,6 +315,23 @@ export function createFundDialogs({
     };
     update();
 
+    if (receipt?.nav_date && receipt.redemption_rate != null) {
+      const help = document.querySelector('#fund-help');
+      const active = () => dialog.open && dialog.dataset.session === session && !saving && !saved;
+      const quoteRequestId = requestId;
+      help.textContent = '正在查询赎回净值；也可直接填写平台实际到账金额。';
+      void accountRequest('/api/etf/fund/nav', {redemption_id:receipt.id}).then(result => {
+        if (!active()) return;
+        help.textContent = `净值日 ${result.date} · 赎回费率 ${receipt.redemption_rate}% · 预计回款 ${money(result.estimated_amount)} 元。请按平台实收核对，可修改。`;
+        if (requestId === quoteRequestId && !field('amount').value && result.estimated_amount > 0) {
+          field('amount').value = result.estimated_amount.toFixed(2);
+          form.oninput();
+        }
+      }).catch(() => {
+        if (active()) help.textContent = '暂未取得回款估算，请按平台实际到账金额填写。';
+      });
+    }
+
     fetchNav.onclick = async () => {
       const code = field('code').value, date = field('nav_date').value;
       if (!/^\d{6}$/.test(code) || !date) return showError('请先填写六位基金代码和申购净值日期。');
@@ -356,6 +378,8 @@ export function createFundDialogs({
           if (registerRedemption) {
             payload.side = 'fund_redeem_pending';
             delete payload.amount;
+            if (field('redemption_nav_date').value) payload.nav_date = field('redemption_nav_date').value;
+            if (field('redemption_rate').value !== '') payload.redemption_rate = Number(field('redemption_rate').value);
           }
           if (receipt) payload.pending_id = receipt.id;
           if (pending) {
