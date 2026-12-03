@@ -16,6 +16,14 @@
 2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。静态资源随文件更新生效，后端代码在服务重启后载入。
 3. 执行 `systemctl is-active trade-dashboard`，确认服务运行。用本机地址请求 `/api/overview`，未登录应返回 `401`。从访问入口登录后，检查账户总览、估值刷新和策略报告。
 
+## 飞书私聊记账
+
+在项目的 `.env` 设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。启用自建应用的机器人能力，开通 `im:message.p2p_msg:readonly` 和 `im:message:send_as_bot`。
+
+1. 在仓库根目录运行 `python feishu_book.py --identify`。程序连接后，在飞书开放平台的「事件与回调」选择长连接，添加「接收消息」（`im.message.receive_v1`）并发布应用。
+2. 私聊机器人发「身份」，把回执里的 Open ID 填入 `.env` 的 `FEISHU_BOOK_OPEN_ID`。退出身份模式，使用项目环境从仓库根目录常驻运行 `python feishu_book.py`。
+3. 私聊发 `help` 可查看格式。`pos 510300` 按策略和交易账户查账面份额。`buy r 510300 100 4.200` 登记已成交的场内买入，卖出用 `sell`。策略简称为 `c` 长期配置、`r` 跨资产动量、`q` 质量动量、`h` 待定组合，也可用中文全称。交易账户沿用看板规则，也可在成交价后加上看板中的交易账户名称。日期取消息发送时的北京时间，手续费按账户配置计算。
+
 ## 访问与排障
 
 - 对外入口由 [trade-dashboard-tunnel.service](trade-dashboard-tunnel.service) 提供。Cloudflare Quick Tunnel 重启后地址可能变化，在仓库根目录运行 `sh deploy/tunnel-url.sh` 查看当前地址。

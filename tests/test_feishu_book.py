@@ -1,0 +1,83 @@
+from datetime import datetime
+import json
+from types import SimpleNamespace
+
+from feishu_book import handle_message
+from src import etf_account, portfolio_config, trading_accounts
+from src.trading_calendar import SHANGHAI
+
+
+def message(text, *, message_id="om_buy", open_id="ou_owner", chat_type="p2p"):
+    sent = round(datetime(2025, 1, 7, 0, 30, tzinfo=SHANGHAI).timestamp() * 1000)
+    return SimpleNamespace(
+        sender=SimpleNamespace(sender_type="user", sender_id=SimpleNamespace(open_id=open_id), tenant_key="tenant"),
+        message=SimpleNamespace(message_id=message_id, create_time=sent, chat_type=chat_type,
+                                message_type="text", content=json.dumps({"text": text})),
+    )
+
+
+def test_feishu_buy_sell_and_redelivery_use_shared_ledger(tmp_path):
+    path = tmp_path / "etf_account.json"
+    etf_account.initialize(path, asof="2025-01-06", cash=500,
+                           positions=[dict(code="510300", count=100, price=2, strategy="core")],
+                           cash_allocations={"core": 500})
+    buy = message("buy c 510300 100 2.125")
+    sell = message("sell c 510300 100 2.5", message_id="om_sell")
+    buy_receipt = handle_message(buy, path=path, allowed_open_id="ou_owner")
+    assert "已记账　2025-01-07" in buy_receipt
+    assert "买入 510300 100 份 @ 2.125 元" in buy_receipt
+    assert "已记账" in handle_message(sell, path=path, allowed_open_id="ou_owner")
+    assert handle_message(buy, path=path, allowed_open_id="ou_owner") == buy_receipt
+    too_much = message("sell c 510300 200 2.5", message_id="om_over")
+    assert "卖出份额超过实际持仓" in handle_message(too_much, path=path, allowed_open_id="ou_owner")
+    state = etf_account.load(path)
+    assert [e["side"] for e in state["events"]] == ["buy", "sell"]
+    assert etf_account.snapshot(state, "2025-01-07")["positions"][0]["count"] == 100
+
+
+def test_position_query_reads_book_by_owner_and_trading_account(tmp_path):
+    path = tmp_path / "etf_account.json"
+    day = "2025-01-06"
+    etf_account.initialize(path, asof=day, cash=0, positions=[
+        dict(code="510300", count=300, price=2, strategy="core"),
+        dict(code="510300", count=100, price=2, strategy="rotation"),
+    ])
+    config_path = portfolio_config.path_for(path)
+    config = portfolio_config.load(config_path)
+    config["trading_accounts"] = trading_accounts.TEMPLATE
+    portfolio_config.save_config(config_path, config, portfolio_config.current_revision(config_path))
+    etf_account.record_event(path, dict(
+        request_id="custody-transfer", revision=etf_account.revision(etf_account.load(path)),
+        date=day, side="custody_transfer", kind="listed", strategy="core", code="510300",
+        trading_account="unlocated", to_account="broker", qty=100,
+    ))
+    before = path.read_bytes()
+    options = dict(path=path, allowed_open_id="ou_owner")
+    reply = handle_message(message("pos 510300"), **options)
+    assert "长期配置 · 券商 · 100 份" in reply
+    assert "长期配置 · 待归属 · 200 份" in reply
+    assert "跨资产动量 · 待归属 · 100 份" in reply
+    assert "无账面持仓" in handle_message(message("pos 510500"), **options)
+    assert handle_message(message("pos 510300", open_id="ou_other"), **options) is None
+    assert path.read_bytes() == before
+
+
+def test_only_owner_private_messages_can_book_and_identity_mode_cannot_write(tmp_path):
+    path = tmp_path / "etf_account.json"
+    text = "buy c 510300 100 2.125"
+    assert handle_message(message(text, open_id="ou_other"), path=path, allowed_open_id="ou_owner") is None
+    assert handle_message(message(text, chat_type="group"), path=path, allowed_open_id="ou_owner") is None
+    assert handle_message(message(text), path=path, allowed_open_id=None, identify=True) is None
+    assert "ou_owner" in handle_message(message("身份"), path=path, allowed_open_id=None, identify=True)
+    assert not path.exists()
+
+
+def test_only_documented_command_names_are_accepted(tmp_path):
+    path = tmp_path / "etf_account.json"
+    options = dict(path=path, allowed_open_id="ou_owner")
+    help_text = handle_message(message("help"), **options)
+    assert all(command in help_text for command in ("pos 510300", "buy r", "sell r"))
+    for content in ("b c 510300 100 2", "s c 510300 100 2", "买入 长期配置 510300 100 2",
+                    "卖出 长期配置 510300 100 2", "持仓 510300", "/help"):
+        assert handle_message(message(content), **options) == "未知指令，发送 help 查看用法。"
+    assert not path.exists()
