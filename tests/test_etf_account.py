@@ -9,7 +9,9 @@ from uuid import uuid4
 
 import pytest
 
-from src.etf_account import account_data, collect_close, initialize, load, record_event, revision, dismiss
+from src.etf_account import (
+    account_data, collect_close, dismiss, initialize, load, record_event, refresh_close_prices, revision,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -665,6 +667,29 @@ def test_gap_amount_is_separate_from_rounded_trade_value(account):
     assert item['qty'] == 300
     assert item['amount'] == 600
     assert item['price_date'] == '2025-01-06'
+
+
+def test_rebalance_suggestions_use_close_prices_and_whole_lots(tmp_path):
+    path = tmp_path / 'etf_account.json'
+    initialize(path, asof='2025-01-04', cash=1000, positions=[
+        dict(code='588000', count=350, price=8, strategy='core'),
+        dict(code='159934', count=50, price=8, strategy='core'),
+    ], targets={'588000': 0, '159934': 0, '510300': .1}, budgets={'core': 1},
+        cash_allocations={'core': 1000})
+    collect_close(path, '2025-01-06', lambda *_: {'588000': 10, '159934': 10})
+
+    view = account_data(path)
+    assert view['equity'] == 5000
+    sale, = view['strategies'][0]['suggestions']
+    assert (sale['code'], sale['side'], sale['qty'], sale['price']) == ('588000', 'sell', 300, 10)
+
+    refresh_close_prices(path, date(2025, 1, 7), '2025-01-06', lambda *_: {'510300': 10})
+
+    suggestions = account_data(path)['strategies'][0]['suggestions']
+    assert {item['code']: (item['side'], item['qty'], item['price']) for item in suggestions} == {
+        '588000': ('sell', 300, 10),
+        '510300': ('buy', 100, 10),
+    }
 
 
 def test_stale_or_incomplete_prices_hide_reference_shares(account, monkeypatch):

@@ -1,54 +1,6 @@
 # -*- coding: utf-8 -*-
-"""质量池 v6 聚宽单文件。每天盘前检查，09:31 先卖后买。
-
-确认出池就清仓，按 12-1 强弱分数从前六名补位。60 日波动率只筛新仓，
-旧仓权重随价格漂移。每只新仓的预算为执行开始时总权益的六分之一。
-比较区间：日频，2016-01-04 至 2026-09-01，100 万元，中证 800。
-
-策略收益
-283.81%
-策略年化收益
-13.86%
-超额收益
-227.73%
-基准收益
-17.11%
-阿尔法
-0.118
-贝塔
-0.775
-夏普比率
-0.462
-胜率
-0.536
-盈亏比
-2.383
-最大回撤
-26.94%
-索提诺比率
-0.678
-日均超额收益
-0.05%
-超额收益最大回撤
-32.83%
-超额收益夏普比率
-0.517
-日胜率
-0.512
-盈利次数
-60
-亏损次数
-52
-信息比率
-0.783
-策略波动率
-0.213
-基准波动率
-0.194
-最大回撤区间
-2024/05/14,2024/11/26
-
-
+"""质量动量聚宽回测：同池随机补位对照，每次独立平台回测使用一个固定种子。
+回测：日频，2016-01-04 至 2026-09-01，100 万元，中证 800。
 """
 from jqdata import *
 from jqfactor import get_factor_values
@@ -59,20 +11,29 @@ import numpy as np
 import pandas as pd
 
 
+RANDOM_SEED = 1
 MAX_HOLDINGS = 6
 INDUSTRY_CAP = 2
 ROE_MIN = 12.0
 GROWTH_MIN = 10.0
+GROWTH_FIELD = 'inc_net_profit_to_shareholders_year_on_year'
 PE_MAX = 30.0
 PB_MAX = 5.0
 VOLATILITY_MAX = 35.0
 VOLATILITY_CLOSES = 61
 MOMENTUM_CLOSES = 253
 SKIP_RECENT_CLOSES = 21
+TREND_CLOSES = 20
 COMMISSION = 0.00025
 MIN_COMMISSION = 5.0
 SLIPPAGE_SPREAD = 0.002
 LIMIT_PAD = 0.001
+AUDIT_COLUMNS = {
+    'decisions': ('date', 'asof', 'code', 'parent_yoy', 'parent_pass',
+                  'parent_rank', 'parent_ma20_pass', 'decision', 'reason'),
+    'trades': ('date', 'time', 'trade_id', 'order_id', 'code', 'side', 'shares', 'price'),
+    'equity': ('date', 'equity', 'cash', 'positions'),
+}
 
 
 def initialize(context):
@@ -84,6 +45,10 @@ def initialize(context):
     g.exit_pending = {}
     g.entry_plan = None
     g.last_signal_day = g.last_execution_day = g.sell_tax = None
+    g.audit_decisions = {}
+    g.audit_rows = {'trades': [], 'equity': []}
+    g.audit_day = None
+    g.audit_errors = set()
     _set_costs(context)
     run_daily(on_signal, time='08:00')
     run_daily(on_open, time='09:31')
@@ -123,14 +88,16 @@ def _indexed(frame, fields, source):
 
 
 def _financials(asof, codes):
-    fields = ('inc_net_profit_year_on_year', 'statDate', 'pubDate')
-    q = query(indicator.code, indicator.inc_net_profit_year_on_year, indicator.statDate, indicator.pubDate)
+    fields = (GROWTH_FIELD, 'statDate', 'pubDate')
+    q = query(indicator.code, _b.getattr(indicator, GROWTH_FIELD), indicator.statDate,
+              indicator.pubDate)
     financial = get_fundamentals(q.filter(indicator.code.in_(codes)) if _b.len(codes) <= 4500 else q,
                                  date=asof)
     if _b.isinstance(financial, pd.DataFrame) and financial.empty and _b.len(codes) <= 4500:
         financial = get_fundamentals(q, date=asof)
     financial = _indexed(financial, fields, 'financial').reindex(codes)
-    visible = ((financial['statDate'].map(_report_date) <= asof)
+    report_period = financial['statDate'].map(_report_date)
+    visible = ((report_period <= asof)
                & (pd.to_datetime(financial['pubDate'], errors='coerce') <= asof))
     factors = get_factor_values(securities=codes, factors=['roe_ttm'], end_date=asof.date(), count=1)
     roe = factors['roe_ttm']
@@ -141,15 +108,16 @@ def _financials(asof, codes):
     valuations = _indexed(valuations, ('pe_ratio', 'pb_ratio'), 'valuation').reindex(codes)
     values = valuations[['pe_ratio', 'pb_ratio']].apply(pd.to_numeric, errors='coerce')
     values['roe'] = (pd.to_numeric(roe.iloc[-1], errors='coerce').reindex(codes) * 100).where(visible)
-    values['growth'] = pd.to_numeric(financial[fields[0]], errors='coerce').where(visible)
-    return values.replace([np.inf, -np.inf], np.nan)
+    values['growth'] = pd.to_numeric(financial[GROWTH_FIELD], errors='coerce').where(visible)
+    values = values.replace([np.inf, -np.inf], np.nan)
+    return values
 
 
 def _quality(asof, universe, requested):
     failed = {code: 'not_in_mainboard_universe' for code in requested - universe}
     codes = _b.sorted(requested & universe)
     if not codes:
-        return set(), failed
+        return set(), failed, pd.DataFrame()
     values = _financials(asof, codes)
     quotes = get_current_data()
     flags = {}
@@ -166,16 +134,15 @@ def _quality(asof, universe, requested):
         'pb_nonpos': values.pb_ratio.le(0), 'pb_high': values.pb_ratio.ge(PB_MAX),
         'st': st.eq(True),
     })
-    out = violations.any(axis=1)
-    for code, row in violations.loc[out].iterrows():
+    passed = set(values.index[~violations.any(axis=1) & st.notna() & values.notna().all(axis=1)])
+    for code, row in violations.loc[violations.any(axis=1)].iterrows():
         failed[code] = '|'.join(row.index[row])
-    passed = set(values.index[~out & values.notna().all(axis=1) & st.notna()])
-    return passed, failed
+    return passed, failed, values
 
 
 def _rank_entries(asof, codes):
     if not codes:
-        return []
+        return [], []
     ordered = _b.sorted(codes)
     closes = history(MOMENTUM_CLOSES, '1d', 'close', security_list=ordered,
                      skip_paused=False, df=True)
@@ -196,8 +163,46 @@ def _rank_entries(asof, codes):
     columns = closes.columns[eligible]
     momentum = prices[:-SKIP_RECENT_CLOSES, eligible]
     valid = (np.isfinite(momentum) & (momentum > 0)).all(axis=0)
-    scores = _b.dict(_b.zip(columns[valid], momentum[-1, valid] / momentum[0, valid] - 1.0))
-    return _b.sorted(scores, key=lambda code: (-scores[code], code))[:MAX_HOLDINGS]
+    # 按代码排序后的候选抽签；相同截止日重试会重现相同顺序。
+    day = asof.year * 10000 + asof.month * 100 + asof.day
+    rng = np.random.RandomState([RANDOM_SEED, day])
+    ranked = rng.permutation(columns[valid].tolist())[:MAX_HOLDINGS].tolist()
+    if not ranked:
+        return ranked, ranked
+    recent = prices[-(TREND_CLOSES + 1):, closes.columns.get_indexer(ranked)]
+    ma20 = recent[1:].mean(axis=0)
+    # 两期均线共享 19 个收盘价，方向取决于移入价和移出价。
+    weakening = (recent[-1] < ma20) & (recent[-1] < recent[0])
+    return ranked, [code for code, blocked in _b.zip(ranked, weakening) if not blocked]
+
+
+def _audit_error(source, error):
+    if source not in g.audit_errors:
+        log.info('[QM] %s 不完整：%s' % (source, error))
+    g.audit_errors.add(source)
+
+
+def _audit_decisions(asof, held, passed, failed, values, top=(), ranked=(), entries=()):
+    parent_rank = {code: rank for rank, code in _b.enumerate(top, 1)}
+    day = g.last_signal_day.date()
+    for code in _b.sorted((held - passed) | set(top)):
+        reason = failed.get(code, '')
+        if code in held:
+            decision = 'sell_plan' if code in g.exit_pending else 'hold'
+        elif code not in passed:
+            decision = 'out_of_pool'
+            reason = reason or 'data_missing'
+        elif code in entries:
+            decision = 'buy_plan'
+        elif code in parent_rank and code not in ranked:
+            decision, reason = 'skip', 'ma20'
+        else:
+            decision, reason = 'skip', 'slots_or_industry' if code in ranked else 'outside_top6'
+        growth = values.loc[code] if code in values.index else {}
+        g.audit_decisions[day, code] = (day, asof.date(), code,
+            growth.get('growth'), code in passed,
+            parent_rank.get(code),
+            code in ranked if code in parent_rank else None, decision, reason)
 
 
 def _update_exits(held, passed, failed):
@@ -212,11 +217,12 @@ def _update_exits(held, passed, failed):
 
 def _review_holdings(asof, universe, held):
     try:
-        passed, failed = _quality(asof, universe, held)
+        passed, failed, values = _quality(asof, universe, held)
     except Exception as exc:
         log.info('持仓快照异常：%s' % exc)
         return False
     _update_exits(held, passed, failed)
+    _audit_decisions(asof, held, passed, failed, values)
     return True
 
 
@@ -251,7 +257,7 @@ def on_signal(context):
         return
 
     try:
-        passed, failed = _quality(asof, universe, universe | held)
+        passed, failed, values = _quality(asof, universe, universe | held)
     except Exception as exc:
         if held and not reviewed:
             _review_holdings(asof, universe, held)
@@ -259,18 +265,22 @@ def on_signal(context):
         return
     _update_exits(held, passed, failed)
     kept = held - set(g.exit_pending)
+    industries = {}
     try:
         if _b.len(kept) >= MAX_HOLDINGS:
+            if not reviewed:
+                _audit_decisions(asof, held, passed, failed, values)
             return
-        ranked = _rank_entries(asof, passed)
-        if not ranked:
-            return
-        codes = set(ranked) | held
-        data = get_industry(_b.sorted(codes), date=asof)
-        industries = {code: ((data.get(code) or {}).get('sw_l1') or {}).get('industry_code')
-                      for code in codes}
+        top, ranked = _rank_entries(asof, passed)
+        if ranked:
+            codes = set(ranked) | held
+            data = get_industry(_b.sorted(codes), date=asof)
+            industries = {code: ((data.get(code) or {}).get('sw_l1') or {}).get('industry_code')
+                          for code in codes}
     except Exception as exc:
         log.info('补仓数据暂停：%s' % exc)
+        if not reviewed:
+            _audit_decisions(asof, held, passed, failed, values)
         return
 
     entries = []
@@ -281,7 +291,9 @@ def on_signal(context):
         if code not in held and _industry_available(code, selected, industries):
             entries.append(code)
             selected.add(code)
-    g.entry_plan = (today, entries, industries)
+    if ranked:
+        g.entry_plan = (today, entries, industries)
+    _audit_decisions(asof, held, passed, failed, values, top, ranked, entries)
 
 
 def _tradable_price(quotes, code, buying):
@@ -352,3 +364,39 @@ def on_open(context):
         shares = _b.int(_b.min(budget / price, affordable) // 100) * 100
         if shares >= 100:
             _order_target(code, shares)
+
+
+def after_trading_end(context):
+    day = context.current_dt.date()
+    if day == g.audit_day:
+        return
+    g.audit_day = day
+    portfolio = context.portfolio
+    g.audit_rows['equity'].append((day, portfolio.total_value, portfolio.available_cash,
+                                  _b.len(_held(context))))
+    try:
+        orders = get_orders()
+        for trade_id, trade in get_trades().items():
+            order = orders.get(trade.order_id)
+            if order is None:
+                _audit_error('成交方向', '未找到委托 %s' % trade.order_id)
+            g.audit_rows['trades'].append((day, trade.time, trade_id, trade.order_id,
+                order.security if order is not None else _b.getattr(trade, 'security', ''),
+                ('buy' if order.is_buy else 'sell') if order is not None else '',
+                trade.amount, trade.price))
+    except Exception as exc:
+        _audit_error('成交记录', exc)
+
+
+def on_strategy_end(context):
+    data = dict(g.audit_rows, decisions=[g.audit_decisions[key] for key in _b.sorted(g.audit_decisions)])
+    for kind, columns in AUDIT_COLUMNS.items():
+        filename = 'quality_momentum_random_%02d_%s.csv' % (RANDOM_SEED, kind)
+        rows = data[kind]
+        try:
+            write_file(filename, pd.DataFrame(rows, columns=columns).to_csv(index=False))
+            log.info('[QM] %s：%d 行' % (filename, _b.len(rows)))
+        except Exception as exc:
+            _audit_error(filename, exc)
+    if g.audit_errors:
+        log.info('[QM] 需复核：%s' % '、'.join(_b.sorted(g.audit_errors)))

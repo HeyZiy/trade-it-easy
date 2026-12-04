@@ -160,29 +160,29 @@ def test_negative_prior_year_growth_uses_absolute_base(monkeypatch):
     assert frame.loc['600001', 'np_yoy_pct'] == pytest.approx((130. + 90.) / 90. * 100.)
 
 
-def test_growth_uses_consolidated_profit_independently_of_parent_profit(monkeypatch):
+def test_growth_uses_parent_profit_independently_of_consolidated_profit(monkeypatch):
     income = _income_rows(QUARTERS)
     income.loc[0, 'NET_PRO_INCL_MIN_INT_INC'] = 200.
     income.loc[4, 'NET_PRO_INCL_MIN_INT_INC'] = 300.
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     row = feeds.fetch_fundamentals(['600001'], ASOF, raw_closes={'600001': 20.}).loc['600001']
-    assert row['np_yoy_pct'] == pytest.approx(50.)
+    assert row['np_yoy_pct'] == pytest.approx(62.5)
     assert row['roe_ttm_pct'] == pytest.approx(450. / 20_000. * 100.)
 
 
 @pytest.mark.parametrize('case', ['field_missing', 'latest_missing', 'zero_base'])
-def test_growth_missing_data_does_not_fall_back_to_parent_or_older_quarter(monkeypatch, case):
+def test_growth_missing_data_does_not_fall_back_to_consolidated_or_older_quarter(monkeypatch, case):
     income = _income_rows(QUARTERS)
     if case == 'field_missing':
-        income = income.drop(columns='NET_PRO_INCL_MIN_INT_INC')
+        income = income.drop(columns='NET_PRO_EXCL_MIN_INT_INC')
     elif case == 'latest_missing':
-        income.loc[4, 'NET_PRO_INCL_MIN_INT_INC'] = np.nan
+        income.loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = np.nan
     else:
-        income.loc[0, 'NET_PRO_INCL_MIN_INT_INC'] = 0.
+        income.loc[0, 'NET_PRO_EXCL_MIN_INT_INC'] = 0.
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     row = feeds.fetch_fundamentals(['600001'], ASOF, raw_closes={'600001': 20.}).loc['600001']
     assert pd.isna(row['np_yoy_pct'])
-    assert pd.notna(row['roe_ttm_pct'])
+    assert pd.notna(row['roe_ttm_pct']) == (case == 'zero_base')
 
 
 def test_missing_latest_parent_profit_does_not_use_older_ttm(monkeypatch):
@@ -191,7 +191,7 @@ def test_missing_latest_parent_profit_does_not_use_older_ttm(monkeypatch):
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     row = feeds.fetch_fundamentals(['600001'], ASOF, raw_closes={'600001': 20.}).loc['600001']
     assert pd.isna(row['roe_ttm_pct']) and pd.isna(row['pe_ttm'])
-    assert row['np_yoy_pct'] == pytest.approx(62.5)
+    assert pd.isna(row['np_yoy_pct'])
 
 
 def test_negative_ttm_yields_negative_pe_passing_upper_bound(monkeypatch):
@@ -257,7 +257,7 @@ def test_candidate_fundamentals_only_fetch_valuations_for_growth_survivors(monke
     survivors = ["600001", "600004", "600006"]
     income = {code: _income_rows(QUARTERS) for code in codes}
     for code, latest in [("600002", 85.0), ("600003", 88.0), ("600005", np.nan)]:
-        income[code].loc[4, 'NET_PRO_INCL_MIN_INT_INC'] = latest
+        income[code].loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = latest
     calls = []
 
     def fetch(kind, batch, values):
@@ -340,12 +340,6 @@ def test_status_normalization(monkeypatch):
     status = feeds.fetch_screening_status(["600001", "600002"], ASOF)
     assert bool(status.at["600001", "is_st"]) is True
     assert bool(status.at["600002", "is_suspended"]) is True
-
-
-def test_unlock_fetch_chain_retired():
-    """解禁规则随 v5 退役（新退出只有质量出池），取数链一并删除。"""
-    assert not hasattr(feeds, "fetch_unlock_codes")
-    assert not hasattr(feeds, "_raw_restricted")
 
 
 def test_day_limits_missing_official_values_do_not_invent_ten_percent(monkeypatch):

@@ -10,8 +10,8 @@
   因子无需归一化）；
 - 财务可见性：报告期 ≤ 截止日 且 披露日 ≤ 截止日；同报告期多行取最晚披露；
 - ROE_TTM(%) = 四个连续已披露单季度归母净利之和 / 最新期末归母权益 ×100；
-- 净利同比(%) = (本期单季合并净利 − 去年同季合并净利) / 去年同季绝对值 ×100；
-  使用含少数股东损益的净利润，与回测inc_net_profit_year_on_year对应，基数为0或缺失则未知；
+- 净利同比(%) = (本期单季归母净利 − 去年同季合并净利) / 去年同季绝对值 ×100；
+  与聚宽 inc_net_profit_to_shareholders_year_on_year 对应，基数为0或缺失则未知；
 - PE(TTM) = 总市值 / TTM 归母净利，筛选要求PE/PB均为正；
   PB = 总市值 / 期末归母权益；总市值 = 总股本 × 截止日原始收盘。
 
@@ -423,9 +423,8 @@ def _profit_batch(codes: List[str], begin: str, asof: str,
     for code in codes:
         visible = _visible(income.get(code), FINANCIAL_STATEMENT_TYPE_SINGLE, asof_ts)
         parent = _quarterly_profit(visible, 'NET_PRO_EXCL_MIN_INT_INC')
-        consolidated = _quarterly_profit(visible, 'NET_PRO_INCL_MIN_INT_INC')
         profits[code] = (_ttm_np(parent) if parent is not None else None,
-                         _profit_yoy(consolidated))
+                         _profit_yoy(parent))
     return profits
 
 
