@@ -6,7 +6,7 @@ import { sortTh, nextSort, sortRows } from './table-sort.js';
 
 import { chartSection } from './performance.js';
 
-import { custodyProduct, custodySection } from './trading-accounts.js';
+import { custodyName } from './trading-accounts.js';
 
 const ALLOCATION_TOLERANCE = 0.01;
 const allocationToleranceNote = `${ALLOCATION_TOLERANCE*100} 个百分点内视为配平`;
@@ -120,39 +120,90 @@ export function createPortfolioView({
     return `<button type="button" class="text-button" data-classify-asset data-code="${esc(row.code)}" data-kind="${kind}" data-category="${row.asset_class || 'unknown'}" aria-label="设置 ${esc(row.code)} 的资产类别">${row.asset_class && row.asset_class !== 'unknown' ? ASSET_NAMES[row.asset_class] : '设置分类'}</button>`;
   }
 
+  function accountIds(account) {
+    const settings = account.trading_accounts;
+    return [...new Set([
+      ...(settings ? Object.keys(settings.accounts) : []),
+      ...(account.custody_positions || []).map(row => row.account),
+      ...Object.keys(account.custody_cash || {}),
+      ...Object.values(account.fund_pending || {}).map(order => order.trading_account || 'unlocated'),
+    ])];
+  }
+
+  // 行粒度为「标的 × 交易账户」：现金按账户单独成行（份额=金额、净值 1），持仓按账户切片拆行，
+  // 在途申购归到对应账户切片上，账户间划转与策略间划转都挂在行内。
   function holdingsTable(account) {
-    const pendingByFund = new Map();
+    const settings = account.trading_accounts;
+    const custody = account.custody_positions || [];
+    const pendingBySlice = new Map();
     for (const order of Object.values(account.fund_pending || {})) {
-      pendingByFund.set(order.code, (pendingByFund.get(order.code) || 0) + order.amount);
+      const key = `${order.code}|${order.trading_account || 'unlocated'}`;
+      const entry = pendingBySlice.get(key) || {amount: 0, orders: []};
+      entry.amount += order.amount;
+      entry.orders.push(order);
+      pendingBySlice.set(key, entry);
     }
-    const fundPositions = account.fund_positions || {};
-    const fundCodes = new Set([...Object.keys(fundPositions), ...pendingByFund.keys()]);
     const share = value => finite(value) && account.equity > 0 ? value / account.equity : null;
-    const listed = account.positions.map(row => {
-      const owners = account.strategy_positions.filter(item=>item.code===row.code && item.count>0);
-      const ownership = holdingOwnership(row.code, owners.map(owner => ({strategy:owner.strategy, shares:number(owner.count)})), 'listed') + custodyProduct(account,'listed',row.code) + assetClassButton(row, 'listed');
-      return {
-        name: row.name, qty: row.count, price: finite(row.close) ? row.close : null,
-        amount: finite(row.market_value) ? row.market_value : null, ratio: share(row.market_value),
-        html: `<tr data-holding-kind="${row.kind}" data-asset-class="${row.asset_class || 'unknown'}"><td>${esc(row.name)}<small>${esc(row.code)}<span class="holding-mobile-count"> · ${number(row.count)} 份</span></small>${ownership}</td><td class="num">${number(row.count)}</td><td class="num">${quotePrice(row)}</td><td class="num">${amount(row.market_value)}</td><td class="num">${ratio(row.market_value,account.equity)}</td><td>${positionActions(row.code, owners.length===1 ? owners[0].strategy : '')}</td></tr>`,
-      };
-    });
-    const funds = [...fundCodes].map(code => {
-      const row = fundPositions[code] || {code, market_value:0};
-      const pending = pendingByFund.get(code) || 0;
-      const value = finite(row.market_value) ? row.market_value + pending : null;
-      const owners = Object.entries(account.strategy_fund_positions || {})
-        .filter(([, positions]) => positions[row.code]?.qty > 0)
-        .map(([strategy, positions]) => ({strategy, shares:fundShares(positions[row.code].qty)}));
-      const ownership = holdingOwnership(row.code, owners, 'fund') + custodyProduct(account,'fund',row.code) + assetClassButton(row, 'fund');
-      return {
-        name: fundDisplayName(row.code) || '场外基金', qty: finite(row.qty) ? row.qty : null, price: finite(row.nav) ? row.nav : null,
-        amount: value, ratio: share(value),
-        html: `<tr data-holding-kind="fund" data-asset-class="${row.asset_class || 'unknown'}"><td>${esc(fundDisplayName(row.code) || '场外基金')}<small>${esc(row.code)}${row.qty ? `<span class="holding-mobile-count"> · ${fundShares(row.qty)} 份</span>` : ''}</small>${ownership}</td><td class="num">${fundShares(row.qty)}</td><td class="num">${row.qty ? fundMark(row) : '—'}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pending)}</td><td class="num">${ratio(value,account.equity)}</td><td>${fundActions(row.code,!!row.qty)}</td></tr>`,
-      };
-    });
-    const rows = sortRows([...listed, ...funds], sorts.holdings, (row, key) => row[key]);
-    return `<div class="table-wrap"><table class="account-holdings-table"><thead><tr>${sortTh('标的','name',sorts.holdings)}${sortTh('份额','qty',sorts.holdings,true)}${sortTh('价格 / 元','price',sorts.holdings,true)}${sortTh('当前金额 / 元','amount',sorts.holdings,true)}${sortTh('资产占比','ratio',sorts.holdings,true)}<th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}<tr id="holdings-empty" hidden><td colspan="6" class="empty">暂无持仓</td></tr></tbody></table></div>`;
+    const fundCodes = new Set([...Object.keys(account.fund_positions || {}), ...[...pendingBySlice.keys()].map(key => key.split('|')[0])]);
+    const products = [
+      ...account.positions.map(row => ({kind: 'listed', code: row.code, name: row.name, qty: row.count, price: finite(row.close) ? row.close : null, asset_class: row.asset_class, source: row})),
+      ...[...fundCodes].map(code => {
+        const row = (account.fund_positions || {})[code] || {code, market_value: 0};
+        return {kind: 'fund', code, name: fundDisplayName(code) || '场外基金', qty: finite(row.qty) ? row.qty : null, price: finite(row.nav) ? row.nav : null, asset_class: row.asset_class, source: row};
+      }),
+    ];
+    const ids = accountIds(account);
+    const fallbackId = ids[0] || 'unlocated';
+    const groups = new Map();
+    const groupOf = id => groups.get(id) || groups.set(id, []).get(id);
+    for (const product of products) {
+      const slicesById = new Map();
+      for (const row of custody.filter(item => item.kind === product.kind && item.code === product.code)) {
+        slicesById.set(row.account, [...(slicesById.get(row.account) || []), row]);
+      }
+      const pendingIds = [...pendingBySlice.keys()].filter(key => key.startsWith(`${product.code}|`)).map(key => key.slice(product.code.length + 1));
+      const rowIds = [...new Set([...slicesById.keys(), ...pendingIds])];
+      if (!rowIds.length) rowIds.push(fallbackId);
+      for (const id of rowIds) {
+        const slices = slicesById.get(id) || [];
+        const entry = pendingBySlice.get(`${product.code}|${id}`);
+        const pendingAmount = entry ? entry.amount : 0;
+        const base = slices.length
+          ? (slices.every(row => finite(row.market_value)) ? slices.reduce((sum, row) => sum + row.market_value, 0) : null)
+          : (entry ? 0 : product.source.market_value);
+        const value = finite(base) ? base + pendingAmount : null;
+        const qty = slices.length ? slices.reduce((sum, row) => sum + (finite(row.qty) ? row.qty : 0), 0) : (entry ? null : product.qty);
+        const owners = slices.length
+          ? slices.map(row => ({strategy: row.strategy, shares: product.kind === 'fund' ? fundShares(row.qty) : number(row.qty)}))
+          : product.kind === 'fund'
+            ? Object.entries(account.strategy_fund_positions || {}).filter(([, positions]) => positions[product.code]?.qty > 0).map(([strategy, positions]) => ({strategy, shares: fundShares(positions[product.code].qty)}))
+            : account.strategy_positions.filter(item => item.code === product.code && item.count > 0).map(item => ({strategy: item.strategy, shares: number(item.count)}));
+        const strategy = owners.length === 1 ? owners[0].strategy : '';
+        const ownership = holdingOwnership(product.code, owners, product.kind) + assetClassButton(product.source, product.kind);
+        const moves = slices.map(row => `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${custody.indexOf(row)}">划转</button>`).join('');
+        const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button>`).join('');
+        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy) : positionActions(product.code, strategy);
+        const mark = product.kind === 'fund' ? (product.qty ? fundMark(product.source) : '—') : quotePrice(product.source);
+        const mobileCount = product.kind === 'fund' ? (product.qty ? ` · ${fundShares(product.qty)} 份` : '') : ` · ${number(product.qty)} 份`;
+        groupOf(id).push({
+          name: product.name, account: id, qty, price: product.price, amount: value, ratio: share(value),
+          html: `<tr data-holding-kind="${product.kind}" data-asset-class="${product.asset_class || 'unknown'}" data-account="${esc(id)}" data-amount="${value === null ? '' : value}" data-ratio="${share(value) === null ? '' : share(value)}"><td>${esc(product.name)}<small>${esc(product.code)}<span class="holding-mobile-count">${mobileCount}</span></small>${ownership}</td><td>${esc(custodyName(account, id))}</td><td class="num">${qty === null ? '—' : product.kind === 'fund' ? fundShares(qty) : number(qty)}</td><td class="num">${mark}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pendingAmount)}</td><td class="num">${ratio(value, account.equity)}</td><td>${actions}${moves}${links}</td></tr>`,
+        });
+      }
+    }
+    const ordered = [];
+    for (const id of ids) {
+      const cash = (account.custody_cash || {})[id] || 0;
+      const movable = settings && Object.keys(settings.accounts).some(other => other !== id);
+      ordered.push({
+        name: '现金', account: id, qty: cash, price: 1, amount: cash, ratio: share(cash),
+        html: `<tr data-holding-kind="cash" data-asset-class="cash" data-account="${esc(id)}" data-amount="${cash}" data-ratio="${share(cash) === null ? '' : share(cash)}"><td>现金<small>账面余额</small></td><td>${esc(custodyName(account, id))}</td><td class="num">${money(cash)}</td><td class="num">1.00</td><td class="num">${money(cash)}</td><td class="num">${ratio(cash, account.equity)}</td><td><button type="button" class="text-button" data-cash-adjust="${esc(id)}">校准</button>${movable ? `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="-1">${id === 'unlocated' ? '分配' : '划转'}</button>` : ''}</td></tr>`,
+      });
+      ordered.push(...(groups.get(id) || []));
+    }
+    for (const [id, rows] of groups) if (!ids.includes(id)) ordered.push(...rows);
+    const rows = sortRows(ordered, sorts.holdings, (row, key) => row[key]);
+    return `<div class="table-wrap"><table class="account-holdings-table"><thead><tr>${sortTh('标的','name',sorts.holdings)}<th scope="col">交易账户</th>${sortTh('份额','qty',sorts.holdings,true)}${sortTh('价格 / 元','price',sorts.holdings,true)}${sortTh('当前金额 / 元','amount',sorts.holdings,true)}${sortTh('资产占比','ratio',sorts.holdings,true)}<th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}<tr id="holdings-empty" hidden><td colspan="7" class="empty">暂无持仓</td></tr></tbody><tfoot><tr><th scope="row">合计</th><td></td><td></td><td></td><td class="num" data-holdings-total="amount"></td><td class="num" data-holdings-total="ratio"></td><td></td></tr></tfoot></table></div>`;
   }
 
   function accountDetails(account) {
@@ -160,12 +211,12 @@ export function createPortfolioView({
     const kinds = new Set(Object.keys(account.holdings_by_kind));
     if (Object.keys(account.fund_positions || {}).length || Object.keys(account.fund_pending || {}).length) kinds.add('fund');
     const filters = [...kinds].map(kind => `<option value="${kind}">${HOLDING_NAMES[kind]}</option>`).join('');
+    const accountFilters = accountIds(account).map(id => `<option value="account:${esc(id)}">${esc(custodyName(account, id))}</option>`).join('');
     return `${accountSummary(account)}${entryActions(account)}
       ${strategyAllocation(account)}${chartSection(account)}${pendingFundSection(account)}
-      <section id="account-holdings" class="section" aria-labelledby="account-holdings-title" tabindex="-1"><div class="section-heading"><h2 id="account-holdings-title">账户持仓</h2><select id="holding-filter" aria-label="持仓类别"><option value="">全部持仓</option><optgroup label="资产类别">${assetFilters}</optgroup><optgroup label="产品类型">${filters}</optgroup></select></div>
-        <p id="cash-class-detail" class="subtle" hidden>账面现金 ${money(account.cash)} 元 · 货币基金 ${finite(account.asset_allocation?.cash) ? `${money(account.asset_allocation.cash - account.cash)} 元` : '待估值'}</p>
+      <section id="account-holdings" class="section" aria-labelledby="account-holdings-title" tabindex="-1"><div class="section-heading"><h2 id="account-holdings-title">账户持仓</h2><select id="holding-filter" aria-label="持仓类别"><option value="">全部持仓</option><optgroup label="资产类别">${assetFilters}</optgroup><optgroup label="产品类型">${filters}</optgroup><optgroup label="交易账户">${accountFilters}</optgroup></select></div>
         ${holdingsTable(account)}</section>
-      ${custodySection(account, {strategyName, fundDisplayName})}${recordSection(account)}`;
+      ${recordSection(account)}`;
   }
 
   function areaTable(area) {
@@ -257,11 +308,18 @@ export function createPortfolioView({
     const rows = [...document.querySelectorAll('[data-holding-kind]')];
     function showHoldings(kind) {
       const assetClass = kind.startsWith('class:') ? kind.slice(6) : '';
-      holdingKind = Object.hasOwn(account.holdings_by_kind, kind) || Object.hasOwn(account.asset_allocation || {}, assetClass) ? kind : '';
+      const accountId = kind.startsWith('account:') ? kind.slice(8) : '';
+      const known = accountId ? rows.some(row => row.dataset.account === accountId)
+        : Object.hasOwn(account.holdings_by_kind, kind) || Object.hasOwn(account.asset_allocation || {}, assetClass);
+      holdingKind = known ? kind : '';
       filter.value = holdingKind;
-      for (const row of rows) row.hidden = !!holdingKind && (assetClass ? row.dataset.assetClass !== assetClass : row.dataset.holdingKind !== holdingKind);
-      document.querySelector('#cash-class-detail').hidden = holdingKind !== 'class:cash';
+      for (const row of rows) row.hidden = !!holdingKind && (accountId ? row.dataset.account !== accountId : assetClass ? row.dataset.assetClass !== assetClass : row.dataset.holdingKind !== holdingKind);
       document.querySelector('#holdings-empty').hidden = rows.some(row => !row.hidden);
+      const visible = rows.filter(row => !row.hidden);
+      const complete = visible.every(row => row.dataset.amount !== '');
+      const total = visible.reduce((sum, row) => sum + Number(row.dataset.amount || 0), 0);
+      document.querySelector('[data-holdings-total="amount"]').textContent = complete ? money(total) : '待估值';
+      document.querySelector('[data-holdings-total="ratio"]').textContent = complete ? ratio(total, account.equity) : '—';
     }
     function jumpTo(id) {
       const section = document.getElementById(id);

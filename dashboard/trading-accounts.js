@@ -1,6 +1,6 @@
-import { esc, finite, accountRequest } from './common.js';
+import { finite, accountRequest } from './common.js';
 
-import { money, amount, fundShares, shanghaiToday, includedPending } from './dashboard-format.js';
+import { money, fundShares, shanghaiToday } from './dashboard-format.js';
 
 function custodyName(account,id) {
   return account.trading_accounts?.accounts[id]?.name || '待归属';
@@ -36,49 +36,7 @@ function custodySelect(account, select, {side,kind,code,strategy,edit}) {
     cash:account.custody_cash[select.value] || 0};
 }
 
-function custodyProduct(account,kind,code) {
-  if (!account.trading_accounts) return '';
-  const quantities=new Map();
-  for(const row of account.custody_positions) {
-    if(row.kind===kind && row.code===code) quantities.set(row.account,(quantities.get(row.account) || 0)+row.qty);
-  }
-  return [...quantities].map(([id,qty])=>`<small>${esc(custodyName(account,id))} · ${fundShares(qty)} 份</small>`).join('');
-}
-
-function custodySection(account, {strategyName, fundDisplayName}) {
-  if (!account.trading_accounts) return '';
-  const pending=Object.values(account.fund_pending || {});
-  const ids=Object.keys(account.trading_accounts.accounts);
-  if (account.custody_cash.unlocated || account.custody_positions.some(r=>r.account==='unlocated') ||
-      pending.some(r=>!r.trading_account || r.trading_account==='unlocated')) ids.unshift('unlocated');
-  const options=account.trading_accounts.accounts;
-  const groups=ids.map(id=>{
-    const positions=account.custody_positions.filter(r=>r.account===id);
-    const cash=account.custody_cash[id] || 0;
-    const orders=pending.filter(r=>(r.trading_account || 'unlocated')===id);
-    const inTransit=orders.reduce((sum,r)=>sum+r.amount,0);
-    const valued=positions.every(r=>finite(r.market_value));
-    const assets=valued ? money(cash+inTransit+positions.reduce((sum,r)=>sum+r.market_value,0))+' 元' : '待估值';
-    const action=(kind,index)=>Object.entries(options).some(([other,row])=>other!==id && (kind==='cash' || row.channel===kind))
-      ? `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${index}">${id==='unlocated'?'分配':'划转'}</button>` : '';
-    const adjust=id!=='unlocated' || cash ? `<button type="button" class="text-button" data-cash-adjust="${esc(id)}">校准</button>` : '';
-    const rows=positions.map(row=>{
-      const name=row.kind==='fund' ? fundDisplayName(row.code) : account.positions.find(p=>p.code===row.code)?.name;
-      return `<tr><td>${esc(name || row.code)}<small>${esc(row.code)} · ${esc(strategyName(row.strategy))}</small></td><td class="num">${fundShares(row.qty)}</td><td class="num">${amount(row.market_value)}</td><td>${action(row.kind,account.custody_positions.indexOf(row))}</td></tr>`;
-    }).join('');
-    const transitRows=orders.map(order=>{
-      const name=fundDisplayName(order.code);
-      return `<tr><td>${esc(name || order.code)}<small>${esc([name && order.code, strategyName(order.strategy)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.nav_date)} · ${money(order.amount)} 元</small></td><td>${esc(order.nav_date)}</td><td class="num">${money(order.amount)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button></div></td></tr>`;
-    }).join('');
-    return `<details class="custody-group"${id==='unlocated'?' open':''}><summary>${esc(custodyName(account,id))} · ${assets}${inTransit > 0 ? ` · ${includedPending(inTransit)}` : ''}</summary>
-      <p>现金 ${money(cash)} 元 ${cash>0?action('cash',-1):''} ${adjust}</p>
-      ${rows?`<div class="table-wrap"><table><thead><tr><th scope="col">持仓</th><th scope="col" class="num">份额</th><th scope="col" class="num">已确认市值 / 元</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
-      ${transitRows?`<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">在途申购</th><th scope="col">买入日</th><th scope="col" class="num">扣款 / 元</th><th scope="col">操作</th></tr></thead><tbody>${transitRows}</tbody></table></div>`:''}</details>`;
-  }).join('');
-  return `<section class="section"><div class="section-heading"><h2>按交易账户查看</h2><a href="/settings/accounts">账户设置</a></div>${groups}</section>`;
-}
-
-export { custodyName, custodySelect, custodyProduct, custodySection };
+export { custodyName, custodySelect };
 
 export function createCustodyDialogs({strategyName, reloadAccount, showEntryReceipt}) {
   function openCashAdjust(account,id,edit=null) {
