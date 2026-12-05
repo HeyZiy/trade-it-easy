@@ -4,6 +4,8 @@ import { number, price, money, reportDate, SIDES, isFundTrade, fundShares, shang
 
 import { custodyName } from './trading-accounts.js';
 
+import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 export function createRecords({currentAccount, strategyName, fundDisplayName}) {
   const recordDisplays = new Map();
   let entryReceipt = '';
@@ -110,7 +112,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     return `\uFEFF${lines.join('\r\n')}\r\n`;
   }
 
-  function recordTable(rows, ascending) {
+  function recordTable(rows, sort) {
     if (!rows.length) return '<div class="empty">暂无流水</div>';
     const body = rows.map(row => {
       const fund = isFundTrade(row.side) || ['fund','pending'].includes(row.kind);
@@ -137,12 +139,12 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       const nav = row.side === 'fund_confirm' ? `<small>单位净值 ${esc(row.nav ?? '—')}</small>` : '';
       return `<tr><td>${esc(day)}${recorded}</td><td>${esc(label)}<small>${esc(detail)}</small>${nav}${action}</td><td class="num">${fund ? fundShares(row.qty) : number(row.qty)}</td><td class="num">${price(recordPrice)}</td><td class="num">${price(recordFee(row))}</td></tr>`;
       }).join('');
-      return `<div class="table-wrap"><table><thead><tr><th aria-sort="${ascending ? 'ascending' : 'descending'}"><button type="button" data-record-sort class="text-button">交易日期 ${ascending ? '↑' : '↓'}</button></th><th>类型 / 明细</th><th class="num">份额</th><th class="num">价格或金额 / 元</th><th class="num">手续费 / 元</th></tr></thead><tbody>${body}</tbody></table></div>`;
+      return `<div class="table-wrap"><table><thead><tr>${sortTh('交易日期','date',sort)}<th scope="col">类型 / 明细</th>${sortTh('份额','qty',sort,true)}${sortTh('价格或金额 / 元','amount',sort,true)}${sortTh('手续费 / 元','fee',sort,true)}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
   function bindRecords(view, editRecordEvent) {
     const viewId = view.id;
-    if (!recordDisplays.has(viewId)) recordDisplays.set(viewId, {expanded:false, all:false});
+    if (!recordDisplays.has(viewId)) recordDisplays.set(viewId, {expanded:false, all:false, sort:{key:'date', dir:-1}});
     const display = recordDisplays.get(viewId);
     const trigger = document.querySelector('#account-records-link');
     const section = document.querySelector('#account-records');
@@ -169,14 +171,13 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     let filtered;
     function updateResults() {
       display.filters = Object.fromEntries(fields.map(field => [field.name, field.value]));
-      const direction = display.ascending ? 1 : -1;
-      filtered = filterRecords(rows, display.filters).sort((a, b) =>
-        direction * (subscriptionDay(a) || a.date).localeCompare(subscriptionDay(b) || b.date));
+      filtered = sortRows(filterRecords(rows, display.filters), display.sort, (row, key) => key === 'date' ? (subscriptionDay(row) || row.date)
+        : key === 'qty' ? row.qty : key === 'amount' ? recordAmount(row) : recordFee(row));
       allRecords.hidden = filtered.length <= 20;
       allRecords.textContent = display.all ? '只看最近 20 笔' : `查看全部 ${filtered.length} 笔`;
       exportButton.disabled = !filtered.length;
       section.querySelector('#record-count').textContent = `${filtered.length} 笔流水`;
-      results.innerHTML = recordTable(display.all ? filtered : filtered.slice(0,20), display.ascending);
+      results.innerHTML = recordTable(display.all ? filtered : filtered.slice(0,20), display.sort);
     }
     controls.oninput = updateResults;
     section.querySelector('#reset-record-filters').onclick = () => {
@@ -188,10 +189,11 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       updateResults();
     };
     results.onclick = event => {
-      if (event.target.closest('[data-record-sort]')) {
-        display.ascending = !display.ascending;
+      const sortButton = event.target.closest('[data-sort-key]');
+      if (sortButton) {
+        display.sort = nextSort(display.sort, sortButton.dataset.sortKey, sortButton.closest('th').classList.contains('num'));
         updateResults();
-        results.querySelector('[data-record-sort]').focus();
+        results.querySelector(`[data-sort-key="${display.sort.key}"]`).focus();
         return;
       }
       const button = event.target.closest('[data-edit-event]');

@@ -226,14 +226,14 @@ export function createAccountActions({
         const rows=plan.rows.filter(row=>row.deviation!==null || row===area).map(row=>{
           const gap=row===area ? Math.round((row.invested+row.after_cash-row.residual_budget)*100)/100 : row.deviation;
           const label=row===area ? (gap>0?'高于余量':gap<0?'低于余量':'符合余量') : (gap>0?'超配':gap<0?'低配':'已对齐');
-          return `<tr><td>${esc(row.name)}</td><td>${row.change>0?'+':''}${money(row.change)}</td><td>${money(row.after_cash)}</td><td>${label}${gap?` ${money(Math.abs(gap))}`:''}</td></tr>`;
+          return `<tr><td>${esc(row.name)}</td><td class="num">${row.change>0?'+':''}${money(row.change)}</td><td class="num">${money(row.after_cash)}</td><td>${label}${gap?` ${money(Math.abs(gap))}`:''}</td></tr>`;
         }).join('');
         const overweight=plan.rows.filter(row=>row.holding_overweight).map(row=>row.name);
         const note=plan.shortfall>0?`按当前持仓，达到策略预算共需现金 ${money(plan.required_cash)} 元。可调配 ${money(plan.available_cash)} 元，按各策略所需现金的比例分配后，仍低于预算 ${money(plan.shortfall)} 元。`:overweight.length?'已补足低配策略的现金。':'本次调整后，各策略达到已设预算。';
         const retained=plan.rows.filter(row=>row.deviation===null && row!==area && row.after_cash>0)
           .map(row=>`${esc(row.name)}保留现金 ${money(row.after_cash)} 元。`).join('');
         const basis = valuationLabel(plan.valuation) + (Object.keys(account.fund_positions || {}).length ? ' · 场外按各自净值日' : '');
-        preview.innerHTML=`<p class="entry-preview">${note}${overweight.length?` ${esc(overweight.join('、'))}的持仓市值已超过预算。`:''}${retained}</p><p class="subtle">${esc(basis)}</p><div class="table-wrap"><table class="cash-plan-table"><thead><tr><th>策略</th><th>现金调整 / 元</th><th>调整后现金 / 元</th><th>调整后偏离预算 / 元</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        preview.innerHTML=`<p class="entry-preview">${note}${overweight.length?` ${esc(overweight.join('、'))}的持仓市值已超过预算。`:''}${retained}</p><p class="subtle">${esc(basis)}</p><div class="table-wrap"><table class="cash-plan-table"><thead><tr><th scope="col">策略</th><th scope="col" class="num">现金调整 / 元</th><th scope="col" class="num">调整后现金 / 元</th><th scope="col">调整后偏离预算 / 元</th></tr></thead><tbody>${rows}</tbody></table></div>`;
         preview.hidden=false;
       } catch(failure) {
         if(dialog.dataset.request===dialogRequest) {preview.hidden=true;error.textContent=failure.message;error.hidden=false;}

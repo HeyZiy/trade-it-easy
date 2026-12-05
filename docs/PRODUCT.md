@@ -32,7 +32,7 @@ Python 标准库单文件服务（`dashboard.py`，ThreadingHTTPServer + Basic �
 
 ## Capabilities and Constraints
 
-- 页面：交易工作台（账户总览/持仓/待确认申购与赎回/流水/建议/研究报告）、ETF 择时研究页（`/research/timing`）、账户设置（目标占比、交易账户、费用、长期配置配比、标的池、历史配置）。
+- 页面：交易工作台（账户总览/持仓/按交易账户查看（含在途申购明细）/待到账赎回/流水/建议/研究报告）、ETF 择时研究页（`/research/timing`）、账户设置（目标占比、交易账户、费用、长期配置配比、标的池、历史配置）。
 - 记账事件类型见 `src/account_replay.py`（`make_event` 白名单 + `_Replay.apply`），新增类型必须走全触点（见 skill trade-it-easy-dev 的 ledger-event-types 参考）。
 - 四个组合：长期配置（allocation）、跨资产动量（signal）、质量动量（signal）、待定组合（holding，承接正式策略外全部持仓与现金）。
 - 未决：不做多账户共享、不接实盘自动下单（已确认，2026-11）。
