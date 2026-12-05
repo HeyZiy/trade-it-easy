@@ -4,13 +4,18 @@ import { money, SIDES, acceptsFunds, fundShares, shanghaiToday, dcaSourceLabel }
 
 import { custodyName, custodySelect } from './trading-accounts.js';
 
+import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 export function createFundDialogs({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt, openFundOrders,
 }) {
   let fundVoidReceipt;
 
   function pendingFundSection(account, recordedToday=account.dca?.recorded_today || []) {
-    return pendingSubscriptionSection(account, recordedToday) + pendingRedemptionSection(account);
+    const autoNote = recordedToday.length
+      ? `<p class="subtle">${esc(`今日已自动记账 ${recordedToday.length} 笔（净值日 ${[...new Set(recordedToday)].join('、')}）`)}</p>`
+      : '';
+    return autoNote + pendingRedemptionSection(account);
   }
 
   function fundVoidStatus(view, side) {
@@ -23,22 +28,8 @@ export function createFundDialogs({
     const orders = Object.values(account.fund_redeem_pending || {}).filter(order=>view.id==='etf' || order.strategy===view.id);
     const receipt = fundVoidStatus(view, 'fund_redeem_void');
     if (!orders.length && !receipt) return '';
-    const rows = orders.map(order=>`<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-redeem-receipt="${esc(order.id)}">确认到账</button><button type="button" class="text-button fund-void-action" data-redeem-void="${esc(order.id)}">撤销登记</button></div></td></tr>`).join('');
-    return `<section class="section"><div class="section-heading"><h2>待到账赎回</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th>基金</th><th class="num">申请日</th><th class="num">申请份额</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
-  }
-
-  function pendingSubscriptionSection(account, recordedToday) {
-    const pending = Object.values(account.fund_pending || {});
-    const autoNote = recordedToday.length
-      ? `今日已自动记账 ${recordedToday.length} 笔（净值日 ${[...new Set(recordedToday)].join('、')}）`
-      : '';
-    if (!pending.length && !autoNote) return '';
-    const rows = pending.map(order => {
-      const name = fundDisplayName(order.code);
-      return `<tr><td>${esc(name || order.code)}<small>${esc([name && order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.nav_date)} · ${money(order.amount)} 元</small></td><td class="num">${esc(order.nav_date)}</td><td class="num">${money(order.amount)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button></div></td></tr>`;
-    }).join('');
-    const note = autoNote ? `<p class="subtle">${esc(autoNote)}</p>` : '';
-    return `<section id="fund-pending" class="section"><div class="section-heading"><h2>待确认申购</h2>${rows ? `<span class="subtle">在途 ${money(account.pending_fund_value)} 元</span>` : ''}</div>${note}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th>基金</th><th class="num">买入日</th><th class="num">实际扣款 / 元</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
+    const rows = orders.map(order=>`<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td>${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-redeem-receipt="${esc(order.id)}">确认到账</button><button type="button" class="text-button fund-void-action" data-redeem-void="${esc(order.id)}">撤销登记</button></div></td></tr>`).join('');
+    return `<section class="section"><div class="section-heading"><h2>待到账赎回</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col">申请日</th><th scope="col" class="num">申请份额</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
   }
 
   async function fillFundName(dialog, session, input, hint, state) {
@@ -489,7 +480,7 @@ export function createFundDialogs({
       error.hidden=true;
     }
     function renderPlans() {
-      plansBox.innerHTML=plans.length ? `<table><thead><tr><th>基金</th><th>计划</th><th>状态</th><th>下次扣款日</th><th>操作</th></tr></thead><tbody>${plans.map(plan=>{
+      plansBox.innerHTML=plans.length ? `<table><thead><tr><th scope="col">基金</th><th scope="col">计划</th><th scope="col">状态</th><th scope="col">下次扣款日</th><th scope="col">操作</th></tr></thead><tbody>${plans.map(plan=>{
         const name=fundDisplayName(plan.code);
         const owner=strategyName(plan.strategy || 'core');
         let cadence='每个交易日';
@@ -523,14 +514,14 @@ export function createFundDialogs({
         };
       }
     }
-    let installmentsAscending = false;
+    let installmentSort = {key:'date', dir:-1};
     function renderInstallments() {
       installmentsBox.hidden = !selectedPlan;
       if (!selectedPlan) return;
       const plan = selectedPlan;
       const statuses = {missing:'未记账', pending:'待确认份额', confirmed:'已确认', voided:'已撤销登记', deleted:'已删除'};
       const installments = plan.installments || [];
-      const rows = (installmentsAscending ? [...installments].reverse() : installments).map(row => {
+      const rows = sortRows(installments, installmentSort, (row, key) => key === 'date' ? row.due_date : row.amount).map(row => {
         const status = statuses[row.status];
         const action = row.restoration_terms ? '重新补记' : row.status==='missing' ? '手动补记' : '';
         const detail = [row.code!==plan.code ? row.code : '', dcaSourceLabel(row.source),
@@ -539,12 +530,13 @@ export function createFundDialogs({
         return `<tr><td>${esc(row.due_date)}</td><td class="num">${money(row.amount)}</td><td>${esc(status)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${row.order_id ? `<button type="button" class="text-button" data-dca-order="${esc(row.order_id)}">查看申购</button> ` : ''}${action ? `<button type="button" class="text-button" data-dca-due="${esc(row.due_date)}">${action}</button>` : ''}</td></tr>`;
       }).join('');
       installmentsBox.innerHTML = `<div class="section-heading"><h3 id="dca-installments-title">${esc(fundDisplayName(plan.code) || plan.code)} · 每期记录</h3><span class="subtle">最近 ${esc(account.dca.history_days)} 天</span></div>
-        ${rows ? `<div class="table-wrap dca-history-table"><table><thead><tr><th aria-sort="${installmentsAscending ? 'ascending' : 'descending'}"><button type="button" data-dca-sort class="text-button">扣款日 ${installmentsAscending ? '↑' : '↓'}</button></th><th class="num">金额 / 元</th><th>记账状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="subtle">这段时间暂无到期记录。</p>'}`;
-      const sort = installmentsBox.querySelector('[data-dca-sort]');
-      if (sort) sort.onclick = () => {
-        installmentsAscending = !installmentsAscending;
+        ${rows ? `<div class="table-wrap dca-history-table"><table><thead><tr>${sortTh('扣款日','date',installmentSort)}${sortTh('金额 / 元','amount',installmentSort,true)}<th scope="col">记账状态</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="subtle">这段时间暂无到期记录。</p>'}`;
+      installmentsBox.onclick = event => {
+        const button = event.target.closest('[data-sort-key]');
+        if (!button) return;
+        installmentSort = nextSort(installmentSort, button.dataset.sortKey, button.closest('th').classList.contains('num'));
         renderInstallments();
-        installmentsBox.querySelector('[data-dca-sort]').focus();
+        installmentsBox.querySelector(`[data-sort-key="${installmentSort.key}"]`).focus();
       };
       for (const button of installmentsBox.querySelectorAll('[data-dca-order]')) {
         button.onclick = () => {

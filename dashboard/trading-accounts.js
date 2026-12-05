@@ -1,6 +1,6 @@
 import { esc, finite, accountRequest } from './common.js';
 
-import { money, fundShares, shanghaiToday, includedPending } from './dashboard-format.js';
+import { money, amount, fundShares, shanghaiToday, includedPending } from './dashboard-format.js';
 
 function custodyName(account,id) {
   return account.trading_accounts?.accounts[id]?.name || '待归属';
@@ -64,11 +64,16 @@ function custodySection(account, {strategyName, fundDisplayName}) {
     const adjust=id!=='unlocated' || cash ? `<button type="button" class="text-button" data-cash-adjust="${esc(id)}">校准</button>` : '';
     const rows=positions.map(row=>{
       const name=row.kind==='fund' ? fundDisplayName(row.code) : account.positions.find(p=>p.code===row.code)?.name;
-      return `<tr><td>${esc(name || row.code)}<small>${esc(row.code)} · ${esc(strategyName(row.strategy))}</small></td><td>${fundShares(row.qty)}</td><td>${money(row.market_value)}</td><td>${action(row.kind,account.custody_positions.indexOf(row))}</td></tr>`;
+      return `<tr><td>${esc(name || row.code)}<small>${esc(row.code)} · ${esc(strategyName(row.strategy))}</small></td><td class="num">${fundShares(row.qty)}</td><td class="num">${amount(row.market_value)}</td><td>${action(row.kind,account.custody_positions.indexOf(row))}</td></tr>`;
+    }).join('');
+    const transitRows=orders.map(order=>{
+      const name=fundDisplayName(order.code);
+      return `<tr><td>${esc(name || order.code)}<small>${esc([name && order.code, strategyName(order.strategy)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.nav_date)} · ${money(order.amount)} 元</small></td><td>${esc(order.nav_date)}</td><td class="num">${money(order.amount)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button></div></td></tr>`;
     }).join('');
     return `<details class="custody-group"${id==='unlocated'?' open':''}><summary>${esc(custodyName(account,id))} · ${assets}${inTransit > 0 ? ` · ${includedPending(inTransit)}` : ''}</summary>
       <p>现金 ${money(cash)} 元 ${cash>0?action('cash',-1):''} ${adjust}</p>
-      ${rows?`<div class="table-wrap"><table><thead><tr><th>持仓</th><th>份额</th><th>市值 / 元</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:''}</details>`;
+      ${rows?`<div class="table-wrap"><table><thead><tr><th scope="col">持仓</th><th scope="col" class="num">份额</th><th scope="col" class="num">已确认市值 / 元</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}
+      ${transitRows?`<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">在途申购</th><th scope="col">买入日</th><th scope="col" class="num">扣款 / 元</th><th scope="col">操作</th></tr></thead><tbody>${transitRows}</tbody></table></div>`:''}</details>`;
   }).join('');
   return `<section class="section"><div class="section-heading"><h2>按交易账户查看</h2><a href="/settings/accounts">账户设置</a></div>${groups}</section>`;
 }

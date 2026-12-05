@@ -2,8 +2,10 @@ import { esc, accountRequest } from './common.js';
 import { money, fundShares, dcaSourceLabel } from './dashboard-format.js';
 import { custodyName } from './trading-accounts.js';
 
+import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 export function createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid}) {
-  const filters = {code:'', status:'active', sort:'date', ascending:false};
+  const filters = {code:'', status:'active', sort:{key:'date', dir:-1}};
   let selectedId;
   const statuses = {active:'有效申购', deleted:'已删除', voided:'已撤销登记', all:'全部'};
   const day = order => order.row.nav_date || order.row.date;
@@ -41,11 +43,9 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
     const results = content.querySelector('#fund-orders-results');
     const error = content.querySelector('[role=alert]');
     function update() {
-      const rows = [...orders.values()].filter(order => (filters.status==='all' || state(order)===filters.status) && order.row.code.includes(filters.code));
-      const direction = filters.ascending ? 1 : -1;
-      rows.sort((a,b) => direction * (filters.sort==='amount' ? a.row.amount-b.row.amount : day(a).localeCompare(day(b))));
-      const heading = (key,label) => `<th ${filters.sort===key ? `aria-sort="${filters.ascending?'ascending':'descending'}"` : ''}><button type="button" class="text-button" data-order-sort="${key}">${label}${filters.sort===key ? filters.ascending?' ↑':' ↓' : ''}</button></th>`;
-      results.innerHTML = rows.length ? `<table><thead><tr>${heading('date','申购日期')}<th>基金 / 平台</th>${heading('amount','扣款 / 元')}<th>确认份额</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(order => {
+      const rows = sortRows([...orders.values()].filter(order => (filters.status==='all' || state(order)===filters.status) && order.row.code.includes(filters.code)), filters.sort,
+        (order, key) => key === 'date' ? day(order) : key === 'amount' ? order.row.amount : (order.confirmation?.qty ?? order.row.qty));
+      results.innerHTML = rows.length ? `<table><thead><tr>${sortTh('申购日期','date',filters.sort)}<th scope="col">基金 / 平台</th>${sortTh('扣款 / 元','amount',filters.sort,true)}${sortTh('确认份额','qty',filters.sort,true)}<th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(order => {
         const {row, confirmation, deleted, events} = order;
         const active = state(order)==='active';
         const target = confirmation || account.fund_pending?.[row.id] || row;
@@ -62,13 +62,12 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
     content.querySelector('#fund-orders-code').oninput = event => {filters.code=event.target.value.trim();update();};
     content.querySelector('#fund-orders-status').onchange = event => {filters.status=event.target.value;update();};
     results.onclick = async event => {
-      const sort=event.target.closest('[data-order-sort]');
+      const sort=event.target.closest('[data-sort-key]');
       if (sort) {
-        const key=sort.dataset.orderSort;
-        filters.ascending=filters.sort===key && !filters.ascending;
-        filters.sort=key;
+        const key=sort.dataset.sortKey;
+        filters.sort=nextSort(filters.sort, key, sort.closest('th').classList.contains('num'));
         update();
-        results.querySelector(`[data-order-sort="${key}"]`).focus();
+        results.querySelector(`[data-sort-key="${key}"]`).focus();
         return;
       }
       const edit=event.target.closest('[data-order-edit]');
@@ -95,7 +94,7 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
 
   function open(orderId) {
     selectedId=orderId;
-    Object.assign(filters,{code:'',status:orderId?'all':'active',sort:'date',ascending:false});
+    Object.assign(filters,{code:'',status:orderId?'all':'active',sort:{key:'date',dir:-1}});
     const dialog=document.querySelector('#fund-orders-dialog');
     document.querySelector('#fund-orders-close').onclick=()=>dialog.close();
     render();

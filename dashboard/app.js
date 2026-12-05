@@ -91,7 +91,7 @@ function render() {
   document.querySelector('#account').innerHTML = selected===0 ? portfolio.summaryPage() : portfolio.fundedStrategyPage(account);
   bindPerformance(account, data.reports);
   bindAccountActions(account);
-  portfolio.bindCoreSort(account, bindAccountActions);
+  portfolio.bindSort(account, bindAccountActions);
 }
 
 async function fetchOverview() {

@@ -230,10 +230,8 @@ footer { padding-top: 25px; font-size: 11px; color: #61716a; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 .allocation-table td { vertical-align: top; }
-.allocation-table th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
-.allocation-table th.sortable:focus-visible { outline: 3px solid rgba(180,137,77,.38); outline-offset: -3px; }
-.allocation-table th.sortable:hover { color: var(--green); }
-.allocation-table th.sortable.sorted { color: var(--green); }
+th .text-button { font: inherit; color: inherit; letter-spacing: inherit; text-align: inherit; padding: 0; white-space: nowrap; }
+th .text-button:hover { background: none; color: var(--green); }
 .allocation-table td:nth-last-child(2) { min-width: 175px; }
 .allocation-table .allocation-attention { background: #fdf6e7; }
 .allocation-table .allocation-strong { background: #fdefe6; }
@@ -292,6 +290,7 @@ dialog details { margin: 15px 0; color: var(--muted); font-size: 12px; }
 .custody-group { padding: 12px 0; border-bottom: 1px solid #dce5df; }
 .custody-group summary { cursor: pointer; font-weight: 600; }
 .custody-group p { margin: 10px 0; }
+.custody-group .table-wrap + .table-wrap { margin-top: 12px; }
 .entry-grid input, .entry-grid select, .config-table input { min-width: 0; width: 100%; padding: 11px 12px; font: inherit; font-size: 14px; color: var(--ink); background: #fbfcfb; border: 1px solid #cbd7ce; border-radius: 8px; transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease; }
 .entry-grid input:focus, .entry-grid select:focus, .config-table input:focus { outline: 0; border-color: #6e9c88; background: white; box-shadow: 0 0 0 3px rgba(47,122,91,.11); }
 .entry-preview { border: 1px solid #e2e9e3; border-radius: 10px; padding: 14px 16px; background: #f3f7f4; font-size: 12px; line-height: 1.6; }

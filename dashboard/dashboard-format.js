@@ -3,6 +3,8 @@ import { finite } from './common.js';
 const number = value => finite(value) ? value.toLocaleString('zh-CN', {maximumFractionDigits:0}) : '—';
 const price = value => finite(value) ? value.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:4}) : '—';
 const money = value => finite(value) ? value.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2}) : '—';
+// 金额列：有对象但估值未到位时显示「待估值」，不适用（无持仓、无目标）时由调用方给「—」。
+const amount = value => finite(value) ? money(value) : '待估值';
 export const includedPending = amount => amount > 0 ? `包含在途 ${money(amount)} 元` : '';
 const signed = value => { const rounded=Number(value.toFixed(2)); return `${rounded>0?'+':''}${rounded.toFixed(2)}`; };
 const percent = nav => finite(nav) && nav > 0 ? `${signed((nav - 1) * 100)}%` : '—';
@@ -33,7 +35,7 @@ const quotePrice = row => finite(row.close) ? price(row.close) : '<small class="
 const valuationLabel = valuation => valuation?.date ? `收盘估值 · ${valuation.date}` : '估值日待确认';
 
 export {
-  number, price, money, signed, percent, excess, ratio, accountName, reportDate, timestamp,
+  number, price, money, amount, signed, percent, excess, ratio, accountName, reportDate, timestamp,
   isoDay, SIDES, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, isFundTrade, fundShares,
   shanghaiToday, quotePrice, valuationLabel,
 };
