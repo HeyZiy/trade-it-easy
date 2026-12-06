@@ -61,6 +61,10 @@ def affordable_shares(cash: float, price: float) -> int:
     return min(by_rate, by_minimum)
 
 
+def commission(amount: float) -> float:
+    return round(max(MIN_COMMISSION, amount * FEE_COMMISSION), 2)
+
+
 def _sell_block(code: str, snap: ExecSnapshot) -> Optional[str]:
     if code in snap.unavailable:
         return 'status/limits_unknown'
@@ -134,39 +138,46 @@ def plan_exit_retry(exit_queue: Dict[str, str], snap: ExecSnapshot) -> ExecPlan:
 
 
 def plan_round(selected: List[str], exit_reasons: Dict[str, str],
-               per_budget: float, snap: ExecSnapshot, deferred=(), industries=None) -> ExecPlan:
+               per_budget: float, snap: ExecSnapshot, deferred=(), industries=None, *,
+               headroom: float = float('inf')) -> ExecPlan:
     """先执行退出意图，再用剩余名额和现金补新仓。"""
     result = plan_exit_retry(exit_reasons, snap)
     counts = dict(snap.counts)
     cash = snap.cash
     for sale in result.trades:
         counts[sale.code] -= sale.qty
-        cash += sale.qty * sale.price
+        amount = round(sale.qty * sale.price, 2)
+        cash += amount - commission(amount)
+        headroom += amount
 
     reserved = {c for c, n in counts.items() if n > 0}
     deferred = set(deferred)
     for code in selected:
         if snap.counts.get(code, 0) > 0 or code in deferred or code in reserved:
             continue
+        if len(reserved) >= TOP_N:
+            result.blocked.append(BlockedEvent(code, "buy", "entry", "slot"))
+            break
         px = snap.prices.get(code)
         blocked = _buy_block(code, snap)
         if blocked is not None:
             result.blocked.append(BlockedEvent(code, "buy", "entry", blocked))
             continue
-        if len(reserved) >= TOP_N:
-            result.blocked.append(BlockedEvent(code, "buy", "entry", "slot"))
-            continue
         blocked = industry_buy_block(code, reserved, industries)
         if blocked:
             result.blocked.append(BlockedEvent(code, 'buy', 'entry', blocked))
             continue
-        qty = floor_lot(min(per_budget / px, affordable_shares(cash, px)))
+        qty = floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
         if qty < 100:
             result.blocked.append(BlockedEvent(code, "buy", "entry", "cash/lot"))
             continue
         result.trades.append(TradeIntent(
             code, snap.names.get(code, ""), "buy", qty, px, "entry"))
-        cash -= qty * px
+        amount = round(qty * px, 2)
+        cash -= amount + commission(amount)
+        headroom -= amount
         reserved.add(code)
+        if len(reserved) >= TOP_N:
+            break
 
     return result

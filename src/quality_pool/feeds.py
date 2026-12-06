@@ -583,7 +583,7 @@ def raw_closes_at(codes: List[str], asof: str) -> Dict[str, float]:
 
 
 def day_limits(codes: List[str], exec_date: str,
-               prev_close: Dict[str, float],
+               prev_close: Optional[Dict[str, float]] = None,
                status: Optional[pd.DataFrame] = None) -> Dict[str, Tuple[float, float]]:
     """执行日涨跌停价只接受当天官方有效值；缺失不推造10%限制。
 

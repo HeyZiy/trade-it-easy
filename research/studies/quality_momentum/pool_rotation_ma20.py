@@ -139,6 +139,18 @@ def _quality(asof, universe, requested):
     return passed, failed, values
 
 
+def _paused_flags(ordered):
+    """执行日停牌的标的无法成交，不能占用补位名单。"""
+    quotes = get_current_data()
+    flags = []
+    for code in ordered:
+        try:
+            flags.append(_b.bool(quotes[code].paused))
+        except (KeyError, TypeError, AttributeError):
+            flags.append(True)
+    return np.array(flags, dtype=bool)
+
+
 def _rank_entries(asof, codes):
     if not codes:
         return [], []
@@ -159,6 +171,7 @@ def _rank_entries(asof, codes):
     volatility = returns.std(axis=0, ddof=1) * _math.sqrt(250) * 100.0
     eligible = valid_vol.copy()
     eligible[valid_vol] = volatility < VOLATILITY_MAX
+    eligible &= ~_paused_flags(ordered)
     columns = closes.columns[eligible]
     momentum = prices[:-SKIP_RECENT_CLOSES, eligible]
     valid = (np.isfinite(momentum) & (momentum > 0)).all(axis=0)

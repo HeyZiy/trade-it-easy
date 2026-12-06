@@ -1,11 +1,9 @@
 """实际账户持仓、预算与实时行情组成的执行检查快照。"""
 
 import logging
-from datetime import date
 
 import pandas as pd
 
-import src.trading_calendar as trading_calendar
 from data_provider.security_names import names_for
 from src.quality_pool import execution, feeds
 
@@ -21,10 +19,8 @@ def build_snapshot(exec_date: str, selected: list[str], *, account_facts) -> exe
     codes = sorted(counts.keys() | set(selected))
     prices = feeds.fetch_realtime_prices(codes)
 
-    prev_day = trading_calendar.previous_trading_day(date.fromisoformat(exec_date))
-    prev_close = feeds.raw_closes_at(codes, prev_day.isoformat())
     status = feeds.fetch_execution_status(codes, exec_date)
-    limits = feeds.day_limits(codes, exec_date, prev_close, status=status)
+    limits = feeds.day_limits(codes, exec_date, status=status)
 
     suspended: dict = {}
     st: dict = {}

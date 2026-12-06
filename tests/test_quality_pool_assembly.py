@@ -15,7 +15,11 @@ def test_snapshot_uses_account_cash_budget_and_only_current_codes(env):
         requested.extend(codes)
         return {c: px[c] for c in codes}
 
+    def unexpected_historical_closes(*args):
+        raise AssertionError("执行时使用官方涨跌停价，无需重取候选的昨收")
+
     env.setattr(feeds, "fetch_realtime_prices", prices)
+    env.setattr(feeds, "raw_closes_at", unexpected_historical_closes)
     facts = {"positions": [{"code": "600001", "count": 500, "avail_count": 300}],
              "cash": 1000., "budget": 20000.}
     snap = assembly.build_snapshot("2026-10-02", ["600002"], account_facts=facts)

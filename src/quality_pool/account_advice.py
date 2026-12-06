@@ -9,8 +9,7 @@ from src.quality_pool.signal import SignalPlan
 
 
 def is_current(signal, day):
-    return (signal and signal["date"] == day and not signal.get("issues")
-            and signal.get("strategy_version") == config.STRATEGY_VERSION)
+    return signal and signal["date"] == day and not signal.get("issues")
 
 
 def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
@@ -24,10 +23,16 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
     if any(c not in snapshot.prices for c in snapshot.counts):
         raise ValueError("质量动量实际持仓价格缺失，暂停建议")
     if plan:
-        # 先形成预算内的目标，实际可买数量由 advice 按已分配现金收紧。
+        per_budget = snapshot.equity / config.TOP_N
+        invested = sum(qty * snapshot.prices[code] for code, qty in snapshot.counts.items())
+        funded = execution.plan_round(plan.entries, exits, per_budget, snapshot,
+                                      plan.deferred, plan.industries, headroom=snapshot.equity - invested)
+        funded_entries = [trade.code for trade in funded.trades if trade.side == "buy"]
+        funded_codes = set(funded_entries)
+        entries = funded_entries + [code for code in plan.entries if code not in funded_codes]
+        # 实际买得起的候选优先。预算内的剩余目标可在当日分配现金后激活。
         planning = replace(snapshot, cash=max(snapshot.cash, snapshot.equity))
-        result = execution.plan_round(plan.entries, exits, snapshot.equity / config.TOP_N,
-                                      planning, deferred=plan.deferred, industries=plan.industries)
+        result = execution.plan_round(entries, exits, per_budget, planning, plan.deferred, plan.industries)
     else:
         result = execution.plan_exit_retry(exits, snapshot)
     counts = dict(snapshot.counts)
@@ -36,8 +41,7 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
         counts[trade.code] = counts.get(trade.code, 0) + (trade.qty if trade.side == "buy" else -trade.qty)
         orders.append({**asdict(trade), "target_count": counts[trade.code], "remaining": trade.qty})
     state["pending_plan"] = None
-    signal = {"date": day, "strategy_version": config.STRATEGY_VERSION,
-              "prices": snapshot.prices, "orders": orders,
+    signal = {"date": day, "prices": snapshot.prices, "orders": orders,
               "budget": snapshot.equity, "issues": None,
               "blocked": [asdict(b) for b in result.blocked]}
     signal["id"] = short_digest(json.dumps(signal, sort_keys=True))
@@ -51,8 +55,6 @@ def advice(signal, strategy, today, *, dismissed):
         return [], "建议已过期，等待交易日更新"
     if signal.get("issues"):
         return [], signal["issues"]
-    if signal.get("strategy_version") != config.STRATEGY_VERSION:
-        return [], "策略规则已更新，等待生成新建议"
     if strategy["budget"] is None or strategy["budget"] <= 0:
         return [], "请先设置质量动量目标比例"
     orders = signal["orders"]
@@ -83,7 +85,7 @@ def advice(signal, strategy, today, *, dismissed):
         if qty <= 0:
             continue
         amount = round(qty * price, 2)
-        fee = round(max(config.MIN_COMMISSION, amount * config.FEE_COMMISSION), 2)
+        fee = execution.commission(amount)
         if side == "sell":
             if available + amount < fee:
                 return [], "策略现金不足以扣除卖出费用"

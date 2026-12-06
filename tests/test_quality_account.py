@@ -98,20 +98,30 @@ def test_dry_run_does_not_write_account(account):
     assert account.read_bytes() == before
 
 
-def test_old_same_day_advice_is_hidden_and_rebuilt(account):
+@pytest.mark.parametrize("has_legacy_version", [False, True])
+def test_same_day_reuses_advice_and_next_day_rebuilds_it(account, env, has_legacy_version):
     from src.account_store import save
 
     wallet.publish_quality(DAY.isoformat(), path=account)
-    old = wallet.load(account)
-    del old["quality_signal"]["strategy_version"]
-    old.pop("quality_state")
-    save(account, old)
+    original = quality(account)["suggestions"]
+    assert {order["code"] for order in original} == {"600001", "600002"}
+    if has_legacy_version:
+        old = wallet.load(account)
+        old["quality_signal"]["strategy_version"] = 6
+        old["quality_state"]["version"] = 6
+        save(account, old)
+    _patch_signal_data(env, universe={"600003"})
 
-    assert quality(account)["suggestions"] == []
-    assert "买入" in wallet.publish_quality(DAY.isoformat(), path=account)
+    wallet.publish_quality(DAY.isoformat(), path=account)
+    assert quality(account)["suggestions"] == original
+
+    env.setattr(wallet, "_today", lambda: date(2026, 10, 5))
+    assert not quality(account)["suggestions"]
+    wallet.publish_quality("2026-10-05", path=account)
+    assert [order["code"] for order in quality(account)["suggestions"]] == ["600003"]
     updated = wallet.load(account)
-    assert updated["quality_state"]["version"] == config.STRATEGY_VERSION
-    assert updated["quality_signal"]["strategy_version"] == config.STRATEGY_VERSION
+    assert "version" not in updated["quality_state"]
+    assert "strategy_version" not in updated["quality_signal"]
 
 
 def test_ignore_group_remains_ignored_after_cash_changes_and_same_day_rerun(account):
@@ -175,6 +185,35 @@ def test_same_day_cash_assignment_activates_budget_plan_without_new_round(accoun
     assert "分配现金" in quality(account)["advice_status"]
     event(account, "cash_assign", cash_allocations={"core": 100000, "rotation": 7000, "quality": 12000})
     assert {o["code"]: o["qty"] for o in quality(account)["suggestions"]} == {"600001": 200, "600002": 100}
+
+
+@pytest.mark.parametrize("seventh_paused", [False, True])
+def test_vacancy_looks_beyond_six_when_held_rank_and_industry_block_buy(account, env, seventh_paused):
+    codes = [f"60000{i}" for i in range(1, 9)]
+    for code in codes[:5]:
+        event(account, "buy", code=code, qty=100, price=10, fee=0)
+    _patch_signal_data(env, universe=set(codes))
+    shared = {codes[0], codes[1], codes[5]}
+    env.setattr(feeds, "fetch_industries", lambda requested, day: {
+        code: "银行" if code in shared else code for code in requested})
+    _patch_execute_data(env, dict.fromkeys(codes, 10), suspended={codes[6]} if seventh_paused else ())
+
+    wallet.publish_quality(DAY.isoformat(), path=account)
+
+    assert [(o["side"], o["code"]) for o in quality(account)["suggestions"]] == [
+        ("buy", codes[7] if seventh_paused else codes[6])]
+    assert {p["code"] for p in quality(account)["positions"]} == set(codes[:5])
+
+
+def test_vacancy_uses_current_cash_to_pick_affordable_rank(account, env):
+    codes = [f"60000{i}" for i in range(1, 8)]
+    event(account, "cash_assign", cash_allocations={"core": 110900, "rotation": 7000, "quality": 1100})
+    _patch_signal_data(env, universe=set(codes))
+    _patch_execute_data(env, dict.fromkeys(codes[:6], 15) | {codes[-1]: 10})
+
+    wallet.publish_quality(DAY.isoformat(), path=account)
+
+    assert [(o["code"], o["qty"]) for o in quality(account)["suggestions"]] == [(codes[-1], 100)]
 
 
 def test_entry_publishes_account_advice_and_reports_candidates(account, env):

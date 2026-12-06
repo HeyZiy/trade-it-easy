@@ -87,9 +87,9 @@ def rank_pool(pool: List[str], closes: pd.DataFrame) -> Tuple[List[str], Dict[st
     return sorted(scores, key=lambda c: (-scores[c], c)), scores
 
 
-def entry_trend_blocked(shortlist: List[str], closes: pd.DataFrame) -> Set[str]:
-    """用截至昨收的价格识别前六名中的 MA20 弱势候选。"""
-    recent = closes[shortlist].iloc[-21:]
+def entry_trend_blocked(candidates: List[str], closes: pd.DataFrame) -> Set[str]:
+    """用截至昨收的价格识别 MA20 弱势候选。"""
+    recent = closes[candidates].iloc[-21:]
     latest = recent.iloc[-1]
     # 两期均线共享 19 个收盘价，方向取决于移入价和移出价。
     weakening = latest.lt(recent.iloc[1:].mean()) & latest.lt(recent.iloc[0])
@@ -112,24 +112,17 @@ def industry_buy_block_reason(key: Optional[str], occupied,
     return None
 
 
-def select_targets(ranked: List[str], held: Set[str], pool: Set[str],
-                   industries: Dict[str, str], deferred: Set[str] = frozenset()
-                   ) -> Tuple[List[str], List[str]]:
-    """留存质量通过/暂缓判断的旧仓；只从前6名补位，未知行业不绕过约束。"""
+def select_candidates(ranked: List[str], held: Set[str], pool: Set[str],
+                      industries: Dict[str, str], deferred: Set[str] = frozenset()
+                      ) -> Tuple[List[str], List[str]]:
+    """保留旧仓及有机会补位的完整候选序列，由执行层确定实际入选。"""
     if len(set(ranked)) != len(ranked):
         raise ValueError('Duplicate ranked code')
     rank = {c: i + 1 for i, c in enumerate(ranked)}
     kept = sorted(held & (set(pool) | set(deferred)),
                   key=lambda c: (rank.get(c, len(ranked) + 1), c))
-    selected = list(kept)
-    # 缺旧仓行业时，不能确认新增后集中度；本轮保留旧仓但暂缓所有新开仓。
-    if any(not industries.get(c) for c in kept):
-        return selected, kept
-    for code in ranked[:TOP_N]:
-        if len(selected) >= TOP_N:
-            break
-        if code in held or industry_buy_block_reason(
-                industries.get(code), selected, industries):
-            continue
-        selected.append(code)
-    return selected, kept
+    if len(kept) >= TOP_N:
+        return list(kept), kept
+    candidates = [code for code in ranked if code not in held
+                  and industry_buy_block_reason(industries.get(code), kept, industries) is None]
+    return kept + candidates, kept

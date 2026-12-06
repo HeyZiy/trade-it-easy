@@ -12,14 +12,14 @@ import pandas as pd
 
 import src.trading_calendar as trading_calendar
 from data_provider.security_names import names_for
-from src.quality_pool import config, feeds, screener, state as pool_state
+from src.quality_pool import config, feeds, screener
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class SignalPlan:
-    """一轮调仓名单的执行事实；持久化形状（to_dict/from_stored）归本类型所有。
+    """一轮持仓处置与按排名待检查的补位候选。
 
     报告专用的 decisions 明细不进名单——生成侧渲染完即弃，执行侧不消费。
     """
@@ -52,17 +52,12 @@ class SignalPlan:
 
     @classmethod
     def from_stored(cls, raw: Optional[dict], exec_date: str) -> "SignalPlan | None":
-        """读回并校验持久化名单：版本/执行日/数据截止日任一不符返回 None（丢弃）。
-
-        asof 校验要求名单的数据截止日 = 执行日的前一交易日（与生成侧口径一致）。
-        """
+        """只读回执行日相符且数据截至上一交易日的名单。"""
         if raw is None:
             return None
         prev = trading_calendar.previous_trading_day(date.fromisoformat(exec_date))
-        if (raw.get('strategy_version') != config.STRATEGY_VERSION
-                or raw.get('execute_day') != exec_date
-                or raw.get('asof') != prev.isoformat()):
-            logger.warning("STALE_SIGNAL：计划版本/执行日/数据截止日不匹配，丢弃")
+        if raw.get('execute_day') != exec_date or raw.get('asof') != prev.isoformat():
+            logger.warning("STALE_SIGNAL：计划执行日或数据截止日不匹配，丢弃")
             return None
         return cls(signal_day=raw["signal_day"], execute_day=raw["execute_day"],
                    asof=raw["asof"], selected=list(raw.get("selected", [])),
@@ -82,15 +77,16 @@ def _fundamentals(codes: set[str], asof: str) -> pd.DataFrame:
 
 def run_signal(today: date, dry_run: bool = False,
                *, state: dict, held_codes: set[str], state_writer) -> str:
-    """同日成功名单不因手动重试重建；失败在原日或下一交易日重算。"""
+    """同日有效名单可复用，失败或过期的名单重新生成。"""
     day = today.isoformat()
-    if state.get('last_signal_date') == day and not state.get('signal_retry'):
+    if (state.get('last_signal_date') == day and not state.get('signal_retry')
+            and SignalPlan.from_stored(state.get('pending_plan'), day) is not None):
         return '- 今日名单已生成，不重复本轮。'
 
     asof = trading_calendar.previous_trading_day(today).isoformat()
     lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}"]
     state['signal_retry'] = True
-    pool_state.put_plan(state, None)
+    state['pending_plan'] = None
     if not dry_run:
         state_writer(state)
     try:
@@ -132,41 +128,39 @@ def run_signal(today: date, dry_run: bool = False,
                 ranked, scores = screener.rank_pool(sorted(quality_pool), closes)
             eligible = quality_pool
             if ranked:
-                shortlist = ranked[:config.TOP_N]
-                blocked = screener.entry_trend_blocked(shortlist, closes) - held
-                shortlist = [code for code in shortlist if code not in blocked]
+                blocked = screener.entry_trend_blocked(ranked, closes) - held
                 if blocked:
                     lines.append(f"- MA20 弱势暂缓新开仓：{'、'.join(sorted(blocked))}")
-                industry_codes = set(shortlist) | held
+                candidates = [code for code in ranked if code not in blocked]
+                industry_codes = set(candidates) | held
                 if industry_codes:
                     industries = feeds.fetch_industries(sorted(industry_codes), asof)
-                selected, kept = screener.select_targets(
-                    shortlist, held, passed, industries, unknown - exits.keys())
+                selected, kept = screener.select_candidates(
+                    candidates, held, passed, industries, unknown - exits.keys())
         except Exception as exc:
             logger.exception("新仓排序失败")
             entry_error = exc
 
     plan = SignalPlan(signal_day=day, execute_day=day, asof=asof, selected=selected,
                       deferred=sorted(unknown), industries=industries, kept=kept, exit_reasons=exits)
-    pool_state.put_plan(state, plan.to_dict())
+    state['pending_plan'] = plan.to_dict()
     state.update(last_signal_date=day, signal_retry=False, exit_queue=exits)
     if not dry_run:
         state_writer(state)
 
     rank = {c: i + 1 for i, c in enumerate(ranked)}
     decisions = []
-    for code in sorted(held | set(selected)):
-        # 优先级：退出 > 暂缓判断 > 留存 > 新开仓。
+    for code in sorted(held):
         if code in exits:
             action = 'exit'
         elif code in unknown:
             action = 'defer'
         else:
-            action = 'keep' if code in held else 'entry'
+            action = 'keep'
         decisions.append(dict(code=code, action=action, rank=rank.get(code),
                               score=scores.get(code), exit_reason=exits.get(code, ''),
                               pool_reason=audit.get(code, {}).get('pool_reason', '')))
-    lines.append(f"- 检查 {len(held)} 只 | 留存 {len(kept)} | 目标 {len(selected)} | "
+    lines.append(f"- 检查 {len(held)} 只 | 留存 {len(kept)} | 补位候选 {len(plan.entries)} | "
                  f"计划退出 {len(exits)} | 暂缓判断 {len(unknown)}")
     if entry_error is not None:
         lines.append(f"- ⚠️ 补位数据异常，暂停新买入：{entry_error}")
@@ -188,13 +182,12 @@ def _stock_label(code, names):
 
 
 def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[str]:
-    """按排名列出本轮持仓与交易决定。"""
-    # 展示按排名升序（未知排名的退出/暂缓置底）；执行计划仍按原 decisions 提交。
+    """按排名列出本轮持仓处置。"""
     ordered = sorted(decisions,
                      key=lambda d: (d["rank"] is None, d["rank"] or 0, d["code"]))
     if not ordered:
         return []
-    actions = {"keep": "留存", "entry": "拟补位", "exit": "拟退出", "defer": "暂缓判断"}
+    actions = {"keep": "留存", "exit": "拟退出", "defer": "暂缓判断"}
     reasons = {
         "not_in_mainboard_universe": "不在主板范围", "roe_low": "ROE 未达标",
         "profit_growth_low": "净利同比未达标", "pe_high": "PE 达到上限",
@@ -203,10 +196,10 @@ def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[
         "status_missing": "证券状态缺失", "st": "ST", "passed": "质量筛选通过",
         "out_of_pool": "退出质量池",
     }
-    lines = ["", "### 本轮持仓与补位", "", "| 标的 | 决定 | 排名 | 依据 |", "| --- | --- | ---: | --- |"]
+    lines = ["", "### 本轮持仓", "", "| 标的 | 决定 | 排名 | 依据 |", "| --- | --- | ---: | --- |"]
     for d in ordered:
         basis = d["pool_reason"] or d["exit_reason"]
-        note = "、".join(reasons.get(k, k) for k in basis.split("|")) if basis else "进入补位名单"
+        note = "、".join(reasons.get(k, k) for k in basis.split("|")) if basis else "—"
         lines.append(f"| {_stock_label(d['code'], names)} | {actions[d['action']]} | {d['rank'] or '—'} | {note} |")
     return lines
 
@@ -218,7 +211,7 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics):
     unranked = sorted(eligible.difference(ranked))
     lines = ["", POOL_HEADING, "",
              f"通过质量筛选 {len(eligible)} 只，参与动量排名 {len(ranked)} 只。"
-             f"前 {config.TOP_N} 名可参与补位。"]
+             f"沿全榜补位，最多持有 {config.TOP_N} 只。"]
     if unranked:
         lines.append(f"另有 {len(unranked)} 只因波动率筛选或价格历史不足未参与排名。")
     if eligible:
@@ -230,13 +223,11 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics):
         if code in held:
             status = "留存"
         elif code in selected:
-            status = "拟补位"
+            status = "待执行检查"
         elif code not in scores:
             status = "未参与排名"
-        elif i <= config.TOP_N:
-            status = "补位范围内·未入选"
         else:
-            status = "观察"
+            status = "暂缓补位"
         values = metrics[code]
         lines.append(f"| {position} | {_stock_label(code, names)} | {score} | {status} | "
                      f"{float(values['roe_ttm_pct']):.1f}% | {float(values['np_yoy_pct']):+.1f}% | "

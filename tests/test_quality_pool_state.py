@@ -112,7 +112,7 @@ def test_full_portfolio_reviews_only_holdings_and_skips_entry_data(env):
     assert current["exit_queue"] == {}
 
 
-def test_full_pool_report_preserves_shortlist_and_lists_unranked(env):
+def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
     codes = [str(600001 + i) for i in range(9)]
     _patch_signal_data(env, universe=set(codes))
     closes = feeds.fetch_closes
@@ -130,21 +130,20 @@ def test_full_pool_report_preserves_shortlist_and_lists_unranked(env):
                                held_codes=set(), state_writer=lambda _: None)
     table = report.split(signal.POOL_HEADING)[1]
     assert "通过质量筛选 9 只，参与动量排名 8 只" in table
-    assert "| 1 | 样例股票（600001） | +0.00% | 拟补位 | 16.0% | +20.0% | 15.00 | 2.00 |" in table
-    assert "| 3 | 600003 | +0.00% | 补位范围内·未入选 |" in table
-    assert "| 7 | 600007 |" in table and "| — | 600009 |" in table
-    assert industry_requests == [codes[:6]]
-    assert current["pending_plan"]["selected"] == codes[:config.INDUSTRY_CAP]
+    assert "| 1 | 样例股票（600001） | +0.00% | 待执行检查 | 16.0% | +20.0% | 15.00 | 2.00 |" in table
+    assert "| 7 | 600007 | +0.00% | 待执行检查 |" in table and "| — | 600009 |" in table
+    assert industry_requests == [codes[:-1]]
+    assert current["pending_plan"]["selected"] == codes[:-1]
 
 
-def test_ma20_blocks_only_new_entries_inside_original_top_six(env):
+def test_ma20_checks_every_ranked_candidate_and_preserves_old_position(env):
     codes = [str(600001 + i) for i in range(8)]
     _patch_signal_data(env, universe=set(codes))
     original = feeds.fetch_closes
 
     def closes_with_decline(*args, **kwargs):
         closes = original(*args, **kwargs)
-        closes.loc[closes.index[-1], codes[:2]] = 9.0
+        closes.loc[closes.index[-1], [*codes[:2], codes[6]]] = 9.0
         return closes
 
     env.setattr(feeds, 'fetch_closes', closes_with_decline)
@@ -152,7 +151,7 @@ def test_ma20_blocks_only_new_entries_inside_original_top_six(env):
     current = state.empty_state()
     report = signal.run_signal(date(2026, 10, 2), state=current,
                                held_codes={codes[0]}, state_writer=lambda _: None)
-    assert current['pending_plan']['selected'] == [codes[0], *codes[2:6]]
+    assert current['pending_plan']['selected'] == [codes[0], *codes[2:6], codes[7]]
     assert current['exit_queue'] == {}
     assert f'MA20 弱势暂缓新开仓：{codes[1]}' in report
 
@@ -179,6 +178,24 @@ def test_signal_prefilters_candidate_st_and_missing_status(env):
     assert current['pending_plan']['selected'] == ['600003']
 
 
-def test_state_rejects_incompatible_version():
-    with pytest.raises(ValueError, match="策略状态文件版本不兼容"):
-        state.restore({"version": 2, "exit_queue": {"600001": "out_of_pool"}})
+def test_restore_keeps_exit_queue_and_ignores_legacy_state_version():
+    raw = {"version": 6, "exit_queue": {"600001": "out_of_pool"}, "last_signal_date": "2026-10-02"}
+    assert state.restore(raw) == state.empty_state() | {
+        "exit_queue": raw["exit_queue"], "last_signal_date": raw["last_signal_date"]}
+
+
+@pytest.mark.parametrize("current_asof", [False, True])
+def test_same_day_reuses_only_valid_plan(env, current_asof):
+    day = date(2026, 10, 2)
+    current = state.empty_state()
+    _patch_signal_data(env)
+    signal.run_signal(day, state=current, held_codes=set(), state_writer=lambda _: None)
+    assert current['pending_plan']['selected'] == ['600001', '600002']
+    if not current_asof:
+        current['pending_plan']['asof'] = '2026-09-29'
+    _patch_signal_data(env, universe={'600003'})
+
+    signal.run_signal(day, state=current, held_codes=set(), state_writer=lambda _: None)
+
+    expected = ['600001', '600002'] if current_asof else ['600003']
+    assert current['pending_plan']['selected'] == expected

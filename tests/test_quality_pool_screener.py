@@ -191,33 +191,33 @@ def test_rank_nan_in_window_unranked():
 def test_select_keeps_quality_holdings_without_rank_exit():
     ranked = [f'{600000 + i}' for i in range(50)]
     held = {ranked[25], ranked[35]}
-    selected, kept = screener.select_targets(ranked, held, set(ranked), {c: c for c in ranked})
+    selected, kept = screener.select_candidates(ranked, held, set(ranked), {c: c for c in ranked})
     assert kept == [ranked[25], ranked[35]]
-    assert selected == kept + ranked[:4]
+    assert selected == kept + [code for code in ranked if code not in held]
 
 
 def test_select_keeps_pool_holding_missing_rank():
     ranked = ['600001', '600002']
-    selected, kept = screener.select_targets(ranked, {'600009'}, set(ranked + ['600009']),
-                                           {c: c for c in ranked + ['600009']})
+    selected, kept = screener.select_candidates(ranked, {'600009'}, set(ranked + ['600009']),
+                                               {c: c for c in ranked + ['600009']})
     assert kept == ['600009'] and selected == kept + ranked
 
 
-def test_select_industry_cap_does_not_extend_beyond_top_six():
+def test_select_candidates_skips_held_industry_at_cap_and_keeps_lower_ranks():
     ranked = [f'{600000 + i}' for i in range(8)]
-    selected, _ = screener.select_targets(ranked, set(), set(ranked),
-                                         {c: ('A' if i < 6 else 'B') for i, c in enumerate(ranked)})
-    assert selected == ranked[:2]
+    selected, _ = screener.select_candidates(ranked, set(ranked[:2]), set(ranked),
+                                            {c: ('A' if i < 6 else 'B') for i, c in enumerate(ranked)})
+    assert selected == ranked[:2] + ranked[6:]
 
 
 def test_select_unknown_industry_does_not_bypass_cap():
-    selected, _ = screener.select_targets(['600001'], set(), {'600001'}, {})
+    selected, _ = screener.select_candidates(['600001'], set(), {'600001'}, {})
     assert selected == []
-    selected, kept = screener.select_targets(['600001'], {'600009'}, {'600001', '600009'},
-                                            {'600001': 'A'})
+    selected, kept = screener.select_candidates(['600001'], {'600009'}, {'600001', '600009'},
+                                                {'600001': 'A'})
     assert selected == kept == ['600009']
 
 
 def test_select_rejects_duplicate_ranked():
     with pytest.raises(ValueError):
-        screener.select_targets(['600001', '600001'], set(), {'600001'}, {'600001': 'A'})
+        screener.select_candidates(['600001', '600001'], set(), {'600001'}, {'600001': 'A'})

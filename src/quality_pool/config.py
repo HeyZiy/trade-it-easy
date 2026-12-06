@@ -2,7 +2,6 @@
 """质量动量策略参数，规则见 strategy/quality_pool.md。"""
 
 # ── 池与轮转（规则见 strategy/quality_pool.md：策略概述、持有资格） ──
-STRATEGY_VERSION = 6
 TOP_N = 6
 INDUSTRY_CAP = 2      # 申万一级行业，新仓最多补到同业2只
 
