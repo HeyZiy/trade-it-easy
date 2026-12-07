@@ -272,6 +272,7 @@ def test_date_requests_normalize_sdk_shapes_and_trim_columns(monkeypatch, as_dic
 
 def test_income_copies_only_needed_fields(monkeypatch):
     wide = pd.DataFrame({"REPORTING_PERIOD": ["20260630"],
+                         "TOT_OPERA_REV": [500.0],
                          "NET_PRO_EXCL_MIN_INT_INC": [100.0],
                          "NET_PRO_INCL_MIN_INT_INC": [120.0],
                          "UNUSED": [999.0]})
@@ -283,11 +284,12 @@ def test_income_copies_only_needed_fields(monkeypatch):
     monkeypatch.setattr(client, "get_info_data", lambda: SDK())
     result = info.fetch_income(["600001"], "2024-07-01", "2026-09-30")
     assert set(result["600001"].columns) == {
-        "MARKET_CODE", "REPORTING_PERIOD", "NET_PRO_EXCL_MIN_INT_INC",
+        "MARKET_CODE", "REPORTING_PERIOD", "TOT_OPERA_REV", "NET_PRO_EXCL_MIN_INT_INC",
         "NET_PRO_INCL_MIN_INT_INC"}
     wide.loc[0, "NET_PRO_EXCL_MIN_INT_INC"] = 0
     assert result["600001"].loc[0, "NET_PRO_EXCL_MIN_INT_INC"] == 100
     assert result["600001"].loc[0, "NET_PRO_INCL_MIN_INT_INC"] == 120
+    assert result["600001"].loc[0, "TOT_OPERA_REV"] == 500
 
 
 def test_restricted_dict_is_not_silently_dropped(monkeypatch):

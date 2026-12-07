@@ -10,7 +10,7 @@
 |---|---:|---:|---:|---|---|
 | 常态 PE＋五因子三组等权 | **16.96%** | **31.00%** | 114 / 108 | 聚宽研究基准 | `quality_momentum_five_factor_equal_groups` |
 | [常态 PE＋纯动量](pool_rotation_normalized_pe.py) | 12.57% | 23.67% | 116 / 110 | 保留为低回撤对照 | `quality_momentum_normalized_pe` |
-| [TTM PE＋纯动量](pool_rotation_ma20.py) | 10.95% | 36.87% | 127 / 121 | 保留为本地账户口径对照 | `quality_momentum` |
+| [TTM PE＋纯动量](pool_rotation_ma20.py) | 10.95% | 36.87% | 127 / 121 | 原口径对照 | `quality_momentum` |
 | [常态 PE＋四因子排名](pool_rotation_four_factor.py) | 13.50% | 34.78% | 118 / 112 | 结项，保留去 PE 排名的对照证据 | `quality_momentum_four_factor` |
 | 五因子等权，关 MA20 入场闸门 | 13.24% | 32.81% | 123 / 117 | 结项，闸门保留 | `quality_momentum_five_factor_equal_groups_noma20` |
 

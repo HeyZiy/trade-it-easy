@@ -120,7 +120,33 @@ def test_fundamentals_core_ratios(monkeypatch):
     assert row["np_yoy_pct"] == pytest.approx(130.0 / 80.0 * 100 - 100)
     # TTM = 110+120+130+90 = 450；总市值 = 10_000万股×1e4×20元 = 2e9
     assert row["pe_ttm"] == pytest.approx(2e9 / 450.0)
+    assert row["pe_used"] == row["pe_ttm"] and pd.isna(row["normalized_pe"])
     assert row["pb"] == pytest.approx(2e9 / 20_000.0)
+
+
+@pytest.mark.parametrize(('margin', 'expected_pe'), [(0.10, 2e9 / 45e6), (0.0, np.inf), (None, None)])
+def test_normalized_pe_uses_visible_annual_median_and_consecutive_quarterly_revenue(
+        monkeypatch, margin, expected_pe):
+    quarters = _income_rows(QUARTERS).assign(TOT_OPERA_REV=[80e6, 90e6, 110e6, 120e6, 130e6])
+    annual = _income_rows([
+        ('20221231', '2023-04-20', None, 1, -300e6),
+        ('20231231', '2024-04-20', None, 1, -90e6),
+        ('20241231', '2025-04-20', None, 1, 400e6 * margin) if margin is not None
+        else ('20241231', '2026-10-01', None, 1, 200e6),
+        ('20251231', '2026-04-20', None, 1, 150e6),
+        ('20251231', '2026-10-02', None, 1, 350e6),
+        ('20260630', '2026-08-20', None, 1, 300e6),
+    ]).assign(TOT_OPERA_REV=[300e6, 300e6, 400e6, 500e6, 500e6, 200e6])
+    _patch_frames(monkeypatch, income=pd.concat([quarters, annual], ignore_index=True),
+                  balance=_balance(), structure=_structure())
+
+    row = feeds.fetch_fundamentals(['600001'], ASOF, raw_closes={'600001': 20.0}).loc['600001']
+
+    if expected_pe is None:
+        assert pd.isna(row['normalized_pe']) and row['pe_used'] == row['pe_ttm']
+    else:
+        assert row['normalized_pe'] == pytest.approx(expected_pe)
+        assert row['pe_used'] == row['normalized_pe']
 
 
 def test_unpublished_quarter_invisible(monkeypatch):
@@ -231,7 +257,7 @@ def test_fundamentals_batches_release_raw_frames_and_preserve_old_shares(monkeyp
     def income(batch, begin, end):
         # 上一批函数已返回；全市场累积原表的写法会使此断言失败。
         assert all(ref() is None for ref in refs)
-        assert begin == "2024-07-01" and end == ASOF
+        assert begin == "2022-12-31" and end == ASOF
         calls.append(batch)
         frames = {c: _income_rows(QUARTERS) for c in batch}
         refs.extend(weakref.ref(df) for df in frames.values())

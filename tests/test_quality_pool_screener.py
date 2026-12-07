@@ -27,7 +27,6 @@ def _closes(spec: dict, rows: int = SCORE_CLOSES, end: str = "2026-09-30") -> pd
 
 
 def _fundamentals(spec: dict) -> pd.DataFrame:
-    """spec: code → dict(roe_ttm_pct, np_yoy_pct, pe_ttm, pb)。"""
     return pd.DataFrame.from_dict(spec, orient="index")
 
 
@@ -39,7 +38,7 @@ def _status(spec: dict) -> pd.DataFrame:
          for col in ("is_st", "is_suspended")})
 
 
-PASS_FUND = dict(roe_ttm_pct=16.0, np_yoy_pct=20.0, pe_ttm=15.0, pb=2.0)
+PASS_FUND = dict(roe_ttm_pct=16.0, np_yoy_pct=20.0, pe_used=15.0, pb=2.0)
 
 
 # ── 一、股票池 ──
@@ -100,46 +99,52 @@ def test_status_missing_fail_closed():
     assert pool == []
 
 
-def test_valuation_upper_bounds_only():
+def test_qualification_uses_selected_pe_instead_of_ttm():
     fund = _fundamentals({
-        "600001": dict(PASS_FUND, pe_ttm=-8.0),      # 负 PE 无下界，可通过
-        "600002": dict(PASS_FUND, pe_ttm=30.0),      # ≥30 剔除
-        "600003": dict(PASS_FUND, pb=5.0),           # PB ≥5 剔除
-        "600004": dict(PASS_FUND, pe_ttm=np.nan),    # 无效估值剔除
+        "600001": dict(PASS_FUND, pe_used=-8.0, pe_ttm=15.0),
+        "600002": dict(PASS_FUND, pe_used=30.0, pe_ttm=15.0),
+        "600003": dict(PASS_FUND, pb=5.0),
+        "600004": dict(PASS_FUND, pe_used=np.nan),
+        "600005": dict(PASS_FUND, pe_used=np.inf, pe_ttm=15.0),
+        "600006": dict(PASS_FUND, pe_used=15.0, pe_ttm=36.0),
     })
     audit = {}
     pool = screener.build_pool(set(fund.index), fund,
                                _status({c: {} for c in fund.index}),
                                audit=audit)
-    assert pool == []
+    assert pool == ['600006']
     assert audit["600001"]["pool_reason"] == "pe_nonpos"
     assert audit["600002"]["pool_reason"] == "pe_high"
     assert audit["600003"]["pool_reason"] == "pb_high"
     assert audit["600004"]["pool_reason"] == "valuation_invalid"
+    assert audit["600005"]["pool_reason"] == "pe_high"
 
 
 def test_vol60_missing_history_blocks_only_entry():
     code = "600001"
     closes = _closes({code: [10.0]})
-    pool = screener.build_pool({code}, _fundamentals({code: PASS_FUND}), _status({code: {}}))
-    assert screener.rank_pool(pool, closes)[0] == [code]
+    fundamentals = _fundamentals({code: PASS_FUND})
+    pool = screener.build_pool({code}, fundamentals, _status({code: {}}))
+    assert screener.rank_pool(pool, closes, fundamentals) == (
+        [code], {code: {'momentum': 0.0, 'entry_score': 50.0}})
     closes.iloc[-1, 0] = np.nan
     assert pool == [code]
-    assert screener.rank_pool(pool, closes)[0] == []
+    assert screener.rank_pool(pool, closes, fundamentals)[0] == []
 
 
 def test_vol60_high_blocks_only_entry():
     code = "600001"
     closes = _closes({code: [10, 11] * 31})
-    pool = screener.build_pool({code}, _fundamentals({code: PASS_FUND}), _status({code: {}}))
+    fundamentals = _fundamentals({code: PASS_FUND})
+    pool = screener.build_pool({code}, fundamentals, _status({code: {}}))
     assert pool == [code]
-    assert screener.rank_pool(pool, closes)[0] == []
+    assert screener.rank_pool(pool, closes, fundamentals)[0] == []
 
 
 def test_filter_chain_order_first_failure_recorded():
     """同时挂多关时 pool_reason 记录过滤链上的首个未通过环节。"""
     audit = {}
-    fund = dict(PASS_FUND, roe_ttm_pct=1.0, pe_ttm=99.0)
+    fund = dict(PASS_FUND, roe_ttm_pct=1.0, pe_used=99.0)
     screener.build_pool({"600001"}, _fundamentals({"600001": fund}),
                         _status({"600001": dict(is_st=True, is_suspended=False)}), audit=audit)
     assert 'roe_low' in audit["600001"]["pool_reason"]
@@ -161,22 +166,24 @@ def test_rank_score_skips_recent_21_days():
         "600001": _window_closes(10.0, 2.0),
         "600002": _window_closes(10.0, 1.1),
     })
-    ranked, scores = screener.rank_pool(["600001", "600002"], closes)
+    fundamentals = _fundamentals(dict.fromkeys(closes, PASS_FUND))
+    ranked, scores = screener.rank_pool(["600001", "600002"], closes, fundamentals)
     assert ranked == ["600001", "600002"]
-    assert scores["600001"] == pytest.approx(1.0)
-    assert scores["600002"] == pytest.approx(0.1)
+    assert scores["600001"] == pytest.approx({'momentum': 1.0, 'entry_score': 200 / 3})
+    assert scores["600002"] == pytest.approx({'momentum': 0.1, 'entry_score': 100 / 3})
 
 
 def test_rank_tie_breaks_by_code():
     closes = _closes({"600002": _window_closes(10.0, 1.5),
                       "600001": _window_closes(5.0, 1.5)})
-    ranked, _ = screener.rank_pool(["600002", "600001"], closes)
+    ranked, _ = screener.rank_pool(["600002", "600001"], closes,
+                                 _fundamentals(dict.fromkeys(closes, PASS_FUND)))
     assert ranked == ["600001", "600002"]
 
 
 def test_rank_missing_history_unranked():
     short = _closes({"600001": [10.0]}, rows=100)   # 不足 121 根
-    ranked, scores = screener.rank_pool(["600001"], short)
+    ranked, scores = screener.rank_pool(["600001"], short, _fundamentals({'600001': PASS_FUND}))
     assert ranked == [] and scores == {}
 
 
@@ -184,7 +191,7 @@ def test_rank_nan_in_window_unranked():
     series = _window_closes(10.0, 1.5)
     closes = _closes({"600001": series})
     closes.iloc[10, 0] = np.nan   # 窗口内停牌缺价
-    ranked, _ = screener.rank_pool(["600001"], closes)
+    ranked, _ = screener.rank_pool(["600001"], closes, _fundamentals({'600001': PASS_FUND}))
     assert ranked == []
 
 

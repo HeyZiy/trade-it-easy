@@ -9,12 +9,18 @@ from src.quality_pool import config, feeds, signal, state
 from test_quality_pool_state import env, _patch_signal_data
 
 
-def test_signal_uses_today_st_without_intraday_quotes(env):
+def test_signal_uses_today_st_for_holding_exit_and_checks_suspension_for_ranking(env):
     _patch_signal_data(env)
     env.setattr(feeds, '_execution_now', lambda: pd.Timestamp('2026-10-05 09:30:00'))
     env.setattr(feeds, 'fetch_screening_status', lambda *a: pytest.fail('当日不得使用昨收 ST'))
     env.setattr(feeds, '_raw_code_info', lambda: pd.DataFrame(
         {'security_status': ['4', '']}, index=['600001.SH', '600002.SH']))
+
+    def execution_status(codes, day):
+        assert codes == ['600002'] and day == '2026-10-05'
+        return pd.DataFrame({'is_suspended': [False]}, index=codes)
+
+    env.setattr(feeds, 'fetch_execution_status', execution_status)
     current = state.empty_state()
     signal.run_signal(dt.date(2026, 10, 5), state=current,
                       held_codes={"600001"}, state_writer=lambda _: None)

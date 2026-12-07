@@ -76,7 +76,7 @@ def _fundamentals(codes: set[str], asof: str) -> pd.DataFrame:
 
 
 def run_signal(today: date, dry_run: bool = False,
-               *, state: dict, held_codes: set[str], state_writer) -> str:
+               *, state: dict, held_codes: set[str], state_writer, observe_full_pool: bool = False) -> str:
     """同日有效名单可复用，失败或过期的名单重新生成。"""
     day = today.isoformat()
     if (state.get('last_signal_date') == day and not state.get('signal_retry')
@@ -97,8 +97,8 @@ def run_signal(today: date, dry_run: bool = False,
             raise RuntimeError('状态快照为空')
         audit = {c: {} for c in held}
         incumbents = held & universe
-        passed = set(screener.build_pool(incumbents, _fundamentals(incumbents, asof),
-                                         status, audit=audit))
+        holdings = _fundamentals(incumbents, asof)
+        passed = set(screener.build_pool(incumbents, holdings, status, audit=audit))
     except Exception as exc:
         logger.exception("持仓资格检查失败")
         return "\n".join(lines + ["- 数据异常，暂停生成新名单。"])
@@ -112,31 +112,40 @@ def run_signal(today: date, dry_run: bool = False,
     ranked, scores, industries = [], {}, {}
     eligible = None
     entry_error = None
-    if len(kept) < config.TOP_N:
+    has_vacancy = len(kept) < config.TOP_N
+    if has_vacancy or observe_full_pool:
         try:
             is_st = status.get('is_st', pd.Series(dtype='boolean'))
             non_st = is_st.index[is_st.eq(False).fillna(False)]
             candidates = (universe - held).intersection(non_st)
-            fundamentals = feeds.fetch_fundamentals(sorted(candidates), asof,
-                                                    min_profit_yoy=config.NP_YOY_MIN)
-            quality_pool = passed | set(screener.build_pool(candidates, fundamentals, status))
+            new_fundamentals = feeds.fetch_fundamentals(sorted(candidates), asof,
+                                                        min_profit_yoy=config.NP_YOY_MIN)
+            quality_pool = passed | set(screener.build_pool(candidates, new_fundamentals, status))
+            fundamentals = pd.concat([holdings, new_fundamentals])
+            rankable = []
             if quality_pool:
-                closes = feeds.fetch_closes(sorted(quality_pool), asof, rows=config.SCORE_CLOSES)
+                ranking_status = status if 'is_suspended' in status else feeds.fetch_execution_status(
+                    sorted(quality_pool), day)
+                active = ranking_status.index[ranking_status['is_suspended'].eq(False).fillna(False)]
+                rankable = sorted(quality_pool.intersection(active))
+            if rankable:
+                closes = feeds.fetch_closes(rankable, asof, rows=config.SCORE_CLOSES)
                 if (closes.empty or len(closes) != config.SCORE_CLOSES
                         or pd.Timestamp(closes.index[-1]).normalize() != pd.Timestamp(asof)):
                     raise RuntimeError('收盘矩阵未完整更新至上一交易日')
-                ranked, scores = screener.rank_pool(sorted(quality_pool), closes)
+                ranked, scores = screener.rank_pool(rankable, closes, fundamentals)
             eligible = quality_pool
             if ranked:
                 blocked = screener.entry_trend_blocked(ranked, closes) - held
                 if blocked:
                     lines.append(f"- MA20 弱势暂缓新开仓：{'、'.join(sorted(blocked))}")
-                candidates = [code for code in ranked if code not in blocked]
-                industry_codes = set(candidates) | held
-                if industry_codes:
-                    industries = feeds.fetch_industries(sorted(industry_codes), asof)
-                selected, kept = screener.select_candidates(
-                    candidates, held, passed, industries, unknown - exits.keys())
+                if has_vacancy:
+                    candidates = [code for code in ranked if code not in blocked]
+                    industry_codes = set(candidates) | held
+                    if industry_codes:
+                        industries = feeds.fetch_industries(sorted(industry_codes), asof)
+                    selected, kept = screener.select_candidates(
+                        candidates, held, passed, industries, unknown - exits.keys())
         except Exception as exc:
             logger.exception("新仓排序失败")
             entry_error = exc
@@ -149,6 +158,7 @@ def run_signal(today: date, dry_run: bool = False,
         state_writer(state)
 
     rank = {c: i + 1 for i, c in enumerate(ranked)}
+    held_metrics = holdings.to_dict('index')
     decisions = []
     for code in sorted(held):
         if code in exits:
@@ -157,8 +167,10 @@ def run_signal(today: date, dry_run: bool = False,
             action = 'defer'
         else:
             action = 'keep'
+        values = held_metrics.get(code, {})
         decisions.append(dict(code=code, action=action, rank=rank.get(code),
-                              score=scores.get(code), exit_reason=exits.get(code, ''),
+                              pe_used=values.get('pe_used'), normalized_pe=values.get('normalized_pe'),
+                              pe_ttm=values.get('pe_ttm'), exit_reason=exits.get(code, ''),
                               pool_reason=audit.get(code, {}).get('pool_reason', '')))
     lines.append(f"- 检查 {len(held)} 只 | 留存 {len(kept)} | 补位候选 {len(plan.entries)} | "
                  f"计划退出 {len(exits)} | 暂缓判断 {len(unknown)}")
@@ -167,10 +179,9 @@ def run_signal(today: date, dry_run: bool = False,
     names = names_for(held | set(selected) | (eligible or set()))
     lines += render_decision_table(decisions, names)
     if eligible is not None:
-        # 新候选与旧仓的财务字段均来自本轮已经完成的资格检查。
         metrics = fundamentals.loc[fundamentals.index.isin(eligible)].to_dict("index")
-        metrics.update({code: audit[code] for code in passed})
-        lines += render_pool_table(eligible, ranked, scores, names, held, set(selected), metrics)
+        lines += render_pool_table(eligible, ranked, scores, names, held, set(selected), metrics,
+                                   observation_only=not has_vacancy)
     elif entry_error is None:
         lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
     return "\n".join(lines)
@@ -179,6 +190,17 @@ def run_signal(today: date, dry_run: bool = False,
 def _stock_label(code, names):
     name = " ".join(names.get(code, "").split()).replace("|", "&#124;")
     return f"{name}（{code}）" if name and name != code else code
+
+
+def _pe_text(value):
+    if pd.isna(value):
+        return '—'
+    return '∞' if value == float('inf') else f'{value:.2f}'
+
+
+def _used_pe_text(values):
+    text = _pe_text(values['pe_used'])
+    return text + '（TTM）' if text != '—' and pd.isna(values['normalized_pe']) else text
 
 
 def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[str]:
@@ -190,36 +212,41 @@ def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[
     actions = {"keep": "留存", "exit": "拟退出", "defer": "暂缓判断"}
     reasons = {
         "not_in_mainboard_universe": "不在主板范围", "roe_low": "ROE 未达标",
-        "profit_growth_low": "净利同比未达标", "pe_high": "PE 达到上限",
+        "profit_growth_low": "净利同比未达标", "pe_high": "采用 PE 达到上限",
         "pb_high": "PB 达到上限", "pe_nonpos": "PE 非正", "pb_nonpos": "PB 非正",
         "financial_missing": "财务数据缺失", "valuation_invalid": "估值数据缺失",
         "status_missing": "证券状态缺失", "st": "ST", "passed": "质量筛选通过",
         "out_of_pool": "退出质量池",
     }
-    lines = ["", "### 本轮持仓", "", "| 标的 | 决定 | 排名 | 依据 |", "| --- | --- | ---: | --- |"]
+    lines = ["", "### 本轮持仓", "", "| 标的 | 决定 | 综合排名 | 采用 PE | TTM PE | 依据 |",
+             "| --- | --- | ---: | ---: | ---: | --- |"]
     for d in ordered:
         basis = d["pool_reason"] or d["exit_reason"]
         note = "、".join(reasons.get(k, k) for k in basis.split("|")) if basis else "—"
-        lines.append(f"| {_stock_label(d['code'], names)} | {actions[d['action']]} | {d['rank'] or '—'} | {note} |")
+        lines.append(f"| {_stock_label(d['code'], names)} | {actions[d['action']]} | {d['rank'] or '—'} | "
+                     f"{_used_pe_text(d)} | {_pe_text(d['pe_ttm'])} | {note} |")
     return lines
 
 
 POOL_HEADING = "### 质量池全表"
 
 
-def render_pool_table(eligible, ranked, scores, names, held, selected, metrics):
+def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, *, observation_only=False):
     unranked = sorted(eligible.difference(ranked))
-    lines = ["", POOL_HEADING, "",
-             f"通过质量筛选 {len(eligible)} 只，参与动量排名 {len(ranked)} 只。"
-             f"沿全榜补位，最多持有 {config.TOP_N} 只。"]
+    heading = '### 观察全榜（满仓）' if observation_only else POOL_HEADING
+    lines = ["", heading, "",
+             f"通过质量筛选 {len(eligible)} 只，参与五因子排名 {len(ranked)} 只。"
+             f"有空位时沿全榜补位，最多持有 {config.TOP_N} 只。",
+             "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"]
     if unranked:
-        lines.append(f"另有 {len(unranked)} 只因波动率筛选或价格历史不足未参与排名。")
+        lines.append(f"另有 {len(unranked)} 只因停牌状态、波动率或价格历史未参与排名。")
     if eligible:
-        lines += ["", "| 排名 | 标的 | 动量收益 | 本轮状态 | ROE（TTM） | 净利同比 | PE（TTM） | PB |",
-                  "| ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |"]
+        lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 净利同比 | 采用 PE | TTM PE | PB |",
+                  "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
     for i, code in enumerate([*ranked, *unranked], 1):
         position = str(i) if i <= len(ranked) else "—"
-        score = f"{scores[code]:+.2%}" if code in scores else "—"
+        score = f"{scores[code]['entry_score']:.2f}" if code in scores else "—"
+        momentum = f"{scores[code]['momentum']:+.2%}" if code in scores else "—"
         if code in held:
             status = "留存"
         elif code in selected:
@@ -229,7 +256,7 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics):
         else:
             status = "暂缓补位"
         values = metrics[code]
-        lines.append(f"| {position} | {_stock_label(code, names)} | {score} | {status} | "
+        lines.append(f"| {position} | {_stock_label(code, names)} | {score} | {momentum} | {status} | "
                      f"{float(values['roe_ttm_pct']):.1f}% | {float(values['np_yoy_pct']):+.1f}% | "
-                     f"{float(values['pe_ttm']):.2f} | {float(values['pb']):.2f} |")
+                     f"{_used_pe_text(values)} | {_pe_text(values['pe_ttm'])} | {float(values['pb']):.2f} |")
     return lines

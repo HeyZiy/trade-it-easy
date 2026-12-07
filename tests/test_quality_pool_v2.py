@@ -18,7 +18,7 @@ def test_missing_values_defer_holding_without_rebalancing_and_recover_next_day(e
 
     def missing(codes, asof, raw_closes=None, **kwargs):
         frame = original(codes, asof, raw_closes, **kwargs)
-        frame.loc['600001', 'pe_ttm'] = np.nan
+        frame.loc['600001', ['pe_used', 'normalized_pe', 'pe_ttm']] = np.nan
         return frame
 
     env.setattr(feeds, 'fetch_fundamentals', missing)
@@ -86,7 +86,7 @@ def test_known_quality_failure_wins_over_missing_valuation():
     code = '600001'
     audit = {code: {}}
     fund = pd.DataFrame({'roe_ttm_pct': [5.], 'np_yoy_pct': [20.],
-                         'pe_ttm': [np.nan], 'pb': [2.]}, index=[code])
+                         'pe_used': [np.nan], 'pb': [2.]}, index=[code])
     status = pd.DataFrame({'is_st': [False]}, index=[code])
     screener.build_pool({code}, fund, status, audit=audit)
     assert audit[code]['pool_state'] == 'failed' and audit[code]['pool_reason'] == 'roe_low'

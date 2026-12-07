@@ -65,7 +65,7 @@ def fetch_status(codes: List[str], date: str) -> pd.DataFrame:
 def fetch_income(codes: List[str], begin_date: str,
                  end_date: str) -> Dict[str, pd.DataFrame]:
     return _info_call("get_income", codes, begin_date, end_date,
-                      _FINANCIAL_COLUMNS + ("NET_PRO_EXCL_MIN_INT_INC",
+                      _FINANCIAL_COLUMNS + ("TOT_OPERA_REV", "NET_PRO_EXCL_MIN_INT_INC",
                                             "NET_PRO_INCL_MIN_INT_INC"))
 
 

@@ -163,6 +163,32 @@ def test_ma20_uses_visible_parent_growth_for_admission_and_exit(world):
     assert [(o[0], o[2]) for o in stub.orders[6:]] == [('S', codes[1]), ('B', codes[7])]
 
 
+def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
+    from src.quality_pool import screener
+
+    stub, _, codes, cal = start(world)
+    strategy = stub.load_script(BASE / 'pool_rotation_five_factor.py')
+    stocks = codes[:4]
+    asof = cal[269]
+    for code, rise in zip(stocks, [0.012, 0.006, 0.004, 0.004]):
+        stub.closes[code] = pd.Series([10 + i * rise for i in range(len(cal))], index=cal)
+    values = pd.DataFrame({'roe': [14., 30., 18., 18.], 'growth': [12., 40., 20., 20.],
+                           'pe_used': [29., 12., 19., 19.], 'pb_ratio': [3., 1., 2., 2.]}, index=stocks)
+    entries, platform = strategy._rank_entries(asof, set(stocks), values)
+    names = {code: code.split('.')[0] for code in stocks}
+    closes = pd.DataFrame({names[code]: stub.closes[code].loc[:asof].tail(253) for code in stocks})
+    fundamentals = values.rename(index=names, columns={
+        'roe': 'roe_ttm_pct', 'growth': 'np_yoy_pct', 'pb_ratio': 'pb'})
+
+    ranked, local = screener.rank_pool(list(closes), closes, fundamentals)
+
+    assert entries[0] == stocks[1] and local[names[stocks[0]]]['momentum'] > local[names[stocks[1]]]['momentum']
+    assert ranked == [names[code] for code in entries]
+    for code in stocks:
+        assert local[names[code]] == pytest.approx({'momentum': platform[code]['momentum_pct'] / 100,
+                                                   'entry_score': platform[code]['entry_score']})
+
+
 def test_audit_exports_actual_fills_and_growth_decisions(world):
     from io import StringIO
     from types import SimpleNamespace

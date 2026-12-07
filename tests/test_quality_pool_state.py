@@ -43,7 +43,8 @@ def _patch_signal_data(monkeypatch, universe={"600001", "600002"},
     monkeypatch.setattr(feeds, "fetch_fundamentals",
                         lambda codes, asof, raw_closes=None, *, min_profit_yoy=None: pd.DataFrame.from_dict(
                             {c: dict(roe_ttm_pct=16.0, np_yoy_pct=20.0,
-                                     pe_ttm=15.0, pb=2.0) for c in codes},
+                                     pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
+                             for c in codes},
                             orient="index"))
     monkeypatch.setattr(feeds, "fetch_screening_status",
                         lambda codes, date: pd.DataFrame(
@@ -129,9 +130,9 @@ def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
     report = signal.run_signal(date(2026, 10, 2), state=current,
                                held_codes=set(), state_writer=lambda _: None)
     table = report.split(signal.POOL_HEADING)[1]
-    assert "通过质量筛选 9 只，参与动量排名 8 只" in table
-    assert "| 1 | 样例股票（600001） | +0.00% | 待执行检查 | 16.0% | +20.0% | 15.00 | 2.00 |" in table
-    assert "| 7 | 600007 | +0.00% | 待执行检查 |" in table and "| — | 600009 |" in table
+    assert "通过质量筛选 9 只，参与五因子排名 8 只" in table
+    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 待执行检查 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
+    assert "| 7 | 600007 | 50.00 | +0.00% | 待执行检查 |" in table and "| — | 600009 |" in table
     assert industry_requests == [codes[:-1]]
     assert current["pending_plan"]["selected"] == codes[:-1]
 
@@ -159,7 +160,7 @@ def test_ma20_checks_every_ranked_candidate_and_preserves_old_position(env):
 def test_signal_prefilters_candidate_st_and_missing_status(env):
     _patch_signal_data(env, universe={"600001", "600002", "600003", "600004", "600005"})
     env.setattr(feeds, 'fetch_signal_status', lambda *args: pd.DataFrame(
-        {'is_st': pd.array([True, True, False, pd.NA], dtype='boolean')},
+        {'is_st': pd.array([True, True, False, pd.NA], dtype='boolean'), 'is_suspended': False},
         index=['600001', '600002', '600003', '600004']))
     original = feeds.fetch_fundamentals
     calls = []

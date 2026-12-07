@@ -12,6 +12,8 @@ from src.quality_pool.config import (
     SCORE_SKIP_RECENT, TOP_N, VOL60_MAX, VOL_ANNUAL_DAYS, VOL_LOOKBACK,
 )
 
+RANK_WEIGHTS = {'momentum': 2, 'roe_ttm_pct': 1, 'np_yoy_pct': 1, 'pe_used': 1, 'pb': 1}
+
 
 def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
                status: pd.DataFrame, *, audit: Optional[dict] = None) -> List[str]:
@@ -30,7 +32,7 @@ def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
         for field, low, high, reason in (
                 ('roe_ttm_pct', ROE_TTM_MIN, None, 'roe_low'),
                 ('np_yoy_pct', NP_YOY_MIN, None, 'profit_growth_low'),
-                ('pe_ttm', 0, PE_MAX, 'pe_high'),
+                ('pe_used', 0, PE_MAX, 'pe_high'),
                 ('pb', 0, PB_MAX, 'pb_high')):
             value = (fundamentals.at[code, field]
                      if code in fundamentals.index and field in fundamentals.columns else None)
@@ -39,7 +41,9 @@ def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
             except (TypeError, ValueError):
                 value = float('nan')
             values[field] = value
-            if not math.isfinite(value):
+            if field == 'pe_used' and value == math.inf:
+                failed.append('pe_high')
+            elif not math.isfinite(value):
                 missing.append('financial_missing' if high is None else 'valuation_invalid')
             elif value <= low:
                 failed.append(reason if high is None else field.split('_')[0] + '_nonpos')
@@ -70,9 +74,10 @@ def _annualized_vol(series: pd.Series) -> Optional[float]:
                  * math.sqrt(VOL_ANNUAL_DAYS) * 100.0)
 
 
-def rank_pool(pool: List[str], closes: pd.DataFrame) -> Tuple[List[str], Dict[str, float]]:
-    """先筛波动率，再按剔除最近21根的强弱分数排序。"""
-    scores = {}
+def rank_pool(pool: List[str], closes: pd.DataFrame, fundamentals: pd.DataFrame
+              ) -> Tuple[List[str], Dict[str, Dict[str, float]]]:
+    """通过波动率的候选按动量、盈利与成长、估值三组等权排序。"""
+    momentum = {}
     for code in pool:
         if code not in closes.columns:
             continue
@@ -83,8 +88,23 @@ def rank_pool(pool: List[str], closes: pd.DataFrame) -> Tuple[List[str], Dict[st
         if (len(series) == SCORE_CLOSES - SCORE_SKIP_RECENT
                 and series.notna().all() and series.map(math.isfinite).all()
                 and (series > 0).all()):
-            scores[code] = float(series.iloc[-1] / series.iloc[0] - 1.0)
-    return sorted(scores, key=lambda c: (-scores[c], c)), scores
+            momentum[code] = float(series.iloc[-1] / series.iloc[0] - 1.0)
+    if not momentum:
+        return [], {}
+
+    factors = fundamentals.loc[list(momentum), ['roe_ttm_pct', 'np_yoy_pct', 'pe_used', 'pb']].copy()
+    factors[['pe_used', 'pb']] *= -1
+    factors['momentum'] = pd.Series(momentum) * 100
+    ranks = factors.rank(method='average')
+    weights = pd.Series(RANK_WEIGHTS)
+    weighted_ranks = ranks.mul(weights, axis=1).sum(axis=1, skipna=False) / weights.sum()
+    # 合成名次后换百分位，避免理论同分被浮点运算拆开。
+    if len(momentum) == 1:
+        scores = dict.fromkeys(momentum, 50.0)
+    else:
+        scores = ((weighted_ranks - 1) * (100 / (len(momentum) - 1))).to_dict()
+    ranked = sorted(momentum, key=lambda code: (-scores[code], -momentum[code], code))
+    return ranked, {code: {'momentum': momentum[code], 'entry_score': scores[code]} for code in ranked}
 
 
 def entry_trend_blocked(candidates: List[str], closes: pd.DataFrame) -> Set[str]:

@@ -69,7 +69,8 @@ def main() -> int:
     status = feeds.fetch_screening_status(codes, asof_str)
     industries = feeds.fetch_industries(codes, asof_str)
     pool = screener.build_pool(set(codes), fundamentals, status)
-    ranked, _ = screener.rank_pool(pool, closes)
+    active = status.index[status['is_suspended'].eq(False).fillna(False)]
+    ranked, _ = screener.rank_pool(sorted(set(pool).intersection(active)), closes, fundamentals)
     after = _cache_bytes(info_cache)
     print(json.dumps({
         "codes": len(codes), "asof": asof_str, "signal_day": signal_str,
