@@ -366,3 +366,31 @@ def test_quote_refresh_checks_fund_with_only_a_pending_subscription(account, mon
     assert view["fund_pending"] == {}
     assert view["fund_positions"]["096001"]["qty"] == 20
     assert view["cash"] == 9950
+
+
+def test_quote_refresh_credits_in_transit_redemption_even_without_fund_positions(account, monkeypatch):
+    def post(side, day, **fields):
+        return wallet.record_event(account, dict(request_id=str(uuid4()), revision=wallet.revision(wallet.load(account)),
+                                                  date=day, side=side, **fields))
+
+    post("fund_buy", PRICE_DAY, code="096001", amount=50, qty=20)
+    order = post("fund_redeem_pending", PRICE_DAY, code="096001", qty=20, auto_confirm=True,
+                 redemption_rate=0, expected_cash_date=TODAY.isoformat())
+    monkeypatch.setattr(ClosingPrices, "close_prices", lambda *_: {})
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, through: (through, 2.5))
+    wallet.refresh_fund_navs(account, PRICE_DAY)
+    before = wallet.account_data(account)
+    assert before["fund_positions"] == {}
+    assert before["receivables"] == 50 and before["cash"] == 9950
+    core = next(row for row in before["strategies"] if row["id"] == "core")
+    assert core["assets"] == before["equity"]
+    assert core["cash"] == 9950 and core["receivables"] == 50
+    plan = wallet.cash_rebalance(account, {"revision": before["revision"]})
+    assert plan["required_cash"] == 9950 and plan["shortfall"] == 0
+
+    refresh = QuoteRefresh()
+    refresh.start(account, TODAY)
+    status = wait_finished(refresh, account)
+    assert status and status["funds"]["redemptions_credited"] == [order["id"]]
+    after = wallet.account_data(account)
+    assert after["receivables"] == 0 and after["cash"] == 10000

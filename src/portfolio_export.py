@@ -171,7 +171,8 @@ def export_workbook(path, *, now):
         ("场内证券市值 / 元", _sum_values(row["market_value"] for row in view["positions"])),
         ("场外基金市值 / 元", _sum_values(row["market_value"] for row in view["fund_positions"].values())),
         ("待确认申购 / 元", view["pending_fund_value"]),
-        ("对账口径", "总资产为账面现金、场内市值、场外基金市值和待确认申购之和。"),
+        ("在途赎回款 / 元", view["receivables"]),
+        ("对账口径", "总资产为账面现金、场内市值、场外基金市值、待确认申购和在途赎回款之和。"),
         ("估值口径", "场内使用已采集的收盘价，场外使用各基金已登记的单位净值，日期见持仓表。"),
         ("空白数值", "价格、市值或占比空白表示无法估值或计算。目标权重空白表示未配置。"),
     ]

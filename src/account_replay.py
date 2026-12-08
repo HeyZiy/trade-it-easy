@@ -11,8 +11,8 @@ from data_provider.security_names import security_name
 from src import portfolio_config, trading_accounts
 from src.portfolio_config import HOLDING_AREA
 
-REDEMPTION_ORDERS = {"fund_redeem_pending", "fund_redeem_void"}
-FUND_TRADES = {"fund_buy", "fund_redeem", "fund_pending", "fund_confirm", "fund_void", *REDEMPTION_ORDERS}
+REDEMPTION_ORDERS = {"fund_redeem_pending", "fund_redeem_void", "fund_redeem_reschedule"}
+FUND_TRADES = {"fund_buy", "fund_redeem", "fund_redeem_confirm", "fund_pending", "fund_confirm", "fund_void", *REDEMPTION_ORDERS}
 
 
 def current_owners(row):
@@ -57,9 +57,11 @@ def money(value):
     return float(value)
 
 
-def validate_day(value):
+def validate_day(value, *, allow_future=False):
+    if not isinstance(value, str):
+        raise ValueError("请选择有效日期")
     day = date.fromisoformat(value)
-    if day.isoformat() != value or day > date.today():
+    if day.isoformat() != value or (not allow_future and day > date.today()):
         raise ValueError("日期须有效且不能晚于今天")
     return value
 
@@ -110,6 +112,12 @@ def net_subscription(amount, fee):
     return net.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
 
 
+def redemption_proceeds(qty, nav, rate):
+    gross = Decimal(str(qty)) * Decimal(str(nav))
+    net = _round_cents(gross * (1 - Decimal(str(rate)) / 100))
+    return float(net), float(_round_cents(gross) - net)
+
+
 def holding_kind(code):
     if is_a_stock_code(code):
         return "stock"
@@ -135,17 +143,41 @@ def _trade_fee(rules, code, side, qty, price):
 def _fund_event(payload, view, day):
     side = payload["side"]
     redemption = None
-    if side == "fund_redeem_void" or (side == "fund_redeem" and "pending_id" in payload):
+    receipt_only = False
+    if side in {"fund_redeem_void", "fund_redeem_confirm", "fund_redeem_reschedule"} or (side == "fund_redeem" and "pending_id" in payload):
         reference = "voided_pending_id" if side == "fund_redeem_void" else "pending_id"
         pending_id = payload.get(reference)
         redemption = view["fund_redeem_pending"].get(pending_id) if isinstance(pending_id, str) else None
+        if not redemption and side in {"fund_redeem", "fund_redeem_reschedule"} and isinstance(pending_id, str):
+            redemption = view["fund_redeem_receivables"].get(pending_id)
+            receipt_only = bool(redemption)
         if not redemption:
             raise ValueError("待到账赎回不存在或已处理")
         order = {key: redemption[key] for key in ("code", "qty", "strategy", "trading_account") if key in redemption}
         if any(payload.get(key, value) != value for key, value in order.items()):
-            raise ValueError("到账或撤销须沿用原赎回信息")
+            raise ValueError("确认、到账或撤销须沿用原赎回信息")
         if side == "fund_redeem_void":
             return {**order, reference: pending_id}
+        if side == "fund_redeem_reschedule":
+            if not redemption.get("auto_confirm"):
+                raise ValueError("该赎回没有自动到账安排")
+            expected = payload.get("expected_cash_date")
+            if expected is not None:
+                expected = validate_day(expected, allow_future=True)
+                if expected < max(day, redemption["nav_date"]):
+                    raise ValueError("新的预计到账日不能早于赎回净值日或记账日")
+            return {**order, reference: pending_id, "expected_cash_date": expected}
+        if side == "fund_redeem_confirm":
+            if not redemption.get("auto_confirm") or "redemption_rate" not in redemption or redemption["nav_date"] > day:
+                raise ValueError("赎回尚不满足自动确认条件")
+            nav = money(payload.get("nav"))
+            if nav > 1e8 or round(nav, 8) != nav or payload.get("nav_date") != redemption["nav_date"]:
+                raise ValueError("须使用赎回适用日公布的单位净值")
+            amount, fee = redemption_proceeds(order["qty"], nav, redemption["redemption_rate"])
+            if not positive(amount):
+                raise ValueError("计算的赎回净回款不足一分")
+            return {**order, reference: pending_id, "nav": nav, "nav_date": redemption["nav_date"],
+                    "amount": amount, "fee": fee}
         payload = {**payload, **order}
     if side == "fund_redeem_pending":
         qty = payload.get("qty")
@@ -157,11 +189,21 @@ def _fund_event(payload, view, day):
             if type(rate) not in (int, float) or not 0 <= rate < 100:
                 raise ValueError("赎回费率须在 0%（含）至 100%（不含）之间")
             terms["redemption_rate"] = rate
-        if payload.get("nav_date") is not None:
-            nav_date = validate_day(payload["nav_date"])
+        auto_confirm = payload.get("auto_confirm")
+        if auto_confirm is not None and type(auto_confirm) is not bool:
+            raise ValueError("赎回自动确认设置无效")
+        if auto_confirm or payload.get("nav_date") is not None:
+            nav_date = validate_day(payload.get("nav_date", day), allow_future=True)
             if nav_date < day:
                 raise ValueError("赎回净值日不能早于申请日")
             terms["nav_date"] = nav_date
+        if auto_confirm:
+            terms["auto_confirm"] = True
+        if payload.get("expected_cash_date") is not None:
+            expected = validate_day(payload["expected_cash_date"], allow_future=True)
+            if not auto_confirm or expected < terms["nav_date"]:
+                raise ValueError("预计到账日不能早于赎回净值日，并须启用自动确认")
+            terms["expected_cash_date"] = expected
         return {"code": fund_code(payload.get("code")), "qty": qty, "strategy": fund_strategy(payload), **terms}
     if side == "fund_void":
         # 撤销只引用在途申购，不带 code/amount：金额与标的取自原申购流水。
@@ -183,6 +225,14 @@ def _fund_event(payload, view, day):
     if side in {"fund_buy", "fund_pending"} and amount > view["cash_by_strategy"][strategy]:
         raise ValueError(f"{portfolio_config.OWNER_NAMES[strategy]}现金不足，请先分配现金")
     result = {"code": code, "amount": amount, "strategy": strategy}
+    if receipt_only and redemption:
+        result.update(pending_id=redemption["id"], receipt_only=True, trading_account=redemption["trading_account"])
+        if payload.get("scheduled"):
+            expected = redemption.get("expected_cash_date")
+            if not expected or expected > day or amount != redemption["amount"]:
+                raise ValueError("赎回尚不满足按预计到账日结转条件")
+            result["scheduled"] = True
+        return result
     if side == "fund_pending":
         nav_date = validate_day(payload.get("nav_date", ""))
         if nav_date > day:
@@ -365,15 +415,17 @@ def make_event(payload, request_id, day, view, *, config=None, historical=False,
                 event["strategy_fund_valuation_prices"] = {
                     key: {code: row["book_price"] for code, row in positions.items()}
                     for key, positions in view["strategy_fund_positions"].items()}
-    if side == "fund_redeem_pending":
+    if side in {"fund_redeem_pending", "fund_redeem_confirm"}:
         custody_event = {**event, "side": "fund_redeem"}
+        if side == "fund_redeem_confirm":
+            payload = {**payload, "trading_account": event["trading_account"]}
         trading_accounts.prepare(custody_event, payload, view, view.get("trading_accounts"), historical=historical)
         event["trading_account"] = custody_event.get("trading_account", trading_accounts.UNKNOWN)
-    elif event.get("kind") != "pending" and side != "fund_redeem_void":
+    elif event.get("kind") != "pending" and side not in REDEMPTION_ORDERS and not event.get("receipt_only"):
         if side == "fund_redeem" and "pending_id" in event:
             payload = {**payload, "trading_account": event["trading_account"]}
         trading_accounts.prepare(event, payload, view, view.get("trading_accounts"), historical=historical)
-    if side in {"fund_redeem_pending", "fund_redeem"} or (
+    if (side in {"fund_redeem_pending", "fund_redeem_confirm", "fund_redeem"} and not event.get("receipt_only")) or (
             side in {"assign", "custody_transfer"} and event.get("kind") == "fund"):
         _check_redemption_capacity(event, view)
     return event
@@ -398,6 +450,7 @@ class _Replay:
         self.marks = {}
         self.fund_pending = {}
         self.fund_redeem_pending = {}
+        self.fund_redeem_receivables = {}
         self.fund_shares = {}
         self.fund_cost = {}
         self.fund_trade_marks = {}
@@ -462,9 +515,10 @@ class _Replay:
                 "market_value": value, "book_price": basis}
         return rows
 
-    def _pending_fund_values(self):
+    @staticmethod
+    def _fund_order_values(orders):
         values = dict.fromkeys(portfolio_config.FUND_OWNERS, 0.0)
-        for row in self.fund_pending.values():
+        for row in orders.values():
             values[row["strategy"]] += row["amount"]
         return {key: round(value, 2) for key, value in values.items()}
 
@@ -474,8 +528,9 @@ class _Replay:
             if row["count"] > 0:
                 assets[strategy] += row["count"] * marks[code]
         funds = self._fund_positions(fund_prices, strategy_fund_prices)
-        for strategy, pending in self._pending_fund_values().items():
-            assets[strategy] += pending + sum(row["market_value"] for row in funds.get(strategy, {}).values())
+        receivables = self._fund_order_values(self.fund_redeem_receivables)
+        for strategy, pending in self._fund_order_values(self.fund_pending).items():
+            assets[strategy] += pending + receivables[strategy] + sum(row["market_value"] for row in funds.get(strategy, {}).values())
         return assets
 
     def _flow_units(self, key, delta, assets):
@@ -497,7 +552,12 @@ class _Replay:
             # 撤销补偿流水：撤销在途申购，现金原路退回（扣款失败/误记）。
             del self.fund_pending[event["voided_pending_id"]]
             change = event["amount"]
+        elif event.get("receipt_only"):
+            del self.fund_redeem_receivables[event["pending_id"]]
+            change = event["amount"]
         else:
+            if side == "fund_redeem" and "pending_id" in event:
+                del self.fund_redeem_pending[event["pending_id"]]
             change = self._apply_fund_shares(event, strategy)
         self.cash += change
         self.cash_by_strategy[strategy] += change
@@ -510,11 +570,11 @@ class _Replay:
         qty, amount = Decimal(str(event["qty"])), Decimal(str(event["amount"]))
         held = self.fund_shares.get(key, Decimal(0))
         cost = self.fund_cost.get(key, Decimal(0))
+        if "nav" in event and event["nav_date"] >= self.fund_trade_marks.get(code, ("", None))[0]:
+            self.fund_trade_marks[code] = (event["nav_date"], event["nav"])
         if side in {"fund_buy", "fund_confirm"}:
             self.fund_shares[key] = held + qty
             self.fund_cost[key] = cost + amount
-            if "nav" in event and event["nav_date"] >= self.fund_trade_marks.get(code, ("", None))[0]:
-                self.fund_trade_marks[code] = (event["nav_date"], event["nav"])
             if side == "fund_confirm":
                 del self.fund_pending[event["pending_id"]]
                 return 0.0
@@ -555,6 +615,18 @@ class _Replay:
         if side == "fund_redeem_void":
             del self.fund_redeem_pending[event["voided_pending_id"]]
             return
+        if side == "fund_redeem_reschedule":
+            pending_id = event["pending_id"]
+            orders = self.fund_redeem_pending if pending_id in self.fund_redeem_pending else self.fund_redeem_receivables
+            orders[pending_id]["expected_cash_date"] = event["expected_cash_date"]
+            return
+        if side == "fund_redeem_confirm":
+            order = self.fund_redeem_pending.pop(event["pending_id"])
+            self._apply_fund_shares(event, strategy)
+            self.fund_redeem_receivables[order["id"]] = {**order, "confirmed_date": event["date"],
+                "amount": event["amount"], "fee": event["fee"], "nav": event["nav"]}
+            self.custody.apply(event, 0)
+            return
         if side in {"cash_transfer", "assign"} and strategy == event["from_strategy"]:
             return
         cash_before = self.cash
@@ -573,8 +645,6 @@ class _Replay:
             self.cash_by_strategy[strategy] += delta
             self.net_flows += delta
         elif side in FUND_TRADES:
-            if side == "fund_redeem" and "pending_id" in event:
-                del self.fund_redeem_pending[event["pending_id"]]
             self._apply_fund_trade(event)
         elif side == "dividend":
             self.cash += event["amount"]
@@ -674,7 +744,9 @@ class _Replay:
             total["market_value"] = round(total["count"] * total["close"], 2)
         rows = list(combined.values())
         strategy_funds = self._fund_positions()
-        pending_values = self._pending_fund_values()
+        pending_values = self._fund_order_values(self.fund_pending)
+        strategy_receivables = self._fund_order_values(self.fund_redeem_receivables)
+        receivables = round(sum(strategy_receivables.values()), 2)
         strategy_fund_values = {key: round(pending + sum(
             row["market_value"] for row in strategy_funds.get(key, {}).values()), 2)
             for key, pending in pending_values.items()}
@@ -693,26 +765,28 @@ class _Replay:
         pending_value = round(sum(pending_values.values()), 2)
         fund_value = round(sum(strategy_fund_values.values()), 2)
         invested = round(sum(row["market_value"] for row in rows) + fund_value, 2)
-        equity = round(self.cash + invested, 2)
+        equity = round(self.cash + invested + receivables, 2)
         strategy_pnl = {
             key: round(sum(row["count"] * marks[row["code"]] for row in self.held.values()
-                           if row["strategy"] == key) + strategy_fund_values.get(key, 0) - capital, 2) or 0.0
+                           if row["strategy"] == key) + strategy_fund_values.get(key, 0) + strategy_receivables.get(key, 0) - capital, 2) or 0.0
             for key, capital in self.net_capital.items()
         }
         strategy_assets = dict(self.cash_by_strategy)
         for row in strategy_rows:
             strategy_assets[row["strategy"]] += row["market_value"]
         for key, value in strategy_fund_values.items():
-            strategy_assets[key] += value
+            strategy_assets[key] += value + strategy_receivables[key]
         return {
             **self.custody.view(), "trading_accounts": self.trading_accounts,
             "positions": rows, "strategy_positions": strategy_rows, "fund_positions": funds,
             "strategy_fund_positions": strategy_funds,
             "fund_pending": dict(self.fund_pending), "pending_fund_value": pending_value,
             "fund_redeem_pending": dict(self.fund_redeem_pending),
+            "fund_redeem_receivables": dict(self.fund_redeem_receivables),
             "strategy_pending_fund_value": pending_values,
             "cash": round(self.cash, 2),
-            "invested": invested, "equity": equity, "units": self.units, "receivables": 0,
+            "invested": invested, "equity": equity, "units": self.units, "receivables": receivables,
+            "strategy_receivables": strategy_receivables,
             "prices": marks, "strategy_pnl": strategy_pnl,
             "strategy_navs": {key: strategy_assets[key] / self.units_by_strategy[key]
                               if self.units_by_strategy[key] > 0 and strategy_assets[key] > 0 else None
@@ -742,6 +816,10 @@ def replay_edit(state, index, payload, min_day, max_day):
     if old["side"] == "fund_confirm":
         if any(payload.get(key) != old[key] for key in ("date", "code", "amount", "nav", "nav_date", "subscription_fee")):
             raise ValueError("已确认申购仅可更正份额")
+        payload = {**payload, "pending_id": old["pending_id"]}
+    if old.get("receipt_only"):
+        if payload.get("pending_id", old["pending_id"]) != old["pending_id"]:
+            raise ValueError("更正到账须沿用原赎回登记")
         payload = {**payload, "pending_id": old["pending_id"]}
     if old.get("request", {}).get("dca_manual"):
         payload = {**payload, "dca_manual": old["request"]["dca_manual"]}

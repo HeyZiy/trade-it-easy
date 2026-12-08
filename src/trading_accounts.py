@@ -114,7 +114,8 @@ class Balances:
             self.cash[account] -= amount
             self.cash[event["to_account"]] += amount
             return
-        if side not in ("buy", "sell", "fund_buy", "fund_confirm", "fund_redeem", "assign", "custody_transfer"):
+        if event.get("receipt_only") or side not in ("buy", "sell", "fund_buy", "fund_confirm", "fund_redeem",
+                                                     "fund_redeem_confirm", "assign", "custody_transfer"):
             return
         kind = channel(event)
         strategy = event.get("strategy", "core")  # 早期场外流水默认归入长期配置。
@@ -124,7 +125,7 @@ class Balances:
             self.positions[account, kind, event["from_strategy"], event["code"]] -= qty
         if side == "custody_transfer":
             self.positions[event["to_account"], kind, strategy, event["code"]] += qty
-        self.positions[key] += -qty if side in ("sell", "fund_redeem", "custody_transfer") else qty
+        self.positions[key] += -qty if side in ("sell", "fund_redeem", "fund_redeem_confirm", "custody_transfer") else qty
 
     def view(self):
         return {"custody_cash": {k: float(v) for k, v in self.cash.items()},

@@ -125,10 +125,11 @@ def strategy_facts(state, view, key):
     budget = round(view["equity"] * weight, 2) if weight is not None and view["equity"] is not None else None
     remaining = max(0, round(budget - invested, 2)) if budget is not None and invested is not None else None
     cash = view["cash_by_strategy"][key]
-    assets = round(invested + cash, 2) if invested is not None else None
+    receivables = view.get("strategy_receivables", {}).get(key, 0)
+    assets = round(invested + cash + receivables, 2) if invested is not None else None
     status = ("目标比例待设置" if weight is None
               else "待估值" if remaining is None
-              else "已分配" if holdings or pending or cash > 0 else "暂无持仓")
+              else "已分配" if holdings or pending or receivables or cash > 0 else "暂无持仓")
     thresholds = None
     allocation = identity["kind"] == "allocation"
     if allocation:
@@ -138,7 +139,7 @@ def strategy_facts(state, view, key):
     return {**identity, "positions": positions, "fund_positions": funds,
             "fund_pending": {order_id: order for order_id, order in view["fund_pending"].items()
                              if order["strategy"] == key},
-            "pending_fund_value": pending,
+            "pending_fund_value": pending, "receivables": receivables,
             "budget_pct": weight, "budget": budget, "invested": invested,
             "pnl": view["strategy_pnl"][key] if invested is not None else None,
             "target_weights": ({r["code"]: r["weight"] for r in state["_config"].get(key, ())}

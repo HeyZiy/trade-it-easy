@@ -123,6 +123,9 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False):
                     logger.info("场外基金净值已更新 %s 只", len(funds["updated"]))
                 if funds["failed"]:
                     logger.warning("场外净值未能更新，保留已有净值：%s", "、".join(funds["failed"]))
+                if funds.get("redemptions_confirmed") or funds.get("redemptions_credited"):
+                    logger.info("场外赎回：确认 %s 笔，按预计到账日结转 %s 笔",
+                                len(funds.get("redemptions_confirmed", ())), len(funds.get("redemptions_credited", ())))
             except Exception:
                 logger.exception("每日场外净值更新失败，保留已有净值")
             if (now.hour, now.minute) >= DCA_RECORDING_TIME:

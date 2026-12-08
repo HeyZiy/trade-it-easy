@@ -14,7 +14,7 @@ from src import account_advice, account_benchmarks, account_valuation, portfolio
 from src.account_advice import strategy_views
 from src.account_replay import (
     FUND_TRADES, REDEMPTION_ORDERS, cash_allocation, current_owners, display_event, fund_code, holding_kind, make_event, money,
-    net_subscription, positive, replay_edit, replay_without_subscription, snapshot, validate_day,
+    net_subscription, positive, redemption_proceeds, replay_edit, replay_without_subscription, snapshot, validate_day,
 )
 from src.account_store import ACCOUNT_PATH, FILENAME, deleted_subscription_events, load, revision
 from src.account_store import save as _save
@@ -112,9 +112,8 @@ def lookup_fund_nav(path, payload):
             raise ValueError("赎回净值暂不可用，可按实际到账金额填写")
         raise ValueError("该买入日的单位净值暂不可用，请确认日期或稍后重试")
     if order:
-        gross = Decimal(str(order["qty"])) * Decimal(str(mark[1]))
-        estimated = gross * (1 - Decimal(str(order["redemption_rate"])) / 100)
-        return {"date": day, "nav": mark[1], "estimated_amount": float(estimated.quantize(Decimal(".01"), rounding=ROUND_HALF_UP))}
+        estimated, _ = redemption_proceeds(order["qty"], mark[1], order["redemption_rate"])
+        return {"date": day, "nav": mark[1], "estimated_amount": estimated}
     return {"date": day, "nav": mark[1]}
 
 
@@ -161,14 +160,72 @@ def confirm_fund_subscriptions(path, day):
     return confirmed
 
 
+def advance_fund_redemptions(path, day):
+    """净值确认与按日期结转分别推进；网络查询不占台账写锁。"""
+    from data_provider.fund_nav import latest_fund_nav
+
+    validate_day(day)
+
+    def eligible(order):
+        return order.get("auto_confirm") and "redemption_rate" in order and order["nav_date"] <= day
+
+    view = snapshot(load(path), day)
+    terms = {(row["code"], row["nav_date"]) for row in view["fund_redeem_pending"].values() if eligible(row)}
+    marks = {}
+    for code, nav_day in sorted(terms):
+        try:
+            mark = latest_fund_nav(code, nav_day)
+        except Exception:
+            logger.exception("场外基金 %s %s 赎回净值获取失败", code, nav_day)
+            continue
+        if mark is not None and mark[0] == nav_day:
+            marks[code, nav_day] = mark[1]
+    confirmed, credited = [], []
+    if not marks and not view["fund_redeem_receivables"]:
+        return confirmed, credited
+
+    with _locked(path):
+        state = load(path)
+        if not state["events"] or state["events"][-1]["date"] > day:
+            return confirmed, credited
+        view = snapshot(state, day)
+        for order_id, row in view["fund_redeem_pending"].items():
+            if not eligible(row) or (nav := marks.get((row["code"], row["nav_date"]))) is None:
+                continue
+            payload = {"side": "fund_redeem_confirm", "pending_id": order_id, "nav": nav, "nav_date": row["nav_date"]}
+            try:
+                event = make_event(payload, str(uuid4()), day, view)
+            except ValueError as error:
+                logger.warning("赎回 %s 待核对，未自动确认：%s", order_id, error)
+                continue
+            state["events"].append(event)
+            confirmed.append(order_id)
+        if confirmed:
+            view = snapshot(state, day)
+        for order_id, row in view["fund_redeem_receivables"].items():
+            if not (expected := row.get("expected_cash_date")) or expected > day:
+                continue
+            payload = {"side": "fund_redeem", "pending_id": order_id, "amount": row["amount"], "scheduled": True}
+            state["events"].append(make_event(payload, str(uuid4()), day, view))
+            credited.append(order_id)
+        if confirmed or credited:
+            _save(path, state)
+    return confirmed, credited
+
+
 def refresh_fund_navs(path, through):
-    """查询账户内持仓的公布净值，再按日期合并到估值记录。"""
+    """结算场外基金流水并更新持仓的公布净值。"""
     from data_provider.fund_nav import latest_fund_nav
 
     result = {"updated": [], "unchanged": [], "failed": []}
     confirmed = confirm_fund_subscriptions(path, through)
     if confirmed:
         result["confirmed"] = confirmed
+    redemptions, credited = advance_fund_redemptions(path, through)
+    if redemptions:
+        result["redemptions_confirmed"] = redemptions
+    if credited:
+        result["redemptions_credited"] = credited
     marks = {}
     funds = snapshot(load(path), through)["fund_positions"]
     for code, fund in funds.items():
@@ -233,6 +290,8 @@ def record_event(path, payload):
             raise ValueError("账户已更新，请刷新后重新核对")
         if payload.get("side") == "fund_confirm":
             raise ValueError("待确认申购由系统按公布净值结算")
+        if payload.get("side") == "fund_redeem_confirm" or payload.get("scheduled"):
+            raise ValueError("赎回自动确认与结转由系统处理")
         day = validate_day(payload.get("date", ""))
         last_day = state["events"][-1]["date"] if state["events"] else state["initial"]["date"]
         if day < last_day:
@@ -265,7 +324,8 @@ def cash_rebalance(path, payload):
         # 未设预算的正式策略保留现金。待定现金可补足策略预算，余款继续留在待定。
         fixed = {key: cents(strategies[key]["cash"]) for key in portfolio_config.STRATEGY_NAMES if key not in configured}
         available = cents(view["cash"]) - sum(fixed.values())
-        desired = {key: max(0, cents(strategies[key]["budget"]) - cents(strategies[key]["invested"]))
+        desired = {key: max(0, cents(strategies[key]["budget"]) - cents(strategies[key]["invested"])
+                            - cents(strategies[key]["receivables"]))
                    for key in sorted(configured)}
         demand = sum(desired.values())
         if demand > available:
@@ -281,15 +341,16 @@ def cash_rebalance(path, payload):
         rows = []
         for key, row in strategies.items():
             invested = row["invested"]
-            target = row["budget"]
+            budget = row["budget"]
             after_cash = allocated[key] / 100
+            other_assets = invested + row["receivables"]
             rows.append({"id": key, "name": row["name"],
                          "residual_budget": residual_budget if key == portfolio_config.HOLDING_AREA else None,
-                         "invested": invested,
+                         "invested": invested, "receivables": row["receivables"],
                          "before_cash": view["cash_by_strategy"][key], "after_cash": after_cash,
                          "change": round(after_cash - view["cash_by_strategy"][key], 2),
-                         "deviation": round(invested + after_cash - target, 2) if target is not None else None,
-                         "holding_overweight": target is not None and invested > target})
+                         "deviation": round(other_assets + after_cash - budget, 2) if budget is not None else None,
+                         "holding_overweight": budget is not None and invested > budget})
         return {"cash_allocations": {key: allocated[key] / 100 for key in portfolio_config.OWNER_NAMES},
                 "rows": rows, "required_cash": demand / 100, "available_cash": available / 100,
                 "shortfall": max(0, demand - available) / 100,
@@ -303,9 +364,14 @@ def _edit_location(state, payload):
     index = next((i for i, event in enumerate(events) if event["id"] == payload.get("event_id")), None)
     if index is None:
         raise ValueError("流水不存在")
-    if any(row.get("side") in REDEMPTION_ORDERS or (row.get("side") == "fund_redeem" and "pending_id" in row)
-           for row in (events[index], payload)):
-        raise ValueError("赎回预登记、撤销及到账确认流水不可更正")
+    old = events[index]
+    if old.get("receipt_only"):
+        side = payload.get("side")
+        if (side not in {None, "fund_redeem"} and not (side == "fund_redeem_reschedule" and old.get("scheduled"))) or payload.get("scheduled"):
+            raise ValueError("只可更正实收，或将自动结转退回待到账")
+    elif any(row.get("side") in REDEMPTION_ORDERS | {"fund_redeem_confirm"} or (row.get("side") == "fund_redeem" and "pending_id" in row)
+             for row in (old, payload)):
+        raise ValueError("该赎回流水不可直接更正")
     if events[index].get("kind") == "pending":
         raise ValueError("在途申购归属迁移流水不可更正")
     if events[index]["side"] == "fund_pending":
@@ -345,6 +411,11 @@ def edit_event(path, payload):
             return previous["after"]
         index, min_day, max_day = _edit_location(state, payload)
         old = state["events"][index]
+        if payload.get("side") == "fund_redeem_reschedule":
+            expected = payload.get("expected_cash_date")
+            if payload.get("date") != old["date"] or (expected is not None and
+                    validate_day(expected, allow_future=True) <= _today().isoformat()):
+                raise ValueError("退回待到账时，请选择未来的预计到账日，或留空暂停结转")
         if old["side"] == "fund_pending":
             from src.fund_plans import is_dca_subscription
 

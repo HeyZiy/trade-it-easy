@@ -98,6 +98,97 @@ def test_fund_redemption_void_releases_reserved_shares(account):
     record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=50))
 
 
+def test_one_redemption_entry_confirms_then_credits_on_planned_day(account, monkeypatch):
+    from src import etf_account as wallet
+
+    def view(day):
+        return wallet.snapshot(load(account), day)
+
+    record_event(account, event(account, 'fund_buy', code='000051', qty=50, amount=100,
+                                nav=2, nav_date='2025-01-06'))
+    before = view('2025-01-06')
+    order = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=35,
+                                        auto_confirm=True, redemption_rate=1.5, expected_cash_date='2025-01-08'))
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda code, day: (day, 2))
+    wallet.refresh_fund_navs(account, '2025-01-07')
+    in_transit = view('2025-01-07')
+    assert in_transit['fund_positions']['000051']['qty'] == 15
+    assert in_transit['fund_redeem_receivables'][order['id']]['amount'] == 68.95
+    assert in_transit['receivables'] == 68.95
+    assert in_transit['cash'] == before['cash']
+    assert in_transit['custody_cash'] == before['custody_cash']
+    assert in_transit['equity'] == pytest.approx(before['equity'] - 1.05)
+    assert in_transit['strategy_pnl']['core'] == pytest.approx(-1.05)
+
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda *_: None)
+    wallet.refresh_fund_navs(account, '2025-01-08')
+    settled = view('2025-01-08')
+    assert settled['fund_redeem_receivables'] == {}
+    assert settled['receivables'] == 0
+    assert settled['cash'] == pytest.approx(before['cash'] + 68.95)
+    assert settled['custody_cash']['unlocated'] == pytest.approx(before['cash'] + 68.95)
+    assert settled['fund_positions']['000051']['qty'] == 15
+    assert settled['equity'] == in_transit['equity']
+    assert settled['strategy_navs'] == in_transit['strategy_navs']
+    wallet.refresh_fund_navs(account, '2025-01-08')
+    assert view('2025-01-08') == settled
+    assert [row['side'] for row in load(account)['events'] if row.get('pending_id') == order['id']] == [
+        'fund_redeem_confirm', 'fund_redeem',
+    ]
+
+
+def test_delayed_redemption_can_return_to_transit_and_record_actual(account, monkeypatch):
+    from src import etf_account as wallet
+
+    record_event(account, event(account, 'fund_buy', code='000051', qty=50, amount=100))
+    order = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=50,
+                                        auto_confirm=True, redemption_rate=0, expected_cash_date='2025-01-07'))
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda code, day: (day, 2))
+    wallet.refresh_fund_navs(account, '2025-01-07')
+    receipt = load(account)['events'][-1]
+    assert receipt['scheduled'] is True
+
+    correction = event(account, 'fund_redeem_reschedule', event_id=receipt['id'],
+                       date=receipt['date'], expected_cash_date='2025-01-09')
+    wallet.edit_event(account, correction)
+    reopened = wallet.snapshot(load(account), '2025-01-07')
+    assert reopened['fund_redeem_receivables'][order['id']]['expected_cash_date'] == '2025-01-09'
+    assert reopened['receivables'] == 100 and reopened['cash'] == 900
+    assert reopened['fund_positions'] == {}
+    assert wallet.edit_event(account, correction)['pending_id'] == order['id']
+
+    manual = record_event(account, event(account, 'fund_redeem', pending_id=order['id'],
+                                         amount=99.99, date='2025-01-08'))
+    assert manual['receipt_only'] and 'scheduled' not in manual
+    wallet.refresh_fund_navs(account, '2025-01-09')
+    settled = wallet.snapshot(load(account), '2025-01-09')
+    assert settled['receivables'] == 0 and settled['cash'] == 999.99
+    assert settled['fund_positions'] == {}
+
+
+def test_redemption_automation_requires_exact_nav_and_explicit_terms(account, monkeypatch):
+    from src import etf_account as wallet
+
+    record_event(account, event(account, 'fund_buy', code='000051', qty=50, amount=100))
+    automatic = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=10,
+                                            auto_confirm=True, redemption_rate=0, nav_date='2025-01-07'))
+    unknown = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=10,
+                                          auto_confirm=True, expected_cash_date='2025-01-07'))
+    legacy = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=10,
+                                         redemption_rate=0, nav_date='2025-01-06'))
+    later = record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=10,
+                                        auto_confirm=True, redemption_rate=0, nav_date='2099-01-07'))
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda *_: ('2025-01-06', 2))
+    assert wallet.advance_fund_redemptions(account, '2025-01-07') == ([], [])
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda code, day: (day, 2))
+    assert wallet.advance_fund_redemptions(account, '2025-01-07') == ([automatic['id']], [])
+    assert wallet.advance_fund_redemptions(account, '2025-01-08') == ([], [])
+    view = wallet.snapshot(load(account), '2025-01-08')
+    assert set(view['fund_redeem_pending']) == {unknown['id'], legacy['id'], later['id']}
+    assert view['receivables'] == 20 and view['cash'] == 900
+    assert view['fund_positions']['000051']['qty'] == 40
+
+
 def test_initial_snapshot_and_no_overwrite(account):
     view = account_data(account)
     assert view['equity'] == 3000
