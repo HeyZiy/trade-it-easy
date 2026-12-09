@@ -91,6 +91,24 @@ def test_actual_old_position_drives_exit_and_next_day_rechecks_entries(account, 
     assert wallet.load(account)["quality_state"]["last_signal_date"] == "2026-10-06"
 
 
+def test_odd_lot_initial_position_is_sold_in_full(env, tmp_path):
+    """零股来自期初真实持仓（送股/转增）；退出时整笔卖出，不留退不掉的残仓。"""
+    env.setattr(wallet, "_today", lambda: DAY)
+    path = tmp_path / "data" / "etf_account.json"
+    wallet.initialize(path, asof="2026-09-30", cash=119000,
+                      positions=[dict(code="600003", count=250, price=10, strategy="quality")],
+                      budgets={"core": .83, "rotation": .07, "quality": .1},
+                      cash_allocations={"core": 100000, "rotation": 7000, "quality": 12000})
+    wallet.collect_close(path, "2026-10-01", lambda *_: {"600003": 10})
+    _patch_signal_data(env)
+    _patch_execute_data(env, {"600001": 10, "600002": 20, "600003": 10})
+
+    wallet.publish_quality(DAY.isoformat(), path=path)
+
+    sells = [o for o in quality(path)["suggestions"] if o["side"] == "sell"]
+    assert [(o["code"], o["qty"]) for o in sells] == [("600003", 250)]
+
+
 def test_dry_run_does_not_write_account(account):
     before = account.read_bytes()
     report = wallet.publish_quality(DAY.isoformat(), path=account, dry_run=True)

@@ -131,8 +131,8 @@ def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
                                held_codes=set(), state_writer=lambda _: None)
     table = report.split(signal.POOL_HEADING)[1]
     assert "通过质量筛选 9 只，参与五因子排名 8 只" in table
-    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 待执行检查 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
-    assert "| 7 | 600007 | 50.00 | +0.00% | 待执行检查 |" in table and "| — | 600009 |" in table
+    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 补位第 1 顺位 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
+    assert "| 7 | 600007 | 50.00 | +0.00% | 补位第 7 顺位 |" in table and "| — | 600009 |" in table
     assert industry_requests == [codes[:-1]]
     assert current["pending_plan"]["selected"] == codes[:-1]
 

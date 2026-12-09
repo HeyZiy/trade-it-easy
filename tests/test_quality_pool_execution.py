@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""质量池执行核测试 — 先卖后买与名额规则逐条映射（strategy/quality_pool.md：补位与成交）。"""
+"""质量池执行核测试 — 先卖后买与名额规则逐条映射（补位与成交）。"""
 
 import pytest
 
@@ -73,6 +73,33 @@ def test_exit_partial_closeable_rest_queued():
     plan = plan_round([], {"600001": "out_of_pool"}, 50_000.0, snap)
     assert plan.trades[0].qty == 500
     assert plan.exit_queue == {"600001": "out_of_pool"}
+
+
+def test_odd_lot_position_closes_in_full():
+    """零股清仓整笔卖出：按住整手会留下不足一手的残仓，永远退不出。"""
+    snap = _holding(_snap(), "600001", 150, 10.0)
+    plan = plan_round([], {"600001": "out_of_pool"}, 50_000.0, snap)
+    assert [t.qty for t in plan.trades] == [150]
+    assert plan.exit_queue == {}
+
+
+def test_odd_lot_partial_close_then_remainder_next_round():
+    """当日只可卖整手时先卖整手，剩余零股次日整笔清掉。"""
+    snap = _holding(_snap(), "600001", 250, 10.0, avail=100)
+    plan = plan_round([], {"600001": "out_of_pool"}, 50_000.0, snap)
+    assert [t.qty for t in plan.trades] == [100]
+    snap.counts["600001"], snap.avail["600001"] = 150, 150
+    plan = plan_round([], {"600001": "out_of_pool"}, 50_000.0, snap)
+    assert [t.qty for t in plan.trades] == [150]
+    assert plan.exit_queue == {}
+
+
+def test_closeable_qty_edges():
+    assert execution.closeable_qty(150, 150) == 150
+    assert execution.closeable_qty(250, 100) == 100
+    assert execution.closeable_qty(50, 50) == 50
+    assert execution.closeable_qty(1000, 0) == 0
+    assert execution.closeable_qty(0, 0) == 0
 
 
 def test_exit_retry_only_touches_queue():

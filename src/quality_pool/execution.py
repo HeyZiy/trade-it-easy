@@ -93,8 +93,22 @@ def _buy_block(code: str, snap: ExecSnapshot) -> Optional[str]:
     return None
 
 
+def closeable_qty(count: int, avail: int) -> int:
+    """可卖股数：整笔清仓时允许零股，否则按整手。
+
+    买入路径已强制整手，零股来自期初迁移的真实持仓（送股/转增后券商份额）。A 股零股
+    只能一次性卖出，一律向下取整会让这部分残仓永远不足一手，退出意图因此永久驻留、
+    占住额度与行业名额。
+    """
+    count, avail = int(count), int(avail)
+    usable = min(count, avail)
+    if usable <= 0:
+        return 0
+    return usable if usable == count else floor_lot(usable)
+
+
 def _sellable_qty(code: str, snap: ExecSnapshot) -> int:
-    return floor_lot(min(snap.counts.get(code, 0), snap.avail.get(code, 0)))
+    return closeable_qty(snap.counts.get(code, 0), snap.avail.get(code, 0))
 
 
 def industry_buy_block(code: str, held, industries: Optional[dict]) -> Optional[str]:

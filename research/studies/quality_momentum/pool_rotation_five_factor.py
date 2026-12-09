@@ -4,7 +4,8 @@
 日频，2016-01-04 至 2026-09-01，初始资金 100 万元，基准中证 800。
 动量、盈利与成长、估值三组等权。动量占 1/3，ROE、单季归母净利润同比、常态 PE 和 PB 各占 1/6。
 PE 与资格筛选同口径。每项按当日合格且通过波动率筛选的候选排名，并列取平均名次。
-决策明细记录综合排名、提交买单和跳过原因，成交明细记录平台实际撮合。
+VOLATILITY_GATE_ON 和 TREND_GATE_ON 分别控制波动率门槛与 MA20 闸门，关闭时输出前缀追加 _novol、_noma20。
+决策明细记录综合排名、60 日波动率、MA20 状态、提交买单和跳过原因，成交明细记录平台实际撮合。
 """
 from jqdata import *
 from jqfactor import get_factor_values
@@ -27,11 +28,13 @@ REVENUE_FIELD = 'total_operating_revenue'
 PROFIT_FIELD = 'np_parent_company_owners'
 VOLATILITY_MAX = 35.0
 VOLATILITY_CLOSES = 61
+VOLATILITY_GATE_ON = True
 MOMENTUM_CLOSES = 253
 SKIP_RECENT_CLOSES = 21
 TREND_CLOSES = 20
 TREND_GATE_ON = True
 OUTPUT_PREFIX = ('quality_momentum_five_factor_equal_groups_fill_vacancies'
+                 + ('' if VOLATILITY_GATE_ON else '_novol')
                  + ('' if TREND_GATE_ON else '_noma20'))
 PATH_DAYS = 120
 PATH_COLUMNS = ('kind', 'date', 'code', 'price') + tuple('close_%d' % i for i in _b.range(PATH_DAYS + 1))
@@ -51,7 +54,7 @@ AUDIT_COLUMNS = {
                   'momentum_rank', 'score_rank', 'momentum_pct', 'roe_ttm', 'pb_ratio',
                   'pe_ttm', 'normalized_pe', 'pe_used',
                   'momentum_score', 'roe_score', 'growth_score', 'pe_score', 'pb_score', 'entry_score',
-                  'ma20_pass', 'ma20_slope', 'ma20_gap', 'decision', 'reason'),
+                  'vol60', 'ma20_pass', 'ma20_slope', 'ma20_gap', 'decision', 'reason'),
     'pe_coverage': ('date', 'asof', 'candidates', 'computed', 'fallback', 'unavailable',
                     'added', 'removed'),
     'trades': ('date', 'time', 'trade_id', 'order_id', 'code', 'side', 'shares', 'price'),
@@ -66,7 +69,8 @@ def initialize(context):
     set_benchmark('000906.XSHG')
     set_slippage(PriceRelatedSlippage(SLIPPAGE_SPREAD))
     log.set_level('order', 'error')
-    log.info('[QM] TREND_GATE_ON=%s 输出前缀=%s' % (TREND_GATE_ON, OUTPUT_PREFIX))
+    log.info('[QM] VOLATILITY_GATE_ON=%s TREND_GATE_ON=%s 输出前缀=%s'
+             % (VOLATILITY_GATE_ON, TREND_GATE_ON, OUTPUT_PREFIX))
     g.exit_pending = {}
     g.entry_plan = None
     g.last_signal_day = g.last_execution_day = g.sell_tax = None
@@ -289,9 +293,12 @@ def _rank_entries(asof, codes, values):
     valid_vol = (np.isfinite(vol_window) & (vol_window > 0)).all(axis=0)
     vol_window = vol_window[:, valid_vol]
     returns = vol_window[1:] / vol_window[:-1] - 1.0
-    volatility = returns.std(axis=0, ddof=1) * _math.sqrt(250) * 100.0
+    # 波动率始终计算并写入决策明细，门槛开关只决定是否用它剔除候选。
+    volatility = pd.Series(returns.std(axis=0, ddof=1) * _math.sqrt(250) * 100.0,
+                           index=closes.columns[valid_vol])
     eligible = valid_vol.copy()
-    eligible[valid_vol] = volatility < VOLATILITY_MAX
+    if VOLATILITY_GATE_ON:
+        eligible[valid_vol] = volatility.values < VOLATILITY_MAX
     eligible &= ~_paused_flags(ordered)
     columns = closes.columns[eligible]
     momentum = prices[:-SKIP_RECENT_CLOSES, eligible]
@@ -333,8 +340,8 @@ def _rank_entries(asof, codes, values):
     ranks = scores.loc[score_order].to_dict(orient='index')
     for code, blocked, gap_value, slope_value in _b.zip(score_order, weakening, gap, slope):
         ranks[code].update(momentum_rank=momentum_ranks[code], score_rank=score_ranks[code],
-                           momentum_pct=momentum_pct.at[code], ma20_pass=not blocked,
-                           ma20_gap=gap_value, ma20_slope=slope_value)
+                           momentum_pct=momentum_pct.at[code], vol60=volatility.get(code),
+                           ma20_pass=not blocked, ma20_gap=gap_value, ma20_slope=slope_value)
     entries = score_order if not TREND_GATE_ON else [code for code in score_order if ranks[code]['ma20_pass']]
     return entries, ranks
 
@@ -368,7 +375,7 @@ def _audit_decisions(asof, held, passed, failed, values, ranks=None):
             financials.get('pe_ratio'), financials.get('normalized_pe'), financials.get('pe_used'),
             ranking.get('momentum_score'), ranking.get('roe_score'), ranking.get('growth_score'),
             ranking.get('pe_score'), ranking.get('pb_score'), ranking.get('entry_score'),
-            ranking.get('ma20_pass'), ranking.get('ma20_slope'), ranking.get('ma20_gap'),
+            ranking.get('vol60'), ranking.get('ma20_pass'), ranking.get('ma20_slope'), ranking.get('ma20_gap'),
             decision, reason)
 
 

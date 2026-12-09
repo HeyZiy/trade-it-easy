@@ -12,6 +12,7 @@ from jq_fake import RotationStub
 SCRIPT = (Path(__file__).resolve().parents[1] / 'research/studies/quality_momentum'
           / 'pool_rotation_rank_replacement.py')
 FIVE_FACTOR_SCRIPT = SCRIPT.with_name('pool_rotation_five_factor.py')
+NO_GATES_SCRIPT = SCRIPT.with_name('pool_rotation_no_gates.py')
 GROWTH = 'inc_net_profit_to_shareholders_year_on_year'
 REVENUE = 'total_operating_revenue'
 PROFIT = 'np_parent_company_owners'
@@ -183,6 +184,26 @@ def test_five_factor_seventh_refills_after_exit_when_sixth_industry_is_full(worl
     strategy.on_strategy_end(stub.ctx)
     assert strategy.OUTPUT_PREFIX == 'quality_momentum_five_factor_equal_groups_fill_vacancies'
     assert strategy.OUTPUT_PREFIX + '_decisions.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+@pytest.mark.parametrize('world', [NO_GATES_SCRIPT], indirect=True, ids=['no-gates'])
+def test_no_gates_variant_buys_high_volatility_below_ma20_name(world):
+    stub, strategy, codes, days = world
+    previous_day = stub.calendar[stub.calendar.get_loc(days[0]) - 1]
+    wild = stub.closes[codes[0]]
+    for offset, day in enumerate(stub.calendar[-60:]):
+        wild.loc[day] = 15.0 if offset % 2 else 10.0
+    wild.loc[previous_day] = 10.0
+
+    stub.run_days(days[:1])
+
+    assert strategy.OUTPUT_PREFIX.endswith('_novol_noma20')
+    assert codes[0] in strategy._held(stub.ctx)
+    row = decision(stub, strategy, days[0], codes[0])
+    assert row['decision'] == 'buy_plan'
+    assert row['vol60'] > 35.0
+    assert not row['ma20_pass']
     assert not stub.g.audit_errors
 
 

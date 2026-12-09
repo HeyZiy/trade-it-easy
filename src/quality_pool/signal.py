@@ -180,7 +180,7 @@ def run_signal(today: date, dry_run: bool = False,
     lines += render_decision_table(decisions, names)
     if eligible is not None:
         metrics = fundamentals.loc[fundamentals.index.isin(eligible)].to_dict("index")
-        lines += render_pool_table(eligible, ranked, scores, names, held, set(selected), metrics,
+        lines += render_pool_table(eligible, ranked, scores, names, held, selected, metrics,
                                    observation_only=not has_vacancy)
     elif entry_error is None:
         lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
@@ -237,20 +237,23 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
     lines = ["", heading, "",
              f"通过质量筛选 {len(eligible)} 只，参与五因子排名 {len(ranked)} 只。"
              f"有空位时沿全榜补位，最多持有 {config.TOP_N} 只。",
-             "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"]
+             "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"
+             "综合排名只用于决定顺位；实际补位按「顺位」从小到大。"]
     if unranked:
         lines.append(f"另有 {len(unranked)} 只因停牌状态、波动率或价格历史未参与排名。")
     if eligible:
         lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 净利同比 | 采用 PE | TTM PE | PB |",
                   "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
+    # 顺位 = selected 的次序（保持排名与行业过滤后的候选顺序），已剔除 MA20 弱势与行业名额已满的候选。
+    queue = {code: i for i, code in enumerate((c for c in selected if c not in held), 1)}
     for i, code in enumerate([*ranked, *unranked], 1):
         position = str(i) if i <= len(ranked) else "—"
         score = f"{scores[code]['entry_score']:.2f}" if code in scores else "—"
         momentum = f"{scores[code]['momentum']:+.2%}" if code in scores else "—"
         if code in held:
             status = "留存"
-        elif code in selected:
-            status = "待执行检查"
+        elif code in queue:
+            status = f"补位第 {queue[code]} 顺位"
         elif code not in scores:
             status = "未参与排名"
         else:

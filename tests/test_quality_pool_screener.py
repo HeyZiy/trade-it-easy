@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""质量池筛选核测试 — 持有资格逐条映射（strategy/quality_pool.md）。"""
+"""质量池筛选核测试 — 持有资格逐条映射。"""
 
 import numpy as np
 import pandas as pd

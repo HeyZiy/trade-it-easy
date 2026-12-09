@@ -78,7 +78,7 @@ def advice(signal, strategy, today, *, dismissed):
         delta = order["target_count"] - count
         qty = min(order["remaining"], max(0, delta if side == "buy" else -delta))
         if side == "sell":
-            qty = min(qty, position.get("avail_count", 0)) // 100 * 100
+            qty = min(qty, execution.closeable_qty(count, position.get("avail_count", 0)))
         else:
             headroom = max(0, budget - invested + sale_value)
             qty = min(qty, execution.affordable_shares(min(available, headroom), price)) // 100 * 100
