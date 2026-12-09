@@ -6,7 +6,7 @@ function custodyName(account,id) {
   return account.trading_accounts?.accounts[id]?.name || '待归属';
 }
 
-function custodySelect(account, select, {side,kind,code,strategy,edit}) {
+function custodySelect(account, select, {side,kind,code,strategy,edit,locked=false}) {
   const settings=account.trading_accounts;
   const visible=!!settings && !!side && side!=='cash_transfer';
   select.parentElement.hidden=!visible;
@@ -20,7 +20,7 @@ function custodySelect(account, select, {side,kind,code,strategy,edit}) {
     const old=edit && (edit.trading_account || 'unlocated');
     const ids=outgoing ? holdings.map(row=>row.account) : Object.keys(settings.accounts)
       .filter(id=>cashOperation || settings.accounts[id].channel===kind);
-    if (old==='unlocated' && !ids.includes(old)) ids.push(old);
+    if (old && (old==='unlocated' || locked) && !ids.includes(old)) ids.push(old);
     const opts=ids.map(id=>new Option(custodyName(account,id),id));
     select.replaceChildren(...opts);
     const preferred=old || (!outgoing && !cashOperation && (settings.products[`${kind}:${code}`] || settings.defaults[kind]));
@@ -31,7 +31,7 @@ function custodySelect(account, select, {side,kind,code,strategy,edit}) {
     }
     select.dataset.context=signature;
   }
-  select.disabled=side==='fund_confirm';
+  select.disabled=side==='fund_confirm' || locked;
   return {id:select.value,qty:holdings.find(row=>row.account===select.value)?.qty || 0,
     cash:account.custody_cash[select.value] || 0};
 }

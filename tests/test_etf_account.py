@@ -189,6 +189,24 @@ def test_redemption_automation_requires_exact_nav_and_explicit_terms(account, mo
     assert view['fund_positions']['000051']['qty'] == 40
 
 
+def test_reopening_redemption_does_not_invalidate_later_cash_use(account, monkeypatch):
+    from src import etf_account as wallet
+
+    record_event(account, event(account, 'fund_buy', code='000051', qty=500, amount=1000))
+    record_event(account, event(account, 'fund_redeem_pending', code='000051', qty=500, auto_confirm=True,
+                                redemption_rate=0, expected_cash_date='2025-01-07'))
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda code, day: (day, 2))
+    wallet.refresh_fund_navs(account, '2025-01-07')
+    receipt = load(account)['events'][-1]
+    record_event(account, event(account, 'fund_buy', code='000123', qty=100, amount=100, date=receipt['date']))
+    previous = account.read_bytes()
+    undo = event(account, 'fund_redeem_reschedule', event_id=receipt['id'], date=receipt['date'],
+                 expected_cash_date=None)
+    with pytest.raises(ValueError, match='现金不足'):
+        wallet.edit_event(account, undo)
+    assert account.read_bytes() == previous
+
+
 def test_initial_snapshot_and_no_overwrite(account):
     view = account_data(account)
     assert view['equity'] == 3000

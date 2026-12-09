@@ -13,7 +13,7 @@
 ## 发布与验证
 
 1. 在本地和服务器的项目环境验证 `tests/test_dashboard.py`、`tests/test_dashboard_quotes.py` 和 `tests/test_etf_account.py`。
-2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。静态资源随文件更新生效，后端代码在服务重启后载入。
+2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。涉及 `src/account_replay.py` 等共享台账逻辑时，同时重启已安装的 `trade-feishu-book`，确保两边使用同一套流水重放代码。
 3. 执行 `systemctl is-active trade-dashboard`，确认服务运行。用本机地址请求 `/api/overview`，未登录应返回 `401`。从访问入口登录后，检查账户总览、估值刷新和策略报告。
 
 ## 飞书私聊记账

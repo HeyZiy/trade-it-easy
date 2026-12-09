@@ -25,11 +25,20 @@ export function createFundDialogs({
 
   function pendingRedemptionSection(view) {
     const account = currentAccount();
-    const orders = Object.values(account.fund_redeem_pending || {}).filter(order=>view.id==='etf' || order.strategy===view.id);
+    const orders = [...Object.values(account.fund_redeem_pending || {}), ...Object.values(account.fund_redeem_receivables || {})]
+      .filter(order=>view.id==='etf' || order.strategy===view.id);
     const receipt = fundVoidStatus(view, 'fund_redeem_void');
     if (!orders.length && !receipt) return '';
-    const rows = orders.map(order=>`<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td>${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" data-redeem-receipt="${esc(order.id)}">确认到账</button><button type="button" class="text-button fund-void-action" data-redeem-void="${esc(order.id)}">撤销登记</button></div></td></tr>`).join('');
-    return `<section class="section"><div class="section-heading"><h2>待到账赎回</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col">申请日</th><th scope="col" class="num">申请份额</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
+    const rows = orders.map(order => {
+      const confirmed = !!order.confirmed_date;
+      const status = confirmed ? `在途 · ${money(order.amount)} 元`
+        : !order.auto_confirm ? '待补记实收' : order.redemption_rate == null ? '费率未知' : '待净值确认';
+      const details = confirmed ? (order.expected_cash_date ? `预计 ${order.expected_cash_date}，到日结转` : '未设预计到账日')
+        : order.auto_confirm && order.nav_date ? `净值日 ${order.nav_date}` : '';
+      const button = (action, label, extra='') => `<button type="button" class="text-button${extra}" data-redeem-${action}="${esc(order.id)}">${label}</button>`;
+      return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${order.auto_confirm ? button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日') : ''}${button('receipt','补记实收')}${!confirmed ? button('void','撤销登记',' fund-void-action') : ''}</div></td></tr>`;
+    }).join('');
+    return `<section id="fund-redemptions" class="section"><div class="section-heading"><h2>赎回进度</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col" class="num">申请日</th><th scope="col" class="num">赎回份额</th><th scope="col">状态 / 操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
   }
 
   async function fillFundName(dialog, session, input, hint, state) {
@@ -135,6 +144,65 @@ export function createFundDialogs({
     dialog.showModal();
   }
 
+  function openRedemptionSchedule(account, order, credited=null) {
+    const dialog = document.querySelector('#redemption-schedule-dialog');
+    const form = document.querySelector('#redemption-schedule-form');
+    const input = form.elements.namedItem('expected_cash_date');
+    const cancel = form.elements.namedItem('cancel');
+    const error = form.querySelector('[role=alert]');
+    const save = form.querySelector('[type=submit]');
+    const today = shanghaiToday();
+    const label = credited ? '退回待到账' : '保存预计到账日';
+    let saving = false, saved = false, requestId = crypto.randomUUID();
+    form.reset();
+    document.querySelector('#redemption-schedule-title').textContent = credited ? label : '调整预计到账日';
+    const identity = [fundDisplayName(order.code) || order.code, order.code, strategyName(order.strategy),
+      account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · ');
+    document.querySelector('#redemption-schedule-help').textContent = `${identity}。${credited
+      ? `将 ${money(credited.amount)} 元从现金退回在途，不改赎回份额。` : '有净回款后，按预计到账日自动结转。'}留空暂停自动结转。`;
+    input.min = order.nav_date > today ? order.nav_date : today;
+    input.value = !credited && order.expected_cash_date >= input.min ? order.expected_cash_date : '';
+    input.disabled = false;
+    input.setCustomValidity('');
+    error.hidden = true;
+    save.disabled = false;
+    save.textContent = label;
+    input.oninput = () => {
+      input.setCustomValidity(credited && input.value === today ? '请选择未来的日期，或留空。' : '');
+      requestId = crypto.randomUUID();
+      error.hidden = true;
+    };
+    cancel.onclick = () => { if (!saving) dialog.close(); };
+    dialog.oncancel = event => { if (saving) event.preventDefault(); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (saving || (!saved && !form.reportValidity())) return;
+      saving = save.disabled = input.disabled = true;
+      error.hidden = true;
+      try {
+        if (!saved) {
+          const payload = {request_id:requestId, revision:account.revision, side:'fund_redeem_reschedule',
+            date:credited?.date || today, pending_id:order.id, expected_cash_date:input.value || null};
+          if (credited) payload.event_id = credited.id;
+          await accountRequest(credited ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          saved = true;
+        }
+        await reloadAccount();
+        dialog.close();
+        showEntryReceipt(credited?.id || requestId, !!credited);
+      } catch (failure) {
+        error.textContent = saved ? '到账安排已保存。请刷新账户核对。' : failure.message;
+        error.hidden = false;
+      } finally {
+        saving = save.disabled = false;
+        input.disabled = saved;
+        save.textContent = saved ? '刷新账户' : label;
+      }
+    };
+    dialog.showModal();
+    input.focus();
+  }
+
   function openFundTrade(account, side, code, strategy, edit=null, receipt=null, installment=null) {
     const dialog = document.querySelector('#fund-dialog');
     const form = document.querySelector('#fund-form');
@@ -145,15 +213,19 @@ export function createFundDialogs({
     const field = name => form.elements.namedItem(name);
     const buy = side !== 'fund_redeem';
     const registerRedemption = !buy && !edit && !receipt;
+    const linkedRedemption = receipt || (edit?.receipt_only ? account.fund_redeem_receivables?.[edit.pending_id] : null);
+    const confirmedRedemption = !!linkedRedemption?.confirmed_date;
     const pending = side === 'fund_pending' || (side === 'fund_buy' && !edit);
     const confirming = side === 'fund_confirm';
     const accountFee = pending && !edit ? account.fund_subscription_fee : null;
     const options = document.querySelector('#fund-buy-tools');
+    const redemptionOptions = document.querySelector('#fund-redemption-tools');
+    const redemptionNav = field('redemption_nav_date');
     const summary = document.querySelector('#fund-quick-summary');
     const fundName = document.querySelector('#fund-name');
     const fetchNav = document.querySelector('#fund-fetch-nav');
     const recalcQty = document.querySelector('#fund-recalc-qty');
-    let manualQty = !!edit, fetchedNavKey, feeCode;
+    let manualQty = !!edit, fetchedNavKey, feeCode, manualRedemptionNav = false;
     let saving = false, saved = false, requestId = crypto.randomUUID();
     const today = shanghaiToday();
     const session = crypto.randomUUID();
@@ -170,24 +242,32 @@ export function createFundDialogs({
     fields.disabled = false;
     save.disabled = false;
     fetchNav.disabled = false;
-    const saveLabel = installment ? '确认补记' : edit ? '保存修改' : receipt ? '确认到账' : registerRedemption ? '保存预登记' : '保存记账';
+    const saveLabel = installment ? '确认补记' : edit ? '保存修改' : receipt ? '补记实收' : registerRedemption ? '保存赎回' : '保存记账';
     save.textContent = saveLabel;
     error.hidden = true;
     const installmentTitle = installment?.row.restoration_terms ? '重新补记定投' : '手动补记定投';
-    document.querySelector('#fund-title').textContent = installment ? installmentTitle : edit ? `修改${SIDES[side]}` : receipt ? '确认赎回到账' : registerRedemption ? SIDES.fund_redeem_pending : SIDES[side];
+    document.querySelector('#fund-title').textContent = installment ? installmentTitle : edit?.receipt_only ? '更正赎回实收'
+      : edit ? `修改${SIDES[side]}` : receipt ? '补记赎回实收' : SIDES[side];
     document.querySelector('#fund-help').textContent = installment
       ? (installment.row.possible_manual ? '账本已有同日同额的手动申购。请核对基金 App，确认这笔扣款尚未登记后再补记。' : '请先核对基金 App 的实际扣款。扣款计入在途资金，之后按公布净值确认份额。')
       : pending
       ? '扣款计入在途资金。每日更新或刷新估值时查到买入日净值，就会自动确认份额。'
-      : confirming ? '按交易确认单更正份额。' : registerRedemption ? '按平台填写赎回适用净值日和费率；未知可留空，免手续费请填 0。实际到账前不增加可用现金。' : '请核对平台实际到账金额后再确认。';
-    for (const name of ['redemption_nav_date', 'redemption_rate']) {
+      : confirming ? '按交易确认单更正份额。' : registerRedemption
+      ? '按费率和公布净值自动算回款；填了平台预计到账日，到日后随刷新自动入账，无需再确认。未知可留空。'
+      : confirmedRedemption ? `按净值算得 ${money(linkedRedemption.amount)} 元。请填平台实际到账金额及日期；不会重复扣份额。`
+      : '请按平台实际到账金额记账。';
+    redemptionOptions.hidden = !registerRedemption;
+    redemptionOptions.open = false;
+    redemptionNav.disabled = !registerRedemption;
+    redemptionNav.oninvalid = () => { redemptionOptions.open = true; };
+    for (const name of ['redemption_rate', 'expected_cash_date']) {
       field(name).parentElement.hidden = !registerRedemption;
       field(name).disabled = !registerRedemption;
     }
     document.querySelector('#fund-amount-label').textContent = buy ? '实际扣款 / 元' : '实际到账 / 元';
     field('amount').parentElement.hidden = registerRedemption;
     field('amount').disabled = registerRedemption;
-    document.querySelector('#fund-qty-label').textContent = buy ? '份额（自动计算，可修正）' : edit ? '确认赎回份额' : '申请赎回份额';
+    document.querySelector('#fund-qty-label').textContent = buy ? '份额（自动计算，可修正）' : '赎回份额';
     options.hidden = !buy;
     options.open = buy && !!edit && !confirming;
     document.querySelector('#fund-buy-tools-label').textContent = accountFee ? '买入日' : '买入日与费用';
@@ -195,22 +275,22 @@ export function createFundDialogs({
     summary.hidden = !pending && !confirming;
     document.querySelector('#fund-code-field').hidden = pending && !!code && !edit;
     document.querySelector('#fund-record-day-field').hidden = pending && !edit;
-    document.querySelector('#fund-record-day-label').textContent = receipt ? '到账日期' : registerRedemption ? '申请日期' : '记账日期';
-    document.querySelector('#fund-qty-field').hidden = pending;
+    document.querySelector('#fund-record-day-label').textContent = linkedRedemption ? '到账日期' : registerRedemption ? '申请日期' : '记账日期';
+    document.querySelector('#fund-qty-field').hidden = pending || confirmedRedemption;
     document.querySelector('#fund-nav-field').hidden = pending;
     document.querySelector('#fund-nav-day-label').textContent = installment ? '定投扣款日' : '申购净值日期';
     fetchNav.hidden = pending || confirming;
-    field('qty').disabled = pending;
+    field('qty').disabled = pending || confirmedRedemption;
     field('fee_kind').disabled = !buy || confirming || !!accountFee;
     field('nav_date').disabled = !buy || confirming;
     field('nav').disabled = !buy || pending || confirming;
     field('code').value = code || '';
     const editingDca = pending && !!account.dca?.sources?.[edit?.id];
-    field('code').readOnly = confirming || editingDca || (!!code && !edit);
+    field('code').readOnly = confirming || editingDca || !!linkedRedemption || (!!code && !edit);
     for (const name of ['amount','date']) field(name).readOnly = confirming;
     field('amount').value = edit?.amount ?? installment?.row.amount ?? '';
-    field('qty').readOnly = !!receipt;
-    field('qty').value = (receipt || edit)?.qty ?? '';
+    field('qty').readOnly = !!linkedRedemption;
+    field('qty').value = (linkedRedemption || edit)?.qty ?? '';
     field('date').min = account.min_date || account.trades[0]?.date || receipt?.date || account.start_date;
     field('date').max = account.max_date || today;
     field('date').value = edit?.date || today;
@@ -249,12 +329,17 @@ export function createFundDialogs({
       return net > 0 ? Number((Math.round(net * 100) / 100 / nav).toFixed(2)) : 0;
     }
     function update() {
-      field('redemption_nav_date').min = field('date').value;
+      if (registerRedemption) {
+        redemptionNav.min = field('date').value;
+        if (!manualRedemptionNav) redemptionNav.value = field('date').value;
+        field('expected_cash_date').min = redemptionNav.value;
+        document.querySelector('#fund-redemption-nav-summary').textContent = `赎回净值日 · ${redemptionNav.value || '随申请日'}（可改）`;
+      }
       const code = field('code').value;
       const planAccount = installment?.plan.trading_account;
       const location=custodySelect(account,field('trading_account'),{side,kind:'fund',code,strategy:owner.value,
-        edit:receipt || edit || (planAccount ? installment.plan : null)});
-      if (receipt || planAccount) field('trading_account').disabled = true;
+        edit:linkedRedemption || edit || (planAccount ? installment.plan : null), locked:!!linkedRedemption});
+      if (planAccount) field('trading_account').disabled = true;
       const held = location ? location.qty : account.strategy_fund_positions?.[owner.value]?.[code]?.qty || 0;
       const reserved = !buy && !receipt ? Object.values(account.fund_redeem_pending || {})
         .filter(order=>order.code===code && order.strategy===owner.value && order.trading_account===(location?.id || 'unlocated'))
@@ -268,7 +353,7 @@ export function createFundDialogs({
       document.querySelector('#fund-fee-label').textContent = kind === 'rate' ? '实际费率 / %' : '申购费 / 元';
       field('fee').disabled = !usesFee || confirming;
       field('nav_date').max = field('date').value;
-      field('qty').max = buy ? '1000000000' : String(available);
+      field('qty').max = buy ? '1000000000' : String(linkedRedemption?.qty ?? available);
       if (buy && !pending && !confirming) {
         const estimate = estimateQty(amount, selectedFee(), Number(field('nav').value));
         if (!manualQty) field('qty').value = estimate || '';
@@ -295,6 +380,7 @@ export function createFundDialogs({
         fillFundName(dialog, session, field('code'), fundName, nameState);
       }
       if (event?.target === field('qty')) manualQty = !!field('qty').value;
+      if (event?.target === redemptionNav) manualRedemptionNav = !!redemptionNav.value && redemptionNav.value !== field('date').value;
       if (event?.target === field('nav')) fetchedNavKey = undefined;
       if (fetchedNavKey && fetchedNavKey !== navKey()) {
         field('nav').value = '';
@@ -306,7 +392,7 @@ export function createFundDialogs({
     };
     update();
 
-    if (receipt?.nav_date && receipt.redemption_rate != null) {
+    if (!receipt?.auto_confirm && receipt?.nav_date && receipt.redemption_rate != null) {
       const help = document.querySelector('#fund-help');
       const active = () => dialog.open && dialog.dataset.session === session && !saving && !saved;
       const quoteRequestId = requestId;
@@ -368,11 +454,16 @@ export function createFundDialogs({
           if (edit) payload.event_id = edit.id;
           if (registerRedemption) {
             payload.side = 'fund_redeem_pending';
+            payload.auto_confirm = true;
             delete payload.amount;
-            if (field('redemption_nav_date').value) payload.nav_date = field('redemption_nav_date').value;
+            payload.nav_date = redemptionNav.value;
             if (field('redemption_rate').value !== '') payload.redemption_rate = Number(field('redemption_rate').value);
+            if (field('expected_cash_date').value) payload.expected_cash_date = field('expected_cash_date').value;
           }
-          if (receipt) payload.pending_id = receipt.id;
+          if (linkedRedemption) {
+            payload.pending_id = linkedRedemption.id;
+            delete payload.qty;
+          }
           if (pending) {
             payload.side = 'fund_pending';
             payload.nav_date = field('nav_date').value;
@@ -606,5 +697,5 @@ export function createFundDialogs({
     if (!dialog.open) dialog.showModal();
   }
 
-  return { pendingFundSection, openFundVoid, openFundTrade, openDcaPlans };
+  return { pendingFundSection, openFundVoid, openFundTrade, openRedemptionSchedule, openDcaPlans };
 }

@@ -26,6 +26,8 @@ export function createQuoteRefresh({currentAccount, activeView, reloadAccount}) 
     if (funds?.updated || funds?.unchanged || funds?.failed) {
       const parts = [];
       if (funds.confirmed?.length) parts.push(`已确认 ${funds.confirmed.length} 笔申购`);
+      if (funds.redemptions_confirmed?.length) parts.push(`已确认 ${funds.redemptions_confirmed.length} 笔赎回`);
+      if (funds.redemptions_credited?.length) parts.push(`按预计到账日结转 ${funds.redemptions_credited.length} 笔赎回`);
       if (funds.updated?.length) parts.push(`已更新 ${funds.updated.length} 只`);
       if (funds.unchanged?.length) parts.push(`${funds.unchanged.length} 只保留原日期`);
       if (funds.failed?.length) parts.push(`${funds.failed.join('、')} 取数失败，保留原净值`);

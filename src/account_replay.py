@@ -166,7 +166,8 @@ def _fund_event(payload, view, day):
                 expected = validate_day(expected, allow_future=True)
                 if expected < max(day, redemption["nav_date"]):
                     raise ValueError("新的预计到账日不能早于赎回净值日或记账日")
-            return {**order, reference: pending_id, "expected_cash_date": expected}
+            return {"code": order["code"], "strategy": order["strategy"], "trading_account": order["trading_account"],
+                    reference: pending_id, "expected_cash_date": expected}
         if side == "fund_redeem_confirm":
             if not redemption.get("auto_confirm") or "redemption_rate" not in redemption or redemption["nav_date"] > day:
                 raise ValueError("赎回尚不满足自动确认条件")

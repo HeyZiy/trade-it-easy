@@ -45,7 +45,7 @@ const {openCashAdjust, openCustodyMove} = createCustodyDialogs({strategyName, re
 const openEntry = createEntryDialog({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt,
 });
-const {pendingFundSection, openFundTrade, openFundVoid, openDcaPlans} = createFundDialogs({
+const {pendingFundSection, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans} = createFundDialogs({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt,
   openFundOrders: id => fundOrders.open(id),
 });
@@ -56,7 +56,7 @@ const portfolio = createPortfolioView({
 });
 const {bindAccountActions} = createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
-  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openDcaPlans,
+  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
   openFundOrders: fundOrders.open, bindRecords: records.bindRecords, bindReconciliation: portfolio.bindReconciliation,
 });
 const {updateQuoteControls, scheduleQuotePoll, refreshQuotes} = createQuoteRefresh({

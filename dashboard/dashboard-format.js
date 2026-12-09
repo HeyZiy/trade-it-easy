@@ -26,7 +26,8 @@ const acceptsFunds = strategy => strategy.accepts_funds;
 const HOLDING_NAMES = {etf:'ETF', stock:'股票', other:'其他持仓', fund:'场外基金'};
 const ASSET_NAMES = {equity:'权益', bond:'债券', commodity:'商品', cash:'现金类', mixed:'混合', unknown:'待分类'};
 const isFundTrade = side => typeof side === 'string' && side.startsWith('fund_');
-Object.assign(SIDES, {fund_redeem_pending:'场外赎回预登记', fund_redeem_void:'撤销赎回登记'});
+Object.assign(SIDES, {fund_redeem_pending:'场外赎回申请', fund_redeem_confirm:'场外赎回确认',
+  fund_redeem_void:'撤销赎回登记', fund_redeem_reschedule:'调整赎回到账日'});
 const fundShares = value => finite(value) ? value.toLocaleString('zh-CN', {maximumFractionDigits:6}) : '—';
 
 const shanghaiToday = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());

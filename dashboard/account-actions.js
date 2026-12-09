@@ -4,7 +4,7 @@ import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel 
 
 export function createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
-  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openDcaPlans,
+  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
   openFundOrders, bindRecords, bindReconciliation,
 }) {
   function closeActionMenus() {
@@ -68,7 +68,9 @@ export function createAccountActions({
       try {
         const context=await accountRequest('/api/etf/event/context',{revision:account.revision,event_id:button.dataset.editEvent});
         const before={...account,...context};
-        if(context.event.side==='cash_assign') openCashAllocation(before,{edit:context.event});
+        if (button.hasAttribute('data-undo-credit')) {
+          openRedemptionSchedule(before, before.fund_redeem_receivables[context.event.pending_id], context.event);
+        } else if(context.event.side==='cash_assign') openCashAllocation(before,{edit:context.event});
         else if(context.event.side==='cash_adjust') openCashAdjust(before,context.event.trading_account || 'unlocated',context.event);
         else if(context.event.side==='custody_transfer') {
           const e=context.event;
@@ -96,10 +98,13 @@ export function createAccountActions({
     if (dcaButton) dcaButton.onclick = () => openDcaPlans(account);
     document.querySelectorAll('[data-fund-dca]').forEach(button=>button.onclick=()=>
       openDcaPlans(account, button.dataset.strategy, button.dataset.fundDca));
+    const redemption = id => account.fund_redeem_pending?.[id] || account.fund_redeem_receivables?.[id];
     document.querySelectorAll('[data-redeem-receipt]').forEach(button=>button.onclick=()=> {
-      const order = account.fund_redeem_pending[button.dataset.redeemReceipt];
+      const order = redemption(button.dataset.redeemReceipt);
       openFundTrade(account, 'fund_redeem', order.code, order.strategy, null, order);
     });
+    document.querySelectorAll('[data-redeem-schedule]').forEach(button=>button.onclick=()=>
+      openRedemptionSchedule(account, redemption(button.dataset.redeemSchedule)));
     document.querySelectorAll('[data-redeem-void]').forEach(button=>button.onclick=()=>
       openFundVoid(account, view, account.fund_redeem_pending[button.dataset.redeemVoid], 'fund_redeem_void'));
     for (const button of document.querySelectorAll('[data-fund-side]')) {
@@ -224,7 +229,7 @@ export function createAccountActions({
         update();
         const area=plan.rows.find(row=>row.id==='holding_area');
         const rows=plan.rows.filter(row=>row.deviation!==null || row===area).map(row=>{
-          const gap=row===area ? Math.round((row.invested+row.after_cash-row.residual_budget)*100)/100 : row.deviation;
+          const gap=row===area ? Math.round((row.invested+(row.receivables || 0)+row.after_cash-row.residual_budget)*100)/100 : row.deviation;
           const label=row===area ? (gap>0?'高于余量':gap<0?'低于余量':'符合余量') : (gap>0?'超配':gap<0?'低配':'已对齐');
           return `<tr><td>${esc(row.name)}</td><td class="num">${row.change>0?'+':''}${money(row.change)}</td><td class="num">${money(row.after_cash)}</td><td>${label}${gap?` ${money(Math.abs(gap))}`:''}</td></tr>`;
         }).join('');

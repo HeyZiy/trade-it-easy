@@ -60,8 +60,9 @@ export function createPortfolioView({
       .filter(([, amount]) => amount === null || amount > 0);
     const sized = account.equity > 0 && assets.every(([, amount]) => finite(amount));
     const pending = account.pending_fund_value || 0;
+    const inTransit = account.receivables || 0;
     const bar = sized ? `<div class="asset-strip" aria-hidden="true">${assets.map(([kind, amount]) =>
-      `<i class="asset-${kind}" style="flex-grow:${amount / account.equity}"></i>`).join('')}${pending ? `<i class="asset-pending" style="flex-grow:${pending / account.equity}"></i>` : ''}</div>` : '';
+      `<i class="asset-${kind}" style="flex-grow:${amount / account.equity}"></i>`).join('')}${pending + inTransit ? `<i class="asset-pending" style="flex-grow:${(pending + inTransit) / account.equity}"></i>` : ''}</div>` : '';
     const labels = assets.map(([kind, amount]) => {
       const value = finite(amount) ? `${money(amount)} 元` : '待估值';
       const detail = kind === 'cash' && finite(amount) ? `账面现金 ${money(account.cash)} 元 · 货币基金 ${money(amount - account.cash)} 元` : value;
@@ -70,6 +71,7 @@ export function createPortfolioView({
     }).join('');
     return `<div class="asset-composition" role="group" aria-label="资产构成">${bar}<div class="asset-labels">${labels}
       ${pending ? `<span><i class="asset-pending"></i>申购在途 <b>${money(pending)} 元</b></span>` : ''}
+      ${inTransit ? `<span><i class="asset-pending"></i>赎回在途 <b>${money(inTransit)} 元</b></span>` : ''}
     </div></div>`;
   }
 
@@ -353,7 +355,7 @@ export function createPortfolioView({
         <div class="allocation-row-top">${name}<b>${finite(row.assets) ? `${money(row.assets)} 元` : '待估值'}</b></div>
         <div class="allocation-row-labels"><span>实际 ${actual === null ? (finite(account.equity) ? '—' : '待估值') : `${actual.toFixed(1)}%`}</span><span>${target === null ? '目标未设置' : `${row.holding_only ? '预算余量' : '目标'} ${target.toFixed(1)}%`}</span></div>
         <div class="allocation-track" aria-hidden="true">${actual === null ? '' : `<div class="allocation-fill allocation-${esc(row.id)}" style="width:${Math.max(0, Math.min(100, actual))}%"></div>`}${target === null ? '' : `<i class="allocation-target" style="left:${target}%"></i>`}</div>
-        <div class="allocation-row-foot"><span>持仓 ${positions} · 现金 ${money(row.cash)} 元${pending ? ` · ${includedPending(pending)}` : ''}</span><strong class="${emphasized ? 'allocation-gap' : ''}">${deviation}</strong></div>
+        <div class="allocation-row-foot"><span>持仓 ${positions} · 现金 ${money(row.cash)} 元${pending ? ` · ${includedPending(pending)}` : ''}${row.receivables ? ` · 赎回在途 ${money(row.receivables)} 元` : ''}</span><strong class="${emphasized ? 'allocation-gap' : ''}">${deviation}</strong></div>
       </div>`;
     };
     const layer = (title, hint, groupRows) => `<div class="allocation-layer"><div class="allocation-layer-head"><h3>${title}</h3><span>${hint}</span></div>${groupRows.map(bar).join('')}</div>`;

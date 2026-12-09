@@ -63,7 +63,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
 
   function recordLabel(row) {
     if (row.kind === 'pending') return '在途申购归属划转';
-    if (row.side === 'fund_redeem' && row.pending_id) return '场外赎回到账';
+    if (row.side === 'fund_redeem' && row.pending_id) return row.scheduled ? '赎回按预计日结转' : '场外赎回实收';
     if (['fund_buy', 'fund_pending', 'fund_confirm', 'fund_void'].includes(row.side)) {
       const account = currentAccount();
       const orderId = row.pending_id || row.voided_pending_id || row.id;
@@ -95,10 +95,11 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
 
   function recordCsv(rows) {
     const account = currentAccount();
-    const cells = [['交易日期','记账日','流水ID','关联申购ID','单位净值','类型','代码','交易账户','转入账户','来源策略','所属策略','份额','价格或金额 / 元','手续费 / 元','现金分配明细']];
+    const cells = [['交易日期','记账日','流水ID','关联订单ID','单位净值','类型','代码','交易账户','转入账户','来源策略','所属策略','份额','价格或金额 / 元','手续费 / 元','现金分配明细']];
     for (const row of rows) {
       const [source, destination] = recordAccounts(row);
-      cells.push([subscriptionDay(row) || row.date, row.date, row.id, row.pending_id || row.voided_pending_id || (subscriptionDay(row) ? row.id : ''), row.nav, recordLabel(row), row.code ? `'${row.code}` : '',
+      const orderId = row.pending_id || row.voided_pending_id || (subscriptionDay(row) || row.side === 'fund_redeem_pending' ? row.id : '');
+      cells.push([subscriptionDay(row) || row.date, row.date, row.id, orderId, row.nav, recordLabel(row), row.code ? `'${row.code}` : '',
         source ? custodyName(account,source) : '', destination ? custodyName(account,destination) : '',
         strategyName(row.from_strategy) || row.from_strategy,
         strategyName(row.strategy) || row.strategy, row.qty, recordAmount(row), recordFee(row), recordCashAllocations(row)]);
@@ -129,14 +130,17 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       }
       const orderId = row.side === 'fund_confirm' ? row.pending_id : row.side === 'fund_void' ? row.voided_pending_id
         : row.kind === 'pending' ? row.order_id : ['fund_pending','fund_buy'].includes(row.side) ? row.id : '';
-      const immutable = ['fund_redeem_pending','fund_redeem_void'].includes(row.side) || (row.side === 'fund_redeem' && row.pending_id);
+      const immutable = ['fund_redeem_pending','fund_redeem_confirm','fund_redeem_void','fund_redeem_reschedule'].includes(row.side)
+        || (row.side === 'fund_redeem' && row.pending_id && !row.receipt_only);
       const action = orderId ? `<button type="button" class="text-button" data-open-fund-order="${esc(orderId)}">查看申购</button>`
-        : !immutable ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}">修改</button>` : '';
+        : !immutable ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}">${row.receipt_only ? '更正实收' : '修改'}</button>${row.scheduled ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}" data-undo-credit>尚未到账</button>` : ''}` : '';
       const label = recordLabel(row);
       const recordPrice = recordAmount(row);
       const day = subscriptionDay(row) || row.date;
       const recorded = day !== row.date ? `<small>${row.side === 'fund_confirm' ? '确认' : '记账'} ${esc(row.date)}</small>` : '';
-      const nav = row.side === 'fund_confirm' ? `<small>单位净值 ${esc(row.nav ?? '—')}</small>` : '';
+      const nav = row.side === 'fund_redeem_confirm' ? `<small>净值 ${esc(row.nav)} · ${esc(row.nav_date)} · 金额为计算净回款</small>`
+        : row.side === 'fund_confirm' ? `<small>单位净值 ${esc(row.nav ?? '—')}</small>`
+        : row.side === 'fund_redeem_reschedule' ? `<small>${row.expected_cash_date ? `预计 ${esc(row.expected_cash_date)}` : '已暂停自动结转'}</small>` : '';
       return `<tr><td>${esc(day)}${recorded}</td><td>${esc(label)}<small>${esc(detail)}</small>${nav}${action}</td><td class="num">${fund ? fundShares(row.qty) : number(row.qty)}</td><td class="num">${price(recordPrice)}</td><td class="num">${price(recordFee(row))}</td></tr>`;
       }).join('');
       return `<div class="table-wrap"><table><thead><tr>${sortTh('交易日期','date',sort)}<th scope="col">类型 / 明细</th>${sortTh('份额','qty',sort,true)}${sortTh('价格或金额 / 元','amount',sort,true)}${sortTh('手续费 / 元','fee',sort,true)}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -223,11 +227,12 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       } else if (finite(row.amount)) {
         parts.push(`${money(row.amount)} 元`);
       }
-      if (row.side === 'fund_redeem' && row.pending_id) parts.push(`到账 ${money(row.amount)} 元`);
+      if (row.side === 'fund_redeem' && row.pending_id && finite(row.qty)) parts.push(`实收 ${money(row.amount)} 元`);
       const owner = strategyName(row.strategy);
       parts.push(row.from_strategy ? `${strategyName(row.from_strategy)} → ${owner}` : owner);
       if (account.fund_pending?.[eventId]) parts.push('待确认');
-      if (account.fund_redeem_pending?.[eventId]) parts.push('待到账');
+      if (account.fund_redeem_pending?.[eventId]) parts.push(row.auto_confirm && row.redemption_rate != null ? '待净值自动确认' : '待补记实收');
+      if (row.side === 'fund_redeem_reschedule') parts.push(row.expected_cash_date ? `预计 ${row.expected_cash_date}` : '暂停自动结转');
     }
     entryReceipt = parts.filter(Boolean).join(' · ');
     const message = document.querySelector('#entry-receipt') || document.querySelector('#status');

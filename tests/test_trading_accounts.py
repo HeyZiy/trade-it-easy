@@ -87,6 +87,31 @@ def test_redemption_reservation_and_receipt_stay_at_origin_platform(ledger):
     assert view['custody_cash']['platform2'] == 0
 
 
+def test_automatic_redemption_keeps_platform_after_full_exit_and_receipt_correction(ledger, monkeypatch):
+    for platform in ('platform1', 'platform2'):
+        move(ledger, 100, platform)
+        post(ledger, 'fund_buy', code='000001', qty=100, amount=100, trading_account=platform)
+    order = post(ledger, 'fund_redeem_pending', code='000001', qty=100, trading_account='platform1',
+                 auto_confirm=True, redemption_rate=1.5, expected_cash_date='2025-01-07')
+    post(ledger, 'fund_redeem_reschedule', pending_id=order['id'], expected_cash_date='2025-01-08')
+    monkeypatch.setattr('data_provider.fund_nav.latest_fund_nav', lambda _, day: (day, 1))
+
+    assert etf_account.advance_fund_redemptions(ledger, '2025-01-07') == ([order['id']], [])
+    assert snapshot(etf_account.load(ledger), '2025-01-07')['custody_cash']['platform1'] == 0
+    assert etf_account.advance_fund_redemptions(ledger, '2025-01-08') == ([], [order['id']])
+    state = etf_account.load(ledger)
+    receipt = state['events'][-1]
+    update = dict(event_id=receipt['id'], request_id=str(uuid4()), revision=etf_account.revision(state),
+                  date=receipt['date'], side='fund_redeem', amount=98.49)
+    with pytest.raises(ValueError, match='沿用原赎回'):
+        etf_account.edit_event(ledger, {**update, 'trading_account': 'platform2'})
+    corrected = etf_account.edit_event(ledger, update)
+    assert 'scheduled' not in corrected
+    view = snapshot(etf_account.load(ledger), '2025-01-08')
+    assert view['custody_cash']['platform1'] == 98.49 and view['custody_cash']['platform2'] == 0
+    assert [(row['account'], row['qty']) for row in view['custody_positions'] if row['kind'] == 'fund'] == [('platform2', 100)]
+
+
 def test_claim_transfer_and_historical_correction(ledger):
     state = etf_account.load(ledger)
     rev = etf_account.revision(state, DAY, include_transfers=True)
