@@ -23,16 +23,17 @@ LABEL = "跨资产动量"
 
 
 def _account_advice(trade_date, rows, prices, diag, *, dry_run=False, error=None):
-    from src.etf_account import ACCOUNT_PATH, publish_rotation
+    from src.account_advice import publish_rotation
+    from src.portfolio_ledger import DEFAULT_PATH
 
     try:
-        return publish_rotation(trade_date, rows, prices, diag, path=Path(ACCOUNT_PATH),
+        return publish_rotation(trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
                                 dry_run=dry_run, error=error)
     except Exception:
         logger.exception("投资账户轮动建议生成失败")
         if not dry_run:
             try:
-                publish_rotation(trade_date, [], {}, {}, path=Path(ACCOUNT_PATH),
+                publish_rotation(trade_date, [], {}, {}, path=Path(DEFAULT_PATH),
                                  error="账户建议生成失败，等待更新")
             except Exception:
                 logger.exception("投资账户建议暂停状态保存失败")
@@ -65,19 +66,17 @@ def _pool_and_held(trade_date):
     """生效池唯一来源是账户配置；持仓代码供池外兜底卖出取价。"""
     from src import portfolio_config
     from src.etf import rotation
-    from src.etf_account import ACCOUNT_PATH
+    from src.portfolio_ledger import DEFAULT_PATH, PortfolioLedger
 
-    account = Path(ACCOUNT_PATH)
+    account = Path(DEFAULT_PATH)
     config_path = portfolio_config.path_for(account)
     if not config_path.exists():
         raise ValueError("账户配置不存在，请先初始化投资账户并设置轮动标的池")
     pool = rotation.pool_from_config(portfolio_config.load(config_path))
     held = []
     if account.exists():
-        from src.account_replay import snapshot
-        from src.account_store import load
-        held = [r["code"] for r in snapshot(load(account), trade_date)["strategy_positions"]
-                if r["strategy"] == "rotation"]
+        snap = PortfolioLedger(account).snapshot(trade_date)
+        held = [r["code"] for r in snap.raw["strategy_positions"] if r["strategy"] == "rotation"]
     return pool, held
 
 

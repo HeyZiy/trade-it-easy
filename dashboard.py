@@ -15,12 +15,27 @@ from pathlib import Path
 import re
 import time
 
-from src import fund_plans
 from src.account_advice import strategy_identity
-from src.etf_account import FILENAME as ETF_FILENAME, SHANGHAI, account_data as etf_account_data
 from src.dashboard_quotes import QuoteRefresh
 from src.dashboard_timing import QueueFull, TimingReports
 from src.portfolio_config import HOLDING_AREA, OWNER_NAMES, STRATEGY_NAMES
+from src.portfolio_ledger import (
+    CashRebalancePreviewQuery,
+    DeleteDcaPlan,
+    DeleteSubscription,
+    DeleteSubscriptionPreviewQuery,
+    DismissSuggestion,
+    EditContextQuery,
+    EditEvent,
+    FILENAME as ETF_FILENAME,
+    FundNavQuoteQuery,
+    PortfolioLedger,
+    RecordDcaInstallment,
+    RecordEvent,
+    SaveDcaPlan,
+    fund_code,
+)
+from src.trading_calendar import SHANGHAI
 
 APP_ROOT = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("TRADE_DASHBOARD_ROOT", APP_ROOT)).resolve()
@@ -104,9 +119,8 @@ def authorized(header, user, password):
 def account_data(root):
     path = root / "data" / ETF_FILENAME
     refresh = QUOTES.read(path)
-    account = etf_account_data(path)
+    account = PortfolioLedger(path).valuation(include_dca=True).to_dict()
     account["quote_refresh"] = refresh if refresh and refresh["date"] == account["valuation_date"] else None
-    account["dca"] = fund_plans.dca_status(path)
     return account
 
 
@@ -222,26 +236,74 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == TIMING_API:
             self.start_timing()
             return
-        from src.etf_account import (
-            FILENAME, cash_rebalance, delete_fund_subscription, dismiss, edit_event, event_context, lookup_fund_names, lookup_fund_nav,
-            lookup_security_names, preview_fund_subscription_deletion, record_event, set_budgets,
-        )
-        handlers = {"/api/etf/event": record_event, "/api/etf/dismiss": dismiss,
-                    "/api/etf/budgets": set_budgets, "/api/etf/event/edit": edit_event,
-                    "/api/etf/event/delete-subscription": delete_fund_subscription,
-                    "/api/etf/event/preview-delete-subscription": preview_fund_subscription_deletion,
-                    "/api/etf/event/context": event_context, "/api/etf/fund/nav": lookup_fund_nav,
-                    "/api/etf/cash/rebalance": cash_rebalance, "/api/etf/fund/names": lookup_fund_names,
-                    "/api/etf/security/names": lookup_security_names}
-        from src.portfolio_config import classify_asset, update
-        handlers["/api/etf/config"] = update
-        handlers["/api/etf/asset/classify"] = classify_asset
-        handlers["/api/etf/dca/save"] = fund_plans.save_plan
-        handlers["/api/etf/dca/delete"] = fund_plans.delete_plan
-        handlers["/api/etf/dca/record"] = fund_plans.record_installment
+        from data_provider import fund_names
+        from data_provider.security_names import is_listed_code, lookup as lookup_security_directory
+        from src.portfolio_config import classify_asset, set_budgets, update
+
+        def _lookup_security_names(_path, body):
+            codes = body.get("codes")
+            if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
+                raise ValueError("请提供一至一百个证券代码")
+            if not all(is_listed_code(code) for code in codes):
+                raise ValueError("请输入六位股票或 ETF 代码")
+            return {"names": lookup_security_directory(set(codes))}
+
+        def _lookup_fund_names(_path, body):
+            codes = body.get("codes")
+            if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
+                raise ValueError("请提供一至一百个基金代码")
+            return {"names": fund_names.lookup({fund_code(code) for code in codes})}
+
+        def _set_budgets(account_path, body):
+            if body.get("revision") != PortfolioLedger(account_path).snapshot().revision:
+                raise ValueError("账户已更新，请刷新后重试")
+            set_budgets(account_path, body.get("budgets"))
+
+        handlers = {
+            "/api/etf/event": lambda p, body: PortfolioLedger(p).apply(RecordEvent(body)),
+            "/api/etf/dismiss": lambda p, body: PortfolioLedger(p).apply(
+                DismissSuggestion(body.get("id", ""), body.get("revision", ""))
+            ),
+            "/api/etf/budgets": _set_budgets,
+            "/api/etf/event/edit": lambda p, body: PortfolioLedger(p).apply(
+                EditEvent(body.get("event_id", ""), body)
+            ),
+            "/api/etf/event/delete-subscription": lambda p, body: PortfolioLedger(p).apply(
+                DeleteSubscription(
+                    body.get("event_id", ""),
+                    request_id=body.get("request_id"),
+                    revision=body.get("revision"),
+                )
+            ),
+            "/api/etf/event/preview-delete-subscription": lambda p, body: PortfolioLedger(p).preview(
+                DeleteSubscriptionPreviewQuery(body.get("event_id", ""), body.get("revision", ""))
+            ),
+            "/api/etf/event/context": lambda p, body: PortfolioLedger(p).preview(
+                EditContextQuery(body.get("event_id", ""), body.get("revision", ""))
+            ),
+            "/api/etf/fund/nav": lambda p, body: PortfolioLedger(p).preview(
+                FundNavQuoteQuery(
+                    code=body.get("code"),
+                    day=body.get("date"),
+                    redemption_id=body.get("redemption_id"),
+                )
+            ),
+            "/api/etf/cash/rebalance": lambda p, body: PortfolioLedger(p).preview(
+                CashRebalancePreviewQuery(body.get("revision", ""))
+            ),
+            "/api/etf/fund/names": _lookup_fund_names,
+            "/api/etf/security/names": _lookup_security_names,
+            "/api/etf/config": update,
+            "/api/etf/asset/classify": classify_asset,
+            "/api/etf/dca/save": lambda p, body: PortfolioLedger(p).apply(SaveDcaPlan(body)),
+            "/api/etf/dca/delete": lambda p, body: PortfolioLedger(p).apply(
+                DeleteDcaPlan(str((body or {}).get("id") or ""))
+            ),
+            "/api/etf/dca/record": lambda p, body: PortfolioLedger(p).apply(RecordDcaInstallment(body)),
+        }
         if self.path == "/api/etf/refresh":
             try:
-                path = ROOT / "data" / FILENAME
+                path = ROOT / "data" / ETF_FILENAME
                 now = datetime.now(SHANGHAI)
                 QUOTES.start(path, now.date(), now=now)
             except Exception:
@@ -263,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("记账内容须为对象")
-            result = handlers[self.path](ROOT / "data" / FILENAME, payload)
+            result = handlers[self.path](ROOT / "data" / ETF_FILENAME, payload)
         except (ValueError, TypeError, KeyError) as error:
             self.respond(json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8", status=400)

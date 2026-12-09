@@ -6,22 +6,43 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from src import etf_account as wallet, portfolio_config as config
+from src import portfolio_config as config
+from src.portfolio_ledger import FixedClock, PortfolioLedger, RecordEvent, build_production_adapters
 
 
-@pytest.fixture(autouse=True)
-def account_day(monkeypatch):
-    monkeypatch.setattr(wallet, "_today", lambda: date(2025, 1, 7))
+class _CloseFeed:
+    def __init__(self, prices):
+        self._prices = prices
+
+    def close_prices(self, codes, asof):
+        return self._prices
 
 
 @pytest.fixture
 def account(tmp_path):
-    path=tmp_path/'etf_account.json'
-    wallet.initialize(path,asof='2025-01-03',cash=1000,
-                      positions=[dict(code='512010',count=100,price=2,strategy='core')],
-                      targets={'512010':.5},budgets={'core':.8,'rotation':.1},cash_allocations={'core':1000})
-    wallet.collect_close(path, '2025-01-06', lambda *_: {'512010': 2})
+    path = tmp_path / "etf_account.json"
+    adapters = build_production_adapters(
+        path,
+        clock=FixedClock(date(2025, 1, 7)),
+        close_prices=_CloseFeed({"512010": 2}),
+    )
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-03",
+        cash=1000,
+        positions=[dict(code="512010", count=100, price=2, strategy="core")],
+        targets={"512010": 0.5},
+        budgets={"core": 0.8, "rotation": 0.1},
+        cash_allocations={"core": 1000},
+        adapters=adapters,
+    )
+    ledger.reconcile({"close"}, asof="2025-01-06")
     return path
+
+
+def _valuation(path):
+    adapters = build_production_adapters(path, clock=FixedClock(date(2025, 1, 7)))
+    return PortfolioLedger(path, adapters=adapters).valuation().to_dict()
 
 
 def test_only_config_file_stores_current_weights_and_budget(account):
@@ -33,28 +54,42 @@ def test_only_config_file_stores_current_weights_and_budget(account):
 
 
 def test_product_classification_persists_without_changing_account_facts(account):
-    wallet.record_event(account, {"request_id": "classify-fund-entry", "revision": wallet.revision(wallet.load(account)),
-                                 "date": "2025-01-06", "side": "fund_buy", "strategy": "core", "code": "512010",
-                                 "qty": 10, "amount": 10, "nav": 1, "nav_date": "2025-01-06"})
-    before = wallet.account_data(account)
-    ledger = account.read_bytes()
+    ledger = PortfolioLedger(account)
+    ledger.apply(
+        RecordEvent(
+            {
+                "date": "2025-01-06",
+                "side": "fund_buy",
+                "strategy": "core",
+                "code": "512010",
+                "qty": 10,
+                "amount": 10,
+                "nav": 1,
+                "nav_date": "2025-01-06",
+            },
+            request_id="classify-fund-entry",
+            revision=ledger.snapshot().revision,
+        )
+    )
+    before = _valuation(account)
+    raw_ledger = account.read_bytes()
     current = config.data(account)
     config.classify_asset(account, {"revision": current["revision"], "kind": "fund", "code": "512010", "asset_class": "cash"})
-    after = wallet.account_data(account)
+    after = _valuation(account)
     assert after["fund_positions"]["512010"]["asset_class"] == "cash"
     assert after["positions"][0]["asset_class"] == "equity"
     assert after["asset_allocation"]["cash"] == before["cash"] + 10
-    assert account.read_bytes() == ledger
+    assert account.read_bytes() == raw_ledger
     for key in ("cash", "equity", "pnl", "history", "cash_by_strategy"):
         assert after[key] == before[key]
     saved = config.data(account)
     assert saved["config"]["asset_classes"] == {"fund:512010": "cash"}
     saved["config"]["budgets"]["core"] = .7
     config.update(account, {"revision": saved["revision"], "config": saved["config"]})
-    assert wallet.account_data(account)["fund_positions"]["512010"]["asset_class"] == "cash"
+    assert _valuation(account)["fund_positions"]["512010"]["asset_class"] == "cash"
     with pytest.raises(ValueError, match="配置"):
         config.classify_asset(account, {"revision": current["revision"], "kind": "listed", "code": "512010", "asset_class": "bond"})
-    assert wallet.account_data(account)["positions"][0]["asset_class"] == "equity"
+    assert _valuation(account)["positions"][0]["asset_class"] == "equity"
 
 
 @pytest.mark.parametrize("fields", [{"kind": "stock"}, {"code": "51201"}, {"asset_class": "unknown"}, {"asset_class": None}])
@@ -67,13 +102,13 @@ def test_invalid_product_classification_keeps_config(account, fields):
 
 
 def test_editing_targets_preserves_cash_shares_pnl_and_history(account):
-    before=wallet.account_data(account);raw=account.read_bytes()
+    before=_valuation(account);raw=account.read_bytes()
     c=config.data(account)
     changed=deepcopy(c['config'])
     changed['core'][0]['weight']=.3
     changed['budgets']['core']=.7
     config.update(account,{'revision':c['revision'],'config':changed})
-    after=wallet.account_data(account)
+    after=_valuation(account)
     for key in ('cash','equity','positions','pnl','history','cash_by_strategy'):
         assert after[key]==before[key]
     assert account.read_bytes()==raw
@@ -128,12 +163,12 @@ def test_manual_edit_is_validated_and_invalidates_old_page(account):
     current=config.data(account)
     changed=deepcopy(current['config']);changed['budgets']['core']=.6
     config.path_for(account).write_text(json.dumps(changed),encoding='utf-8')
-    assert wallet.account_data(account)['strategies'][0]['budget']==720
+    assert _valuation(account)['strategies'][0]['budget']==720
     with pytest.raises(ValueError,match='修改'):
         config.update(account,{'revision':current['revision'],'config':current['config']})
     changed['core'][0]['weight']=2
     config.path_for(account).write_text(json.dumps(changed),encoding='utf-8')
-    with pytest.raises(ValueError):wallet.account_data(account)
+    with pytest.raises(ValueError):_valuation(account)
 
 
 def test_history_can_restore_and_removed_asset_remains_held(account):
@@ -141,7 +176,7 @@ def test_history_can_restore_and_removed_asset_remains_held(account):
     changed=deepcopy(current['config'])
     changed['core']=[]
     config.update(account,{'revision':current['revision'],'config':changed})
-    view=wallet.account_data(account)['strategies'][0]
+    view=_valuation(account)['strategies'][0]
     assert view['positions'][0]['code']=='512010' and '512010' not in view['target_weights']
     history=config.data(account)
     old=next(h for h in history['history'] if h['revision']==current['revision'])
@@ -158,7 +193,7 @@ def test_metadata_changes_take_effect_without_restart(account):
 
 
 def test_grouped_targets_include_fund_once_in_account(account):
-    initial = wallet.account_data(account)
+    initial = _valuation(account)
     active = config.data(account)
     draft = active["config"]
     draft["core"][0].update(label="医药配置", etf_codes=["510300"], fund_codes=["512010"])
@@ -169,16 +204,20 @@ def test_grouped_targets_include_fund_once_in_account(account):
     with pytest.raises(ValueError, match="只能归入一个"):
         config.validate(bad)
 
-    wallet.record_event(account, {"request_id": "alternative-etf", "revision": wallet.account_data(account)["revision"],
-                                  "date": "2025-01-06", "side": "buy", "code": "510300",
-                                  "qty": 100, "price": 2, "fee": 0, "strategy": "core"})
-    wallet.collect_close(account, "2025-01-06", lambda *_: {"512010": 2, "510300": 2})
-    broker = wallet.account_data(account)
+    ledger = PortfolioLedger(account, adapters=build_production_adapters(account, close_prices=_CloseFeed({"512010": 2, "510300": 2})))
+    ledger.apply(
+        RecordEvent(
+            {"date": "2025-01-06", "side": "buy", "code": "510300", "qty": 100, "price": 2, "fee": 0, "strategy": "core"},
+            request_id="alternative-etf",
+            revision=_valuation(account)["revision"],
+        )
+    )
+    ledger.reconcile({"close"}, asof="2025-01-06")
+    broker = _valuation(account)
     purchase = {"code": "512010", "qty": 12.345, "nav": 2, "nav_date": "2025-01-06",
-                "side": "fund_buy", "amount": 24.69, "date": "2025-01-06",
-                "revision": broker["revision"], "request_id": "confirmed-fund-1"}
-    wallet.record_event(account, purchase)
-    combined = wallet.account_data(account)
+                "side": "fund_buy", "amount": 24.69, "date": "2025-01-06"}
+    ledger.apply(RecordEvent(purchase, request_id="confirmed-fund-1", revision=broker["revision"]))
+    combined = _valuation(account)
     assert combined["cash"] == broker["cash"] - 24.69
     assert combined["equity"] == initial["equity"]
     assert combined["positions"] == broker["positions"]
@@ -199,16 +238,15 @@ def test_fund_only_target_remains_in_config_after_position_is_removed(account):
                             valuation_kind="none", tracked_index=None, dividend_style=False)
     config.update(account, {"revision": active["revision"], "config": draft})
     assert [row.code for row in config.allocations(draft)] == ["CASH"]
-    view = wallet.account_data(account)
+    view = _valuation(account)
     purchase = {"code": "012345", "qty": 100.5, "nav": 1.2, "nav_date": "2025-01-06",
-                "side": "fund_buy", "amount": 120.6, "date": "2025-01-06",
-                "revision": view["revision"], "request_id": "fund-only-buy"}
-    wallet.record_event(account, purchase)
-    view = wallet.account_data(account)
+                "side": "fund_buy", "amount": 120.6, "date": "2025-01-06"}
+    ledger = PortfolioLedger(account)
+    ledger.apply(RecordEvent(purchase, request_id="fund-only-buy", revision=view["revision"]))
+    view = _valuation(account)
     assert view["strategies"][0]["allocation_groups"][0]["market_value"] == 120.6
-    wallet.record_event(account, {**purchase, "side": "fund_redeem", "request_id": "fund-only-redeem",
-                                  "revision": view["revision"]})
-    group = wallet.account_data(account)["strategies"][0]["allocation_groups"][0]
+    ledger.apply(RecordEvent({**purchase, "side": "fund_redeem"}, request_id="fund-only-redeem", revision=view["revision"]))
+    group = _valuation(account)["strategies"][0]["allocation_groups"][0]
     assert group["id"] == "FUND:012345" and group["market_value"] == 0
     assert group["weight"] == .5
 
@@ -259,8 +297,9 @@ def test_legacy_migration_is_exact_and_never_overwrites_new_config(tmp_path):
     c=config.migrate(path)
     assert c['core'][0]['weight']==.123456789
     assert 'targets' not in json.loads(path.read_text(encoding='utf-8'))
-    wallet.collect_close(path, '2025-01-06', lambda *_: {'512010': 2})
-    before=wallet.account_data(path)
+    ledger = PortfolioLedger(path, adapters=build_production_adapters(path, close_prices=_CloseFeed({"512010": 2})))
+    ledger.reconcile({"close"}, asof="2025-01-06")
+    before=_valuation(path)
     raw=path.read_bytes();config.migrate(path)
     assert path.read_bytes()==raw
-    assert wallet.account_data(path)['equity']==before['equity']==1200
+    assert _valuation(path)['equity']==before['equity']==1200

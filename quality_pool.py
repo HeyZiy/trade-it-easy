@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def run(today: date, dry_run: bool = False, *, no_notify: bool = False) -> str:
-    from src.etf_account import publish_quality
+    from src.account_advice import publish_quality
 
     try:
         advice = publish_quality(today.isoformat(), dry_run=dry_run)

@@ -1,9 +1,9 @@
 """质量动量实际账户建议：复用策略判定，冻结本轮份额，只消费人工确认成交。"""
 
 from dataclasses import asdict, replace
+import hashlib
 import json
 
-from src.advice_identity import short_digest
 from src.quality_pool import config, execution
 from src.quality_pool.signal import SignalPlan
 
@@ -44,7 +44,7 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
     signal = {"date": day, "prices": snapshot.prices, "orders": orders,
               "budget": snapshot.equity, "issues": None,
               "blocked": [asdict(b) for b in result.blocked]}
-    signal["id"] = short_digest(json.dumps(signal, sort_keys=True))
+    signal["id"] = hashlib.sha256(json.dumps(signal, sort_keys=True).encode()).hexdigest()[:24]
     return signal
 
 

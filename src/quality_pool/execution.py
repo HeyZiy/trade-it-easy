@@ -6,11 +6,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from src.mx.executor import floor_lot  # 整手收敛单点（勿在他处重写）
 from src.quality_pool.config import (
     LIMIT_PAD, MIN_COMMISSION, FEE_COMMISSION, SLIPPAGE_SPREAD, TOP_N,
 )
 from src.quality_pool.screener import industry_buy_block_reason
+
+
+def _floor_lot(shares: float) -> int:
+    return int(shares // 100) * 100
 
 @dataclass
 class ExecSnapshot:
@@ -104,7 +107,7 @@ def closeable_qty(count: int, avail: int) -> int:
     usable = min(count, avail)
     if usable <= 0:
         return 0
-    return usable if usable == count else floor_lot(usable)
+    return usable if usable == count else _floor_lot(usable)
 
 
 def _sellable_qty(code: str, snap: ExecSnapshot) -> int:
@@ -181,7 +184,7 @@ def plan_round(selected: List[str], exit_reasons: Dict[str, str],
         if blocked:
             result.blocked.append(BlockedEvent(code, 'buy', 'entry', blocked))
             continue
-        qty = floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
+        qty = _floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
         if qty < 100:
             result.blocked.append(BlockedEvent(code, "buy", "entry", "cash/lot"))
             continue

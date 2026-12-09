@@ -1,26 +1,34 @@
 """收盘后的长期配置再平衡建议。"""
 
 from collections import defaultdict
+import hashlib
 import json
 from pathlib import Path
 
 from data_provider import fund_names
-from src import account_valuation, json_store, portfolio_config
+from src import json_store, portfolio_config
 from src.account_advice import allocation_view
-from src.advice_identity import short_digest
+from src.portfolio_ledger import PortfolioValuation
 from src.task_io import notify, save_report
 
 
-def allocation_actions(state, day):
-    view = account_valuation.valuation_view(state, day, day.isoformat())
-    if view["equity"] is None:
+def allocation_actions(valuation: PortfolioValuation):
+    if valuation.equity is None:
         return None
-    config = state["_config"]
-    names = fund_names.names_for({code for row in portfolio_config.allocation_rows(config)
-                                  for code in row.get("fund_codes", ())})
+    config = valuation._config_snap.config
+    state = valuation._state
+    view = valuation.payload
+    names = {code: name for code, name in (valuation.fund_names or {}).items() if name}
     actions = {}
     for key, name in portfolio_config.ALLOCATION_NAMES.items():
-        strategy = allocation_view(state, view, key, names=names)
+        strategy = allocation_view(
+            state,
+            view,
+            key,
+            config=config,
+            ledger_rev=valuation.revision,
+            names=names,
+        )
         if strategy["status"] != "已分配":
             continue
         grouped = {row["code"] for row in config.get(key, ()) if portfolio_config.grouped(row)}
@@ -81,7 +89,7 @@ def publish(day, actions, *, no_notify=False, reports_dir="reports"):
             json_store.save(path, current)
             return True
         report = render_report(day, actions, first_seen)
-        digest = short_digest(report)
+        digest = hashlib.sha256(report.encode()).hexdigest()[:24]
         save_report(report, "allocation_rebalance", reports_dir, report_date=day)
         failed = not no_notify and digest != notified and not notify(report)
         if not no_notify and not failed:

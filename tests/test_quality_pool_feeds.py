@@ -178,6 +178,55 @@ def test_cumulative_statement_type_ignored(monkeypatch):
         450.0 / 20_000.0 * 100)
 
 
+def test_growth_prefers_visible_restated_prior_quarter(monkeypatch):
+    """去年同季优先使用截至 asof 已披露的同合并范围重述单季(STATEMENT_TYPE=3)。"""
+    # 模拟 002128（电投能源）：2026Q3 披露时将 2025Q3 从 13.31 亿重述为 18.03 亿
+    rows = [
+        ("20250930", "2025-10-24", "2025-10-24", 2, 13.31371e8),
+        ("20250930", "2026-10-23", "2026-10-23", 3, 18.03487e8),
+        ("20251231", "2026-04-15", "2026-04-15", 2, 13.01148e8),
+        ("20260331", "2026-04-15", "2026-04-15", 2, 20.01108e8),
+        ("20260630", "2026-08-26", "2026-08-26", 2, 32.91575e8),
+        ("20260930", "2026-10-23", "2026-10-23", 2, 23.91902e8),
+    ]
+    _patch_frames(monkeypatch, income=_income_rows(rows),
+                  balance=_balance(), structure=_structure())
+
+    # 截止 2026-12-08：2026Q3 重述基数可见，同比按重述口径计算，TTM 仍为最近四季
+    after = feeds.fetch_fundamentals(["600001"], "2026-12-08", raw_closes={"600001": 20.0}).loc["600001"]
+    assert after["np_yoy_pct"] == pytest.approx((23.91902e8 - 18.03487e8) / 18.03487e8 * 100.0)
+    expected_ttm = 13.01148e8 + 20.01108e8 + 32.91575e8 + 23.91902e8
+    assert after["roe_ttm_pct"] == pytest.approx(expected_ttm / 20_000.0 * 100.0)
+
+    # 截止 2026-10-22（2026Q3 披露前）：未见 2025Q3 重述行，2025Q3 只落回原单季口径（此处最新季为 2026Q2）
+    rows_with_q2_base = [
+        ("20250630", "2025-08-28", "2025-08-28", 2, 12.27522e8),
+        ("20250630", "2026-10-25", "2026-10-25", 3, 19.89909e8),
+    ] + rows
+    _patch_frames(monkeypatch, income=_income_rows(rows_with_q2_base),
+                  balance=_balance(), structure=_structure())
+    before = feeds.fetch_fundamentals(["600001"], "2026-10-22", raw_closes={"600001": 20.0}).loc["600001"]
+    assert before["np_yoy_pct"] == pytest.approx((32.91575e8 - 12.27522e8) / 12.27522e8 * 100.0)
+
+
+def test_growth_restated_same_day_tie_and_conflict_handling(monkeypatch):
+    """同日既有原单季(2)又有重述单季(3)时优先取重述(3)；重述自身冲突时置未知不回落原口径。"""
+    tied_rows = list(QUARTERS) + [("20250630", "2025-08-20", None, 3, 100.0)]
+    _patch_frames(monkeypatch, income=_income_rows(tied_rows),
+                  balance=_balance(), structure=_structure())
+    row = feeds.fetch_fundamentals(["600001"], ASOF, raw_closes={"600001": 20.0}).loc["600001"]
+    assert row["np_yoy_pct"] == pytest.approx((130.0 - 100.0) / 100.0 * 100.0)
+
+    conflicted_restatement = list(QUARTERS) + [
+        ("20250630", "2026-08-20", None, 3, 100.0),
+        ("20250630", "2026-08-20", None, 3, 105.0),
+    ]
+    _patch_frames(monkeypatch, income=_income_rows(conflicted_restatement),
+                  balance=_balance(), structure=_structure())
+    bad = feeds.fetch_fundamentals(["600001"], ASOF, raw_closes={"600001": 20.0}).loc["600001"]
+    assert pd.isna(bad["np_yoy_pct"])
+
+
 def test_negative_prior_year_growth_uses_absolute_base(monkeypatch):
     rows = [("20250630", "2025-08-20", None, 2, -90.0)] + list(QUARTERS[1:])
     _patch_frames(monkeypatch, income=_income_rows(rows),
