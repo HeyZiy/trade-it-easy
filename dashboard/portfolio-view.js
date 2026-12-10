@@ -98,10 +98,11 @@ export function createPortfolioView({
     return `<div class="position-actions">${button('buy')}${held ? button('sell') : ''}</div>`;
   }
 
-  function fundActions(code, held, strategy='') {
+  function fundActions(code, held, strategy='', accountId='') {
     if (strategy && !ownerViews().find(row => row.id === strategy)?.accepts_funds) return '';
-    const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}">${label}</button>`;
-    const remind = held ? `<button type="button" class="text-button" data-fund-remind="${esc(code)}" data-strategy="${esc(strategy)}">预约卖出</button>` : '';
+    const accAttr = accountId ? ` data-account="${esc(accountId)}"` : '';
+    const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>${label}</button>`;
+    const remind = held ? `<button type="button" class="text-button" data-fund-remind="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>预约卖出</button>` : '';
     const dca = strategy ? `<button type="button" class="text-button" data-fund-dca="${esc(code)}" data-strategy="${esc(strategy)}">定投</button>` : '';
     return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${remind}${dca}</div>`;
   }
@@ -204,7 +205,7 @@ export function createPortfolioView({
         const ownership = holdingOwnership(product.code, owners, product.kind) + assetClassButton(product.source, product.kind);
         const moves = slices.map(row => `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${custody.indexOf(row)}">划转</button>`).join('');
         const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button>`).join('');
-        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy) : positionActions(product.code, strategy);
+        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy, id) : positionActions(product.code, strategy);
         const mark = product.kind === 'fund' ? (product.qty ? fundMark(product.source) : '—') : quotePrice(product.source);
         const holdingHint = product.kind === 'fund' && product.qty ? fundHoldingHint(product.code, '', id) : '';
         const mobileCount = product.kind === 'fund' ? (product.qty ? ` · ${fundShares(product.qty)} 份` : '') : ` · ${number(product.qty)} 份`;

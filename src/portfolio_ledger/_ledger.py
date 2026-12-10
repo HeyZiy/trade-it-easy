@@ -1608,7 +1608,8 @@ class PortfolioLedger:
             code=code,
             strategy=owner,
             current_account=draft.get("trading_account"),
-            edit_account=draft.get("_origin_trading_account") or (old_event or {}).get("trading_account"),
+            edit_account=draft.get("_origin_trading_account")
+            or (old_event.get("trading_account", UNKNOWN) if old_event else None),
             locked=bool(draft.get("_locked_custody")),
         )
         selected_acc = custody["selected"] or UNKNOWN

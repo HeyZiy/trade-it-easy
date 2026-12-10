@@ -13,8 +13,10 @@ from data_provider import fund_names
 from data_provider.closing_prices import ClosingPrices
 from src import allocation_report, portfolio_config
 from src.portfolio_ledger import (
+    CUSTODY_TEMPLATE,
     DeleteSellReminder,
     EditEvent,
+    EventPreviewQuery,
     FixedClock,
     PortfolioLedger,
     RecordEvent,
@@ -498,3 +500,90 @@ def test_dashboard_api_sell_reminders_and_buy_date_edit(tmp_path, monkeypatch, w
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_edit_pre_custody_fund_events_after_custody_enabled_keeps_unlocated_cash(path, monkeypatch):
+    from copy import deepcopy
+
+    # Record a fund_buy and a fund_pending->fund_confirm BEFORE trading_accounts is configured
+    pre_buy = _record(path, "fund_buy", date="2025-01-06", code="019736", qty=100, amount=1000, nav=10, nav_date="2025-01-06")
+    pre_pending = _record(
+        path,
+        "fund_pending",
+        date="2025-01-06",
+        code="000051",
+        amount=500,
+        nav_date="2025-01-06",
+        subscription_fee={"kind": "none", "value": 0},
+    )
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 1.0))
+    ledger = PortfolioLedger(path)
+    ledger.reconcile({"funds"}, asof="2025-01-07")
+    pre_confirm = ledger.snapshot().events[-1]
+    assert "trading_account" not in pre_buy and "trading_account" not in pre_confirm
+
+    # Now enable trading_accounts in config (defaults fund -> platform1, which has 0 cash at 2025-01-06!)
+    cfg_path = portfolio_config.path_for(path)
+    cfg = portfolio_config.load(cfg_path)
+    cfg["trading_accounts"] = deepcopy(CUSTODY_TEMPLATE)
+    portfolio_config.save_config(cfg_path, cfg, portfolio_config.current_revision(cfg_path))
+
+    rev = ledger.snapshot().revision
+    preview_buy = ledger.preview(
+        EventPreviewQuery(
+            payload={
+                "side": "fund_buy",
+                "strategy": "core",
+                "code": "019736",
+                "date": "2025-01-06",
+                "qty": 100,
+                "amount": 1000,
+                "nav": 10,
+                "nav_date": "2025-01-05",
+            },
+            event_id=pre_buy["id"],
+            revision=rev,
+        )
+    )
+    assert preview_buy["custody"]["selected"] == "unlocated"
+    assert preview_buy["validation_error"] == ""
+
+    preview_confirm = ledger.preview(
+        EventPreviewQuery(
+            payload={
+                "side": "fund_confirm",
+                "strategy": "core",
+                "code": "000051",
+                "date": pre_confirm["date"],
+                "qty": 500,
+                "amount": 500,
+                "nav": 1.0,
+                "nav_date": "2025-01-05",
+            },
+            event_id=pre_confirm["id"],
+            revision=rev,
+        )
+    )
+    assert preview_confirm["custody"]["selected"] == "unlocated"
+    assert preview_confirm["validation_error"] == ""
+
+    # Editing pre_buy with trading_account='unlocated' succeeds cleanly
+    edited = ledger.apply(
+        EditEvent(
+            pre_buy["id"],
+            {
+                "side": "fund_buy",
+                "strategy": "core",
+                "code": "019736",
+                "date": "2025-01-06",
+                "qty": 100,
+                "amount": 1000,
+                "nav": 10,
+                "nav_date": "2025-01-05",
+                "trading_account": "unlocated",
+            },
+            request_id=str(uuid4()),
+            revision=rev,
+        )
+    )
+    assert edited["nav_date"] == "2025-01-05"
