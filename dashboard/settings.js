@@ -1,4 +1,4 @@
-import { esc, finite, quoteTime, accountRequest } from './common.js';
+import { esc, finite, quoteTime, accountRequest } from './ui-core.js';
 
 const key=location.pathname.split('/')[2] || 'budgets';
 const activeLink=document.querySelector(`[data-settings="${key}"]`);

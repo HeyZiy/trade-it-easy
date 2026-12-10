@@ -1,135 +1,211 @@
-import { finite, accountRequest } from './common.js';
+import { finite, accountRequest } from './ui-core.js';
 
-import { money, fundShares, shanghaiToday } from './dashboard-format.js';
+import { money, shanghaiToday, fundShares } from './dashboard-format.js';
 
-function custodyName(account,id) {
+function custodyName(account, id) {
   return account.trading_accounts?.accounts[id]?.name || '待归属';
 }
 
-function custodySelect(account, select, {side,kind,code,strategy,edit,locked=false}) {
-  const settings=account.trading_accounts;
-  const visible=!!settings && !!side && side!=='cash_transfer';
-  select.parentElement.hidden=!visible;
-  select.disabled=!visible;
+function renderCustodySelect(select, custody) {
+  const visible = Boolean(custody?.visible);
+  select.parentElement.hidden = !visible;
+  select.disabled = !visible;
   if (!visible) return null;
-  const holdings=account.custody_positions.filter(row=>row.kind===kind && row.code===code && row.strategy===strategy);
-  const outgoing=['sell','fund_redeem','assign'].includes(side);
-  const cashOperation=['deposit','withdraw','dividend'].includes(side);
-  const signature=JSON.stringify([side,kind,code,strategy]);
-  if (select.dataset.context!==signature) {
-    const old=edit && (edit.trading_account || 'unlocated');
-    const ids=outgoing ? holdings.map(row=>row.account) : Object.keys(settings.accounts)
-      .filter(id=>cashOperation || settings.accounts[id].channel===kind);
-    if (old && (old==='unlocated' || locked) && !ids.includes(old)) ids.push(old);
-    const opts=ids.map(id=>new Option(custodyName(account,id),id));
-    select.replaceChildren(...opts);
-    const preferred=old || (!outgoing && !cashOperation && (settings.products[`${kind}:${code}`] || settings.defaults[kind]));
-    if (preferred && ids.includes(preferred)) select.value=preferred;
-    else if (ids.length!==1) {
-      select.prepend(new Option('请选择交易账户',''));
-      select.value='';
-    }
-    select.dataset.context=signature;
+  const options = custody.options || [];
+  const opts = options.map(opt => new Option(opt.name, opt.id));
+  select.replaceChildren(...opts);
+  if (!custody.selected && options.length !== 1) {
+    select.prepend(new Option('请选择交易账户', ''));
   }
-  select.disabled=side==='fund_confirm' || locked;
-  return {id:select.value,qty:holdings.find(row=>row.account===select.value)?.qty || 0,
-    cash:account.custody_cash[select.value] || 0};
+  select.value = custody.selected || '';
+  select.disabled = Boolean(custody.locked);
+  return {
+    id: custody.selected || '',
+    qty: custody.selected_qty || 0,
+    cash: custody.selected_cash || 0,
+  };
 }
 
-export { custodyName, custodySelect };
+export { custodyName, renderCustodySelect };
 
 export function createCustodyDialogs({strategyName, reloadAccount, showEntryReceipt}) {
-  function openCashAdjust(account,id,edit=null) {
-    const dialog=document.querySelector('#adjust-dialog');
-    const form=dialog.querySelector('form');
-    const field=name=>form.elements.namedItem(name);
-    const error=form.querySelector('[role=alert]');
-    const preview=document.querySelector('#adjust-difference');
-    const recorded=account.custody_cash[id] || 0;
+  function openCashAdjust(account, id, edit = null) {
+    const dialog = document.querySelector('#adjust-dialog');
+    const form = dialog.querySelector('form');
+    const field = name => form.elements.namedItem(name);
+    const error = form.querySelector('[role=alert]');
+    const preview = document.querySelector('#adjust-difference');
+    const recorded = account.custody_cash[id] || 0;
     form.reset();
-    error.hidden=true;
-    if(edit) field('actual').value=(recorded+edit.amount).toFixed(2);
-    document.querySelector('#adjust-source').textContent=`${custodyName(account,id)} · 账面现金 ${money(recorded)} 元`;
-    Object.assign(field('date'),{min:account.min_date || account.trades[0]?.date || account.start_date,
-      max:account.max_date || shanghaiToday(),value:edit?.date || shanghaiToday()});
-    const update=()=>{
-      const actual=Number(field('actual').value);
-      const difference=Math.round((actual-recorded)*100)/100;
-      preview.hidden=!(field('actual').value && finite(actual));
-      preview.textContent=!finite(actual) ? '' : difference===0 ? '与账面一致，无需校准。'
-        : `账面将${difference>0?'增加':'减少'} ${money(Math.abs(difference))} 元，按各策略现金占比分摊，计入收益而非出入金。`;
-      preview.classList.toggle('invalid',finite(actual) && difference<0 && Math.round((recorded+difference)*100)<0);
-      field('amount').value=finite(actual) ? String(difference) : '';
-      field('actual').setCustomValidity(!field('actual').value || !finite(actual) ? '' : difference===0 ? '与账面一致，无需校准。'
-        : Math.round((recorded+difference)*100)<0 ? '差额超过所选交易账户现金。' : '');
+    error.hidden = true;
+    if (edit) field('actual').value = (recorded + edit.amount).toFixed(2);
+    document.querySelector('#adjust-source').textContent = `${custodyName(account, id)} · 账面现金 ${money(recorded)} 元`;
+    Object.assign(field('date'), {
+      min: account.min_date || account.trades[0]?.date || account.start_date,
+      max: account.max_date || shanghaiToday(),
+      value: edit?.date || shanghaiToday(),
+    });
+    let seq = 0, timer;
+    const applyPreview = data => {
+      const diff = data.cash_adjust?.difference;
+      const validNum = finite(diff);
+      preview.hidden = !field('actual').value || !validNum;
+      preview.textContent = !validNum ? ''
+        : diff === 0 ? '与账面一致，无需校准。'
+        : `账面将${diff > 0 ? '增加' : '减少'} ${money(Math.abs(diff))} 元，按各策略现金占比分摊，计入收益而非出入金。`;
+      preview.classList.toggle('invalid', Boolean(data.validation_error));
+      field('amount').value = validNum ? String(diff) : '';
+      field('actual').setCustomValidity(data.validation_error || '');
     };
-    const submit=form.querySelector('[type=submit]');
-    const fields=form.querySelector('fieldset');
-    fields.disabled=submit.disabled=false;
-    let requestId=crypto.randomUUID(), saved=false;
-    form.oninput=()=>{requestId=crypto.randomUUID();error.hidden=true;update();};
-    field('cancel').onclick=()=>{if(!submit.disabled)dialog.close();};
-    dialog.oncancel=e=>{if(submit.disabled)e.preventDefault();};
-    form.onsubmit=async e=>{
-      e.preventDefault();
-      if(submit.disabled) return;
-      const payload={side:'cash_adjust',trading_account:id,amount:Number(field('amount').value),
-        date:field('date').value,request_id:requestId,revision:account.revision};
-      if(edit) payload.event_id=edit.id;
-      fields.disabled=submit.disabled=true;
+    const refreshPreview = async () => {
+      const mySeq = ++seq;
+      const raw = field('actual').value;
+      if (!raw || !finite(Number(raw))) {
+        preview.hidden = true;
+        preview.textContent = '';
+        field('amount').value = '';
+        field('actual').setCustomValidity('');
+        return;
+      }
       try {
-        if(!saved) {await accountRequest(edit?'/api/etf/event/edit':'/api/etf/event',payload);saved=true;}
+        const data = await accountRequest('/api/etf/event/preview', {
+          revision: account.revision,
+          event_id: edit?.id || null,
+          actual_cash: Number(raw),
+          payload: {side: 'cash_adjust', trading_account: id, date: field('date').value},
+        });
+        if (mySeq === seq && dialog.open) applyPreview(data);
+      } catch (failure) {
+        if (mySeq === seq && dialog.open) {
+          error.textContent = failure.message;
+          error.hidden = false;
+        }
+      }
+    };
+    const submit = form.querySelector('[type=submit]');
+    const fields = form.querySelector('fieldset');
+    fields.disabled = submit.disabled = false;
+    let requestId = crypto.randomUUID(), saved = false;
+    form.oninput = () => {
+      requestId = crypto.randomUUID();
+      error.hidden = true;
+      clearTimeout(timer);
+      timer = setTimeout(refreshPreview, 80);
+    };
+    field('cancel').onclick = () => { if (!submit.disabled) dialog.close(); };
+    dialog.oncancel = e => { if (submit.disabled) e.preventDefault(); };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      clearTimeout(timer);
+      await refreshPreview();
+      if (!form.reportValidity()) return;
+      const payload = {
+        side: 'cash_adjust',
+        trading_account: id,
+        amount: Number(field('amount').value),
+        date: field('date').value,
+        request_id: requestId,
+        revision: account.revision,
+      };
+      if (edit) payload.event_id = edit.id;
+      fields.disabled = submit.disabled = true;
+      try {
+        if (!saved) {
+          await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          saved = true;
+        }
         await reloadAccount();
         dialog.close();
         showEntryReceipt(edit?.id || requestId, !!edit);
-      } catch(failure) {error.textContent=saved?'校准已保存，请刷新账户。':failure.message;error.hidden=false;}
-      finally {fields.disabled=saved;submit.disabled=false;}
+      } catch (failure) {
+        error.textContent = saved ? '校准已保存，请刷新账户。' : failure.message;
+        error.hidden = false;
+      } finally {
+        fields.disabled = saved;
+        submit.disabled = false;
+      }
     };
-    update();
+    refreshPreview();
     dialog.showModal();
   }
 
-  function openCustodyMove(account,id,row,edit=null) {
-    const dialog=document.querySelector('#custody-dialog');
-    const form=dialog.querySelector('form');
-    const field=name=>form.elements.namedItem(name);
-    const error=form.querySelector('[role=alert]');
-    const cash=!row;
-    const max=cash ? account.custody_cash[id] : row.qty;
-    const step=cash ? '0.01' : row.kind==='fund' ? '0.000001' : '1';
-    const target=field('target');
+  function openCustodyMove(account, id, row, edit = null) {
+    const dialog = document.querySelector('#custody-dialog');
+    const form = dialog.querySelector('form');
+    const field = name => form.elements.namedItem(name);
+    const error = form.querySelector('[role=alert]');
+    const cash = !row;
+    const max = cash ? account.custody_cash[id] : row.qty;
+    const step = cash ? '0.01' : row.kind === 'fund' ? '0.000001' : '1';
+    const target = field('target');
     form.reset();
-    error.hidden=true;
-    target.replaceChildren(...Object.entries(account.trading_accounts.accounts)
-      .filter(([key,r])=>key!==id && (cash || r.channel===row.kind)).map(([key,r])=>new Option(r.name,key)));
-    if(edit) target.value=edit.to_account;
-    document.querySelector('#custody-source').textContent=custodyName(account,id)+' · '+(cash ? '可划转现金 '+money(max)+' 元' : row.code+' · '+strategyName(row.strategy)+' · 可划转 '+fundShares(max)+' 份');
-    document.querySelector('#custody-unit').textContent=cash ? '划转金额 / 元' : '划转份额';
-    Object.assign(field('quantity'),{min:step,step,max:String(max),value:String(edit?.qty ?? edit?.amount ?? max)});
-    Object.assign(field('date'),{min:account.min_date || account.trades[0]?.date || account.start_date,
-      max:account.max_date || shanghaiToday(),value:edit?.date || shanghaiToday()});
-    const submit=form.querySelector('[type=submit]');
-    const fields=form.querySelector('fieldset');
-    fields.disabled=submit.disabled=false;
-    let requestId=crypto.randomUUID(), saved=false;
-    form.oninput=()=>{requestId=crypto.randomUUID();error.hidden=true;};
-    field('cancel').onclick=()=>{if(!submit.disabled)dialog.close();};
-    dialog.oncancel=e=>{if(submit.disabled)e.preventDefault();};
-    form.onsubmit=async e=>{
+    error.hidden = true;
+    target.replaceChildren();
+    document.querySelector('#custody-source').textContent = custodyName(account, id) + ' · ' + (
+      cash ? '可划转现金 ' + money(max) + ' 元' : row.code + ' · ' + strategyName(row.strategy) + ' · 可划转 ' + fundShares(max) + ' 份'
+    );
+    document.querySelector('#custody-unit').textContent = cash ? '划转金额 / 元' : '划转份额';
+    Object.assign(field('quantity'), {min: step, step, max: String(max), value: String(edit?.qty ?? edit?.amount ?? max)});
+    Object.assign(field('date'), {
+      min: account.min_date || account.trades[0]?.date || account.start_date,
+      max: account.max_date || shanghaiToday(),
+      value: edit?.date || shanghaiToday(),
+    });
+    const submit = form.querySelector('[type=submit]');
+    const fields = form.querySelector('fieldset');
+    fields.disabled = submit.disabled = false;
+    let requestId = crypto.randomUUID(), saved = false;
+    accountRequest('/api/etf/event/preview', {
+      revision: account.revision,
+      event_id: edit?.id || null,
+      payload: {
+        side: 'custody_transfer',
+        kind: row?.kind || 'cash',
+        trading_account: id,
+        strategy: row?.strategy || '',
+        code: row?.code || '',
+      },
+    }).then(data => {
+      if (!dialog.open) return;
+      target.replaceChildren(...(data.custody?.target_options || []).map(opt => new Option(opt.name, opt.id)));
+      if (edit?.to_account) target.value = edit.to_account;
+    }).catch(failure => {
+      if (dialog.open) { error.textContent = failure.message; error.hidden = false; }
+    });
+    form.oninput = () => { requestId = crypto.randomUUID(); error.hidden = true; };
+    field('cancel').onclick = () => { if (!submit.disabled) dialog.close(); };
+    dialog.oncancel = e => { if (submit.disabled) e.preventDefault(); };
+    form.onsubmit = async e => {
       e.preventDefault();
-      if(submit.disabled) return;
-      const payload={side:'custody_transfer',kind:row?.kind || 'cash',trading_account:id,to_account:target.value,
-        date:field('date').value,request_id:requestId,revision:account.revision};
-      if(row) Object.assign(payload,{strategy:row.strategy,code:row.code,qty:Number(field('quantity').value)});
-      else payload.amount=Number(field('quantity').value);
-      if(edit) payload.event_id=edit.id;
-      fields.disabled=submit.disabled=true;
+      if (submit.disabled) return;
+      const payload = {
+        side: 'custody_transfer',
+        kind: row?.kind || 'cash',
+        trading_account: id,
+        to_account: target.value,
+        date: field('date').value,
+        request_id: requestId,
+        revision: account.revision,
+      };
+      if (row) Object.assign(payload, {strategy: row.strategy, code: row.code, qty: Number(field('quantity').value)});
+      else payload.amount = Number(field('quantity').value);
+      if (edit) payload.event_id = edit.id;
+      fields.disabled = submit.disabled = true;
       try {
-        if(!saved) {await accountRequest(edit?'/api/etf/event/edit':'/api/etf/event',payload);saved=true;}
+        if (!saved) {
+          await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          saved = true;
+        }
         await reloadAccount();
         dialog.close();
-      } catch(failure) {error.textContent=saved?'划转已保存，请刷新账户。':failure.message;error.hidden=false;}
-      finally {fields.disabled=saved;submit.disabled=false;}
+      } catch (failure) {
+        error.textContent = saved ? '划转已保存，请刷新账户。' : failure.message;
+        error.hidden = false;
+      } finally {
+        fields.disabled = saved;
+        submit.disabled = false;
+      }
     };
     dialog.showModal();
   }

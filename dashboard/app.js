@@ -1,4 +1,4 @@
-import { esc, quoteTime, accountRequest } from './common.js';
+import { esc, quoteTime, accountRequest } from './ui-core.js';
 
 import { accountName, isoDay } from './dashboard-format.js';
 

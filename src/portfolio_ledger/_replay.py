@@ -156,12 +156,12 @@ def holding_kind(code: str) -> str:
     return "other"
 
 
-def _trade_fee(rules: dict[str, Any], code: str, side: str, qty: int, price: float) -> dict[str, float]:
+def _trade_fee(rules: dict[str, Any], code: str, side: str, qty: int | float, price: float) -> dict[str, float]:
     kind = holding_kind(code)
     rule = rules.get(kind)
     if rule is None:
         return {}
-    amount = qty * Decimal(str(price))
+    amount = Decimal(str(qty)) * Decimal(str(price))
     commission = max(
         Decimal(str(rule["min_commission"])),
         amount * Decimal(str(rule["commission_per_10000"])) / 10000,

@@ -278,6 +278,8 @@ def test_entry_publishes_account_advice_and_reports_candidates(account, env):
     import quality_pool as entry
     from src.task_io import save_report
 
+    from src.quality_pool import signal
+
     env.setattr("src.portfolio_ledger._store.DEFAULT_PATH", account)
     env.setattr("src.portfolio_ledger._ledger.DEFAULT_PATH", account)
     env.setattr("src.portfolio_ledger.DEFAULT_PATH", account)
@@ -287,8 +289,8 @@ def test_entry_publishes_account_advice_and_reports_candidates(account, env):
     env.setattr(entry, "notify", notices.append)
     report = entry.run(DAY)
     assert "持有资格与候选" in report and "投资账户建议" in report and "买入" in report
-    _, heading, table = report.partition(entry.POOL_HEADING)
-    assert heading and "| 1 | 600001 |" in table
+    _, heading, table = report.partition(signal.POOL_HEADING)
+    assert heading and "| 1 | 股600001（600001） |" in table
     assert heading not in notices[0] and "买入" in notices[0]
     assert entry.run(DAY).partition(heading)[2] == table
     assert table in Path("reports/quality_pool_advice_20261002.md").read_text(encoding="utf-8")
@@ -319,19 +321,87 @@ def test_six_stock_plan_reserves_fees_and_respects_lower_budget(account, env):
 
 
 def test_position_change_after_signal_commit_forces_reselection_on_retry(account, env):
-    from src.quality_pool import assembly
+    from src.quality_pool import signal
 
-    original = assembly.build_snapshot
+    original = signal.build_snapshot
 
     def changing_holdings(*args, **kwargs):
         event(account, "buy", code="600003", qty=100, price=10, fee=0)
         return original(*args, **kwargs)
 
-    env.setattr(assembly, "build_snapshot", changing_holdings)
+    env.setattr(signal, "build_snapshot", changing_holdings)
     with pytest.raises(ValueError, match="账户已更新"):
         account_advice.publish_quality(DAY.isoformat(), path=account)
     state = read_ledger_raw(account)["quality_state"]
     assert state["signal_retry"] and state["pending_plan"] is None
-    env.setattr(assembly, "build_snapshot", original)
+    env.setattr(signal, "build_snapshot", original)
     account_advice.publish_quality(DAY.isoformat(), path=account)
     assert read_ledger_raw(account)["quality_state"]["exit_queue"] == {"600003": config.EXIT_OUT_OF_POOL}
+
+
+def test_quality_cycle_runs_through_single_injected_feed_adapter(tmp_path, env):
+    import pandas as pd
+
+    path = tmp_path / "data" / "etf_account.json"
+    adapters = build_production_adapters(path, clock=FixedClock(DAY), close_prices=_CloseFeed({"510300": 1}))
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2026-09-30",
+        cash=21000,
+        positions=[{"code": "510300", "count": 1000, "price": 1, "strategy": "core"}],
+        budgets={"core": 0.5, "quality": 0.5},
+        cash_allocations={"core": 9000, "quality": 12000},
+        adapters=adapters,
+    )
+    ledger.reconcile({"close"}, asof="2026-10-01")
+
+    class _FakeFeed:
+        def fetch_universe(self, signal_date):
+            return {"600001"}
+
+        def fetch_signal_status(self, codes, asof, today):
+            return pd.DataFrame(
+                {"is_st": False, "is_suspended": False},
+                index=pd.Index(codes, name="code"),
+            )
+
+        def fetch_execution_status(self, codes, exec_date):
+            return pd.DataFrame(
+                {"is_st": False, "is_suspended": False, "high_limit": 11.0, "low_limit": 9.0},
+                index=pd.Index(codes, name="code"),
+            )
+
+        def fetch_closes(self, codes, asof, *, rows=config.SCORE_CLOSES):
+            return pd.DataFrame({c: 10.0 for c in codes}, index=pd.bdate_range(end=asof, periods=rows))
+
+        def raw_closes_at(self, codes, asof):
+            return {c: 10.0 for c in codes}
+
+        def fetch_fundamentals(self, codes, asof, raw_closes=None, *, min_profit_yoy=None):
+            return pd.DataFrame.from_dict(
+                {c: dict(roe_ttm_pct=16.0, np_yoy_pct=20.0, pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
+                 for c in codes},
+                orient="index",
+            )
+
+        def fetch_industries(self, codes, asof):
+            return {c: c for c in codes}
+
+        def fetch_realtime_prices(self, codes):
+            return {c: 10.0 for c in codes}
+
+        def day_limits(self, codes, exec_date, *, status=None):
+            return {c: (11.0, 9.0) for c in codes}
+
+        def names_for(self, codes):
+            return {c: f"样例{c}" for c in codes}
+
+    outcome = account_advice.publish_quality_cycle(DAY.isoformat(), path=path, feed=_FakeFeed())
+    assert outcome.has_actionable_orders is True
+    assert "600001" in outcome.advice_text
+    assert "### 质量池全表" in (outcome.screening_text or "")
+    assert "### 质量池全表" not in outcome.notify_text
+
+    rerun = account_advice.publish_quality_cycle(DAY.isoformat(), path=path, feed=_FakeFeed())
+    assert rerun.screening_text == outcome.screening_text
+    assert rerun.full_text == outcome.full_text

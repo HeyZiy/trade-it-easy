@@ -1,8 +1,8 @@
-import { esc, finite } from './common.js';
+import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { number, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
-import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 
 import { chartSection } from './performance.js';
 

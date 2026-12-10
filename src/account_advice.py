@@ -526,30 +526,57 @@ def publish_rotation(
     raise RuntimeError("unreachable")
 
 
-def publish_quality(
+@dataclass(frozen=True, slots=True)
+class QualityCycleReport:
+    """Structured output of one Quality Pool daily cycle without Markdown re-parsing."""
+
+    advice_text: str
+    screening_text: str | None
+    notify_text: str
+    full_text: str
+    has_actionable_orders: bool
+
+
+def publish_quality_cycle(
     day: str,
     *,
     path: Path | str = DEFAULT_PATH,
     ledger: PortfolioLedger | None = None,
     dry_run: bool = False,
-) -> str:
-    """Publish quality-momentum advice while releasing the ledger lock during market data fetching."""
+    feed: Any = None,
+) -> QualityCycleReport:
+    """Publish quality-momentum advice and return structured sections."""
     from src.etf.rotation_advice import render
-    from src.quality_pool import account_advice, assembly, signal, state as pool_state
+    from src.quality_pool import account_advice, signal
+
+    def _msg(text: str) -> QualityCycleReport:
+        return QualityCycleReport(
+            advice_text=text,
+            screening_text=None,
+            notify_text=text,
+            full_text=text,
+            has_actionable_orders=False,
+        )
 
     active_ledger = ledger or PortfolioLedger(path)
     try:
         snap = active_ledger.snapshot(day)
     except LedgerNotInitializedError:
-        return "投资账户尚未初始化"
+        return _msg("投资账户尚未初始化")
     expected = snap.revision
     config_snap = ConfigSnapshot(snap.config, snap.config_revision)
     previous = snap.signals.quality_signal
     if previous and previous["date"] > day:
-        return "已有更新日期的质量池建议，本次未覆盖"
+        return _msg("已有更新日期的质量池建议，本次未覆盖")
     strategy = strategy_facts(snap._state, snap.raw, "quality", config=snap.config)
     if not strategy["budget"]:
-        return "请先设置质量动量目标比例"
+        return _msg("请先设置质量动量目标比例")
+    state = signal.restore_state(deepcopy(snap.signals.quality_state or signal.empty_state()))
+    cached_screening = (
+        state["screening_report"]["text"]
+        if isinstance(state.get("screening_report"), dict) and state["screening_report"].get("date") == day
+        else None
+    )
     if account_advice.is_current(previous, day):
         rows, status = account_advice.advice(
             previous,
@@ -557,8 +584,19 @@ def publish_quality(
             date.fromisoformat(day),
             dismissed=list(snap.signals.dismissed),
         )
-        return f"## 投资账户建议\n\n{render(rows, status)}"
-    state = pool_state.restore(deepcopy(snap.signals.quality_state or pool_state.empty_state()))
+        advice_section = f"## 投资账户建议\n\n{render(rows, status)}"
+        full_text = (
+            f"{advice_section}\n\n## 持有资格与候选\n\n{cached_screening}"
+            if cached_screening
+            else advice_section
+        )
+        return QualityCycleReport(
+            advice_text=advice_section,
+            screening_text=cached_screening,
+            notify_text=advice_section,
+            full_text=full_text,
+            has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
+        )
 
     def commit(value: dict[str, Any], published: dict[str, Any] | None = None) -> None:
         nonlocal expected
@@ -581,11 +619,19 @@ def publish_quality(
             state=state,
             held_codes={p["code"] for p in strategy["positions"]},
             state_writer=commit,
+            feed=feed,
         )
         if state.get("signal_retry"):
             raise ValueError("质量动量数据不完整，本轮暂停，等待重试")
+        if signal_report and not signal_report.startswith("- 今日名单已生成"):
+            state["screening_report"] = {"date": day, "text": signal_report}
         plan = signal.SignalPlan.from_stored(state.get("pending_plan"), day)
-        execution_snapshot = assembly.build_snapshot(day, plan.entries if plan else [], account_facts=strategy)
+        execution_snapshot = signal.build_snapshot(
+            day,
+            plan.entries if plan else [],
+            account_facts=strategy,
+            feed=feed,
+        )
         published = account_advice.make_signal(day, state, execution_snapshot, plan=plan)
     except Exception as exc:
         logger.exception("质量动量实际账户建议更新失败")
@@ -598,9 +644,43 @@ def publish_quality(
         dismissed=list(snap.signals.dismissed),
     )
     advice_report = render(rows, status)
+    screening_text = (
+        signal_report
+        if signal_report and not signal_report.startswith("- 今日名单已生成")
+        else cached_screening
+    )
+    advice_section = f"## 投资账户建议\n\n{advice_report}"
     if signal_report:
-        return f"## 投资账户建议\n\n{advice_report}\n\n## 持有资格与候选\n\n{signal_report}"
-    return advice_report
+        full_text = f"{advice_section}\n\n## 持有资格与候选\n\n{signal_report}"
+    elif cached_screening:
+        full_text = f"{advice_section}\n\n## 持有资格与候选\n\n{cached_screening}"
+    else:
+        full_text = advice_report
+    return QualityCycleReport(
+        advice_text=advice_section,
+        screening_text=screening_text,
+        notify_text=advice_section if signal_report or cached_screening else advice_report,
+        full_text=full_text,
+        has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
+    )
+
+
+def publish_quality(
+    day: str,
+    *,
+    path: Path | str = DEFAULT_PATH,
+    ledger: PortfolioLedger | None = None,
+    dry_run: bool = False,
+    feed: Any = None,
+) -> str:
+    """Publish quality-momentum advice while releasing the ledger lock during market data fetching."""
+    return publish_quality_cycle(
+        day,
+        path=path,
+        ledger=ledger,
+        dry_run=dry_run,
+        feed=feed,
+    ).full_text
 
 
 class LedgerSignalLifecycle:

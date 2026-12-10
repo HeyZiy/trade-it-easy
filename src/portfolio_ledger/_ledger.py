@@ -15,7 +15,11 @@ from uuid import uuid4
 from data_provider.codes import A_STOCK_PREFIXES, FUND_FEE_PREFIXES, canonical_stock_code, normalize_stock_code
 from src import portfolio_config
 from src.portfolio_ledger._benchmarks import benchmark_name, benchmark_navs, collect_benchmarks, pending_benchmarks
-from src.portfolio_ledger._custody import UNKNOWN
+from src.portfolio_ledger._custody import (
+    UNKNOWN,
+    custody_selection_context,
+    reserved_redemption_shares,
+)
 from src.portfolio_ledger._dca import (
     build_installment_request,
     compute_dca_status,
@@ -28,10 +32,13 @@ from src.portfolio_ledger._dca import (
 from src.portfolio_ledger._ports import ConfigSnapshot, LedgerAdapters, build_production_adapters
 from src.portfolio_ledger._replay import (
     FUND_TRADES,
+    _subscription_fee,
+    _trade_fee,
     cash_allocation,
     current_owners,
     display_event,
     fund_code,
+    holding_kind,
     make_event,
     positive,
     redemption_proceeds,
@@ -207,11 +214,21 @@ class FundNavQuoteQuery:
     redemption_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class EventPreviewQuery:
+    payload: Mapping[str, Any]
+    event_id: str | None = None
+    revision: str | None = None
+    reference_price: float | None = None
+    actual_cash: float | None = None
+
+
 PreviewQuery = (
     EditContextQuery
     | DeleteSubscriptionPreviewQuery
     | CashRebalancePreviewQuery
     | FundNavQuoteQuery
+    | EventPreviewQuery
 )
 
 ReconcileStep = Literal["funds", "dca", "close", "benchmarks", "close_prices"]
@@ -791,6 +808,9 @@ class PortfolioLedger:
                     "shortfall": max(0, demand - available) / 100,
                     "valuation": view["valuation"],
                 }
+
+        if isinstance(query, EventPreviewQuery):
+            return self._preview_event(query, config_snap=config_snap, today=today)
 
         raise TypeError(f"Unsupported preview query: {type(query).__name__}")
 
@@ -1380,3 +1400,371 @@ class PortfolioLedger:
                 if changed:
                     write_ledger_raw(self.path, state)
         return sorted(codes - known.keys())
+
+    def _preview_event(
+        self,
+        query: EventPreviewQuery,
+        *,
+        config_snap: ConfigSnapshot,
+        today: date,
+    ) -> dict[str, Any]:
+        """Compute authoritative fees, net shares, custody options, and validations without locking or writing."""
+        cfg = config_snap.config
+        state = _load_raw(self.path)
+        if query.revision:
+            _check_revision(query.revision, ledger_revision(state, config_snap))
+        old_event: dict[str, Any] | None = None
+        if query.event_id:
+            index, _, _ = _edit_location(
+                state,
+                {"event_id": query.event_id, "revision": query.revision or "latest"},
+                config_snap,
+                today,
+            )
+            old_event = display_event(state["events"][index])
+            preview_state = {**state, "events": state["events"][:index]}
+            view = replay_snapshot(preview_state, old_event["date"], config=cfg, catalog=self.adapters.catalog)
+        else:
+            preview_state = state
+            view = replay_snapshot(state, today.isoformat(), config=cfg, catalog=self.adapters.catalog)
+
+        draft = current_owners(dict(query.payload))
+        side = str(draft.get("side") or "buy")
+        trade = side in {"buy", "sell"}
+        assign = side == "assign"
+        cash_transfer = side == "cash_transfer"
+        internal = assign or cash_transfer
+        fund_side = side in FUND_TRADES
+        strategy = str(draft.get("strategy") or "")
+        from_strategy = str(draft.get("from_strategy") or "")
+        owner = from_strategy if internal else strategy
+        code = str(draft.get("code") or "").strip()
+        req_kind = draft.get("kind")
+
+        listed_pos = (
+            next((r for r in view["strategy_positions"] if r["strategy"] == owner and r["code"] == code), None)
+            if code and owner
+            else None
+        )
+        fund_pos = (
+            view["strategy_fund_positions"].get(owner, {}).get(code)
+            if code and owner and (assign or fund_side or req_kind == "fund")
+            else None
+        )
+        ambiguous = bool(assign and listed_pos and fund_pos)
+        is_fund_hold = bool(
+            fund_side
+            or (side == "custody_transfer" and req_kind == "fund")
+            or (assign and fund_pos and (not listed_pos or req_kind == "fund"))
+        )
+        effective_kind = "cash" if (side == "custody_transfer" and req_kind == "cash") else ("fund" if is_fund_hold else "listed")
+        selected_fund = fund_pos if is_fund_hold else None
+
+        custody = custody_selection_context(
+            view,
+            cfg.get("trading_accounts"),
+            side=side,
+            kind=effective_kind,
+            code=code,
+            strategy=owner,
+            current_account=draft.get("trading_account"),
+            edit_account=draft.get("_origin_trading_account") or (old_event or {}).get("trading_account"),
+            locked=bool(draft.get("_locked_custody")),
+        )
+        selected_acc = custody["selected"] or UNKNOWN
+        raw_held = (
+            custody["selected_qty"]
+            if custody["visible"]
+            else (
+                float(selected_fund["qty"])
+                if selected_fund
+                else 0.0
+                if ambiguous and not req_kind
+                else float(listed_pos["count"])
+                if listed_pos
+                else 0.0
+            )
+        )
+        exclude_pending = draft.get("pending_id") or (query.event_id if old_event else None)
+        reserved = (
+            float(
+                reserved_redemption_shares(
+                    view,
+                    owner,
+                    code,
+                    selected_acc,
+                    exclude_pending_id=exclude_pending,
+                )
+            )
+            if effective_kind == "fund" and not draft.get("_receipt_mode")
+            else 0.0
+        )
+        available_qty = max(0.0, round(raw_held - reserved, 6)) if effective_kind == "fund" else raw_held
+
+        assign_choices: list[dict[str, str]] = []
+        if assign and owner in portfolio_config.OWNER_NAMES:
+            by_code: dict[str, str] = {
+                r["code"]: r["name"] for r in view["strategy_positions"] if r["strategy"] == owner
+            }
+            for f_code in view["strategy_fund_positions"].get(owner, {}):
+                by_code[f_code] = "场内证券 / 场外基金" if f_code in by_code else (
+                    self.adapters.catalog.fund_names_for([f_code]).get(f_code) or f"场外基金 {f_code}"
+                )
+            assign_choices = [{"code": c, "name": label} for c, label in by_code.items()]
+
+        code_label = None
+        if len(code) == 6 and code.isdigit():
+            if is_fund_hold:
+                code_label = self.adapters.catalog.fund_names_for([code]).get(code)
+            elif assign:
+                code_label = listed_pos["name"] if listed_pos else None
+            else:
+                name = self.adapters.catalog.security_name(code)
+                code_label = name if name and name != code else None
+
+        qty_val = _optional_float(draft.get("qty"))
+        price_val = _optional_float(draft.get("price"))
+        amount_val = _optional_float(draft.get("amount"))
+        nav_val = _optional_float(draft.get("nav"))
+        fee_input = draft.get("fee")
+        manual_fee_val = _optional_float(fee_input) if fee_input not in (None, "") else None
+
+        amount: float | None = None
+        fee: float | None = None
+        commission: float | None = None
+        stamp_duty: float | None = None
+        automatic_fee = False
+        fee_kind = holding_kind(code) if (trade and len(code) == 6 and code.isdigit()) else None
+        cash_delta: float | None = None
+
+        if trade:
+            rule = None if old_event else (cfg.get("trade_fees") or {}).get(fee_kind or "")
+            has_amount = qty_val is not None and qty_val > 0 and price_val is not None and price_val > 0
+            amount = round(qty_val * price_val, 2) if has_amount else None
+            if fee_input in (None, "") and rule is not None and has_amount:
+                computed = _trade_fee(cfg.get("trade_fees", {}), code, side, qty_val, price_val)
+                commission = computed.get("commission", 0.0)
+                stamp_duty = computed.get("stamp_duty", 0.0)
+                fee = computed.get("fee", 0.0)
+                automatic_fee = True
+            elif manual_fee_val is not None and manual_fee_val >= 0:
+                fee = round(manual_fee_val, 2)
+            elif rule is None:
+                fee = 0.0
+            if amount is not None and fee is not None:
+                cash_delta = round(-amount - fee if side == "buy" else amount - fee, 2)
+        elif side in {"deposit", "withdraw", "dividend", "cash_transfer", "fund_buy", "fund_pending", "fund_redeem"}:
+            if amount_val is not None and amount_val > 0:
+                amount = round(amount_val, 2)
+                cash_delta = round(-amount if side in {"withdraw", "cash_transfer", "fund_buy", "fund_pending"} else amount, 2)
+
+        owner_cash = view["cash_by_strategy"].get(owner)
+        owner_cash_after = (
+            round(owner_cash + cash_delta, 2)
+            if owner_cash is not None and cash_delta is not None and not assign
+            else None
+        )
+        target_cash = view["cash_by_strategy"].get(strategy)
+        target_cash_after = (
+            round(target_cash + amount, 2)
+            if cash_transfer and target_cash is not None and amount is not None
+            else None
+        )
+
+        # Fund net share estimation & fee summary
+        account_fee = cfg.get("fund_subscription_fee") if side in {"fund_pending", "fund_buy"} and not old_event else None
+        default_fee = (
+            subscription_fees(preview_state).get(code)
+            if side == "fund_pending" and not account_fee and len(code) == 6 and code.isdigit()
+            else None
+        )
+        raw_sub_fee = account_fee if account_fee is not None else draft.get("subscription_fee")
+        valid_fee = None
+        if raw_sub_fee is not None:
+            try:
+                valid_fee = portfolio_config.validate_subscription_fee(raw_sub_fee)
+            except ValueError:
+                valid_fee = None
+        estimated_qty: float | None = None
+        if side in {"fund_buy", "fund_confirm"} and amount is not None and nav_val is not None and nav_val > 0 and valid_fee is not None:
+            try:
+                _subscription_fee(valid_fee, amount)
+                net = net_subscription(amount, valid_fee)
+                if net > 0:
+                    qty_dec = (net / Decimal(str(nav_val))).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+                    estimated_qty = float(qty_dec)
+            except ValueError:
+                estimated_qty = None
+        if valid_fee is None:
+            fee_label = "待设置费用"
+        elif valid_fee["kind"] == "none":
+            fee_label = "免申购费"
+        elif valid_fee["kind"] == "rate":
+            fee_label = f"费率 {valid_fee['value']}%"
+        else:
+            fee_label = f"申购费 {valid_fee['value']:.2f} 元"
+
+        # Cash adjust calculation
+        recorded_cash = view["custody_cash"].get(selected_acc, 0.0)
+        adjust_diff: float | None = None
+        if side == "cash_adjust" and query.actual_cash is not None:
+            adjust_diff = round(query.actual_cash - recorded_cash, 2)
+
+        # Authoritative validation
+        validation_error = ""
+        validation_field: str | None = None
+        if side == "cash_adjust":
+            if query.actual_cash is not None:
+                if adjust_diff == 0:
+                    validation_error, validation_field = "与账面一致，无需校准。", "actual"
+                elif round(recorded_cash + (adjust_diff or 0), 2) < 0:
+                    validation_error, validation_field = "差额超过所选交易账户现金。", "actual"
+        elif side == "fund_redeem_reschedule":
+            expected = draft.get("expected_cash_date")
+            if draft.get("_credited") and expected == today.isoformat():
+                validation_error, validation_field = "请选择未来的日期，或留空。", "expected_cash_date"
+        elif assign and len(code) == 6 and not raw_held and not ambiguous:
+            owner_label = portfolio_config.OWNER_NAMES.get(owner, "转出组合")
+            validation_error, validation_field = f"{owner_label}暂无此代码的已确认持仓。", "code"
+        elif is_fund_hold and assign and selected_fund and not positive(selected_fund.get("nav")):
+            validation_error, validation_field = "场外基金缺少单位净值，请先更新估值。", "code"
+        elif is_fund_hold and assign and strategy and strategy not in portfolio_config.FUND_OWNERS:
+            allowed_names = "和".join(
+                portfolio_config.OWNER_NAMES[k] for k in portfolio_config.OWNER_NAMES if k in portfolio_config.FUND_OWNERS
+            )
+            validation_error, validation_field = f"场外基金只能在{allowed_names}之间划转。", "strategy"
+        elif side in {"sell", "assign"} and qty_val is not None and qty_val > raw_held:
+            owner_label = portfolio_config.OWNER_NAMES.get(owner, "所选策略")
+            validation_error, validation_field = f"份额超过{owner_label}持仓（{raw_held:g} 份）。", "qty"
+        elif side in {"fund_redeem", "fund_redeem_pending"} and not draft.get("_receipt_mode") and qty_val is not None and qty_val > available_qty:
+            owner_label = portfolio_config.OWNER_NAMES.get(owner, "所选策略")
+            validation_error, validation_field = f"申请份额超过{owner_label}可用份额（{available_qty:g} 份）。", "qty"
+        elif side == "buy" and qty_val is not None and qty_val > 0 and qty_val % 100 != 0:
+            validation_error, validation_field = "买入份额须为100份的整数倍。", "qty"
+        elif internal and owner and owner == strategy:
+            validation_error, validation_field = "请选择不同的划转来源和目标。", "strategy"
+        elif not assign and cash_delta is not None and custody["visible"] and custody["selected"] and round(custody["selected_cash"] + cash_delta, 2) < 0:
+            validation_error = "所选交易账户现金不足。"
+            validation_field = "price" if trade else "amount"
+        elif not assign and cash_delta is not None and owner_cash_after is not None and owner_cash_after < 0:
+            owner_label = portfolio_config.OWNER_NAMES.get(owner, "所选策略")
+            suffix = "，可先通过“划转现金”补充" if side in {"buy", "fund_buy", "fund_pending"} else ""
+            validation_error = f"{owner_label}现金不足{suffix}。"
+            validation_field = "price" if trade else "amount"
+        elif _preview_submittable(side, draft, custody["visible"]):
+            try:
+                day = validate_day(draft.get("date", ""), today=today)
+                candidate = dict(draft)
+                if custody["visible"] and custody["selected"] and not candidate.get("trading_account"):
+                    candidate["trading_account"] = custody["selected"]
+                make_event(
+                    candidate,
+                    "preview",
+                    day,
+                    view,
+                    today=today,
+                    config=cfg,
+                    allow_book_value=bool(old_event),
+                )
+            except ValueError as err:
+                validation_error = str(err)
+                validation_field = _validation_field_for(side, validation_error)
+
+        # Fat-finger guardrails
+        confirmation_reason = ""
+        magnitude_hint = ""
+        if trade and amount is not None and price_val is not None:
+            ref = query.reference_price
+            if not old_event and ref is not None and math.isfinite(ref) and ref > 0:
+                dev = abs(price_val - ref) / ref
+                if dev > 0.05:
+                    confirmation_reason = f"成交价偏离参考价 {ref:,.2f} 元 {dev * 100:.1f}%"
+            if not confirmation_reason and amount >= 50000:
+                confirmation_reason = "成交金额较大"
+            if not validation_error and qty_val is not None and qty_val > 0 and (
+                qty_val / (raw_held or 1) >= 9 or amount >= 50000
+            ):
+                magnitude_hint = "这笔金额不小，已按两位小数核对。"
+
+        return {
+            "mode": side,
+            "valid": not validation_error,
+            "validation_error": validation_error,
+            "validation_field": validation_field,
+            "custody": custody,
+            "owner": owner,
+            "owner_cash": owner_cash,
+            "owner_cash_after": owner_cash_after,
+            "target_cash_after": target_cash_after,
+            "amount": amount,
+            "fee": fee,
+            "commission": commission,
+            "stamp_duty": stamp_duty,
+            "automatic_fee": automatic_fee,
+            "fee_kind": fee_kind,
+            "cash_delta": cash_delta,
+            "holding": {
+                "ambiguous": ambiguous,
+                "kind": effective_kind,
+                "held": raw_held,
+                "available": available_qty,
+                "share_step": "0.000001" if is_fund_hold else ("100" if side == "buy" else "1"),
+                "fund_nav": selected_fund.get("nav") if selected_fund else None,
+                "choices": assign_choices,
+                "code_label": code_label,
+            },
+            "fund": {
+                "estimated_qty": estimated_qty,
+                "account_fee": account_fee,
+                "default_fee": default_fee,
+                "fee_label": fee_label,
+            },
+            "cash_adjust": {
+                "recorded": recorded_cash,
+                "difference": adjust_diff,
+            },
+            "confirmation_reason": confirmation_reason,
+            "magnitude_hint": magnitude_hint,
+        }
+
+
+def _optional_float(value: Any) -> float | None:
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _preview_submittable(side: str, draft: dict[str, Any], custody_visible: bool) -> bool:
+    if not draft.get("date"):
+        return False
+    if custody_visible and side != "cash_transfer" and not draft.get("trading_account"):
+        return False
+    if side in {"buy", "sell"}:
+        return bool(draft.get("code") and _optional_float(draft.get("qty")) and _optional_float(draft.get("price")) and draft.get("strategy"))
+    if side == "assign":
+        return bool(draft.get("code") and _optional_float(draft.get("qty")) and draft.get("strategy") and draft.get("from_strategy"))
+    if side in {"deposit", "withdraw", "dividend"}:
+        return bool(_optional_float(draft.get("amount")) and draft.get("strategy"))
+    if side == "cash_transfer":
+        return bool(_optional_float(draft.get("amount")) and draft.get("strategy") and draft.get("from_strategy"))
+    return False
+
+
+def _validation_field_for(side: str, message: str) -> str | None:
+    if "日期" in message:
+        return "date"
+    if "代码" in message:
+        return "code"
+    if "策略" in message or "来源和目标" in message or "划转" in message:
+        return "strategy"
+    if "份额" in message or "持仓" in message:
+        return "qty"
+    if "金额" in message or "现金" in message:
+        return "price" if side in {"buy", "sell"} else "amount"
+    if "净值" in message:
+        return "nav"
+    return None

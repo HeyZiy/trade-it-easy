@@ -1,17 +1,17 @@
-import { esc, finite, accountRequest } from './common.js';
+import { esc, finite, accountRequest, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { money, SIDES, acceptsFunds, fundShares, shanghaiToday, dcaSourceLabel } from './dashboard-format.js';
 
-import { custodyName, custodySelect } from './trading-accounts.js';
+import { custodyName, renderCustodySelect } from './trading-accounts.js';
 
-import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 
 export function createFundDialogs({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt, openFundOrders,
 }) {
   let fundVoidReceipt;
 
-  function pendingFundSection(account, recordedToday=account.dca?.recorded_today || []) {
+  function pendingFundSection(account, recordedToday = account.dca?.recorded_today || []) {
     const autoNote = recordedToday.length
       ? `<p class="subtle">${esc(`今日已自动记账 ${recordedToday.length} 笔（净值日 ${[...new Set(recordedToday)].join('、')}）`)}</p>`
       : '';
@@ -26,7 +26,7 @@ export function createFundDialogs({
   function pendingRedemptionSection(view) {
     const account = currentAccount();
     const orders = [...Object.values(account.fund_redeem_pending || {}), ...Object.values(account.fund_redeem_receivables || {})]
-      .filter(order=>view.id==='etf' || order.strategy===view.id);
+      .filter(order => view.id === 'etf' || order.strategy === view.id);
     const receipt = fundVoidStatus(view, 'fund_redeem_void');
     if (!orders.length && !receipt) return '';
     const rows = orders.map(order => {
@@ -35,8 +35,8 @@ export function createFundDialogs({
         : !order.auto_confirm ? '待补记实收' : order.redemption_rate == null ? '费率未知' : '待净值确认';
       const details = confirmed ? (order.expected_cash_date ? `预计 ${order.expected_cash_date}，到日结转` : '未设预计到账日')
         : order.auto_confirm && order.nav_date ? `净值日 ${order.nav_date}` : '';
-      const button = (action, label, extra='') => `<button type="button" class="text-button${extra}" data-redeem-${action}="${esc(order.id)}">${label}</button>`;
-      return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account,order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${order.auto_confirm ? button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日') : ''}${button('receipt','补记实收')}${!confirmed ? button('void','撤销登记',' fund-void-action') : ''}</div></td></tr>`;
+      const button = (action, label, extra = '') => `<button type="button" class="text-button${extra}" data-redeem-${action}="${esc(order.id)}">${label}</button>`;
+      return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${order.auto_confirm ? button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日') : ''}${button('receipt', '补记实收')}${!confirmed ? button('void', '撤销登记', ' fund-void-action') : ''}</div></td></tr>`;
     }).join('');
     return `<section id="fund-redemptions" class="section"><div class="section-heading"><h2>赎回进度</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col" class="num">申请日</th><th scope="col" class="num">赎回份额</th><th scope="col">状态 / 操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
   }
@@ -49,7 +49,7 @@ export function createFundDialogs({
     hint.hidden = !hint.textContent;
     if (hint.textContent || !/^\d{6}$/.test(code)) return;
     try {
-      const {names} = await accountRequest('/api/etf/fund/names', {codes:[code]});
+      const {names} = await accountRequest('/api/etf/fund/names', {codes: [code]});
       if (dialog.open && dialog.dataset.session === session && input.value === code) {
         hint.textContent = names[code] || '';
         hint.hidden = !hint.textContent;
@@ -91,10 +91,10 @@ export function createFundDialogs({
     cancel.textContent = '取消';
     cancel.disabled = false;
 
-    const payload = {request_id:crypto.randomUUID(), revision:account.revision};
+    const payload = {request_id: crypto.randomUUID(), revision: account.revision};
     dialog.dataset.preview = payload.request_id;
     if (deleting) {
-      accountRequest('/api/etf/event/preview-delete-subscription', {revision:account.revision, event_id:order.id}).then(() => {
+      accountRequest('/api/etf/event/preview-delete-subscription', {revision: account.revision, event_id: order.id}).then(() => {
         if (dialog.dataset.preview === payload.request_id) save.disabled = false;
       }).catch(failure => {
         if (dialog.dataset.preview !== payload.request_id) return;
@@ -103,7 +103,7 @@ export function createFundDialogs({
       });
     }
     if (deleting) payload.event_id = order.id;
-    else Object.assign(payload, {side, voided_pending_id:order.id, date:shanghaiToday()});
+    else Object.assign(payload, {side, voided_pending_id: order.id, date: shanghaiToday()});
     let saving = false, saved = false;
     cancel.onclick = () => dialog.close();
     dialog.oncancel = event => { if (saving) event.preventDefault(); };
@@ -119,14 +119,14 @@ export function createFundDialogs({
           await accountRequest(deleting ? '/api/etf/event/delete-subscription' : '/api/etf/event', payload);
           saved = true;
           if (!deleting) {
-            fundVoidReceipt = {view:view.id, side, message:`${product} · ${type}已撤销。已释放 ${amount}。`};
+            fundVoidReceipt = {view: view.id, side, message: `${product} · ${type}已撤销。已释放 ${amount}。`};
           }
         }
         await reloadAccount();
         dialog.close();
         if (deleting) {
           document.querySelector('#status').textContent = `${product} · 申购已删除`;
-          document.querySelector('#account-records')?.focus({preventScroll:true});
+          document.querySelector('#account-records')?.focus({preventScroll: true});
         } else document.querySelector('#fund-void-receipt')?.focus();
       } catch (failure) {
         error.textContent = saved ? `已${action}，账户刷新失败。请点击「刷新账户」核对。` : failure.message;
@@ -144,7 +144,7 @@ export function createFundDialogs({
     dialog.showModal();
   }
 
-  function openRedemptionSchedule(account, order, credited=null) {
+  function openRedemptionSchedule(account, order, credited = null) {
     const dialog = document.querySelector('#redemption-schedule-dialog');
     const form = document.querySelector('#redemption-schedule-form');
     const input = form.elements.namedItem('expected_cash_date');
@@ -153,7 +153,7 @@ export function createFundDialogs({
     const save = form.querySelector('[type=submit]');
     const today = shanghaiToday();
     const label = credited ? '退回待到账' : '保存预计到账日';
-    let saving = false, saved = false, requestId = crypto.randomUUID();
+    let saving = false, saved = false, requestId = crypto.randomUUID(), seq = 0, timer;
     form.reset();
     document.querySelector('#redemption-schedule-title').textContent = credited ? label : '调整预计到账日';
     const identity = [fundDisplayName(order.code) || order.code, order.code, strategyName(order.strategy),
@@ -167,22 +167,51 @@ export function createFundDialogs({
     error.hidden = true;
     save.disabled = false;
     save.textContent = label;
+    const checkSchedule = async () => {
+      const mySeq = ++seq;
+      try {
+        const data = await accountRequest('/api/etf/event/preview', {
+          revision: account.revision,
+          event_id: credited?.id || null,
+          payload: {
+            side: 'fund_redeem_reschedule',
+            date: credited?.date || today,
+            pending_id: order.id,
+            expected_cash_date: input.value || null,
+            _credited: Boolean(credited),
+          },
+        });
+        if (mySeq === seq && dialog.open) input.setCustomValidity(data.validation_error || '');
+      } catch {
+        // 提交时由后端最终校验
+      }
+    };
     input.oninput = () => {
-      input.setCustomValidity(credited && input.value === today ? '请选择未来的日期，或留空。' : '');
       requestId = crypto.randomUUID();
       error.hidden = true;
+      clearTimeout(timer);
+      timer = setTimeout(checkSchedule, 80);
     };
     cancel.onclick = () => { if (!saving) dialog.close(); };
     dialog.oncancel = event => { if (saving) event.preventDefault(); };
     form.onsubmit = async event => {
       event.preventDefault();
-      if (saving || (!saved && !form.reportValidity())) return;
+      if (saving) return;
+      clearTimeout(timer);
+      await checkSchedule();
+      if (!saved && !form.reportValidity()) return;
       saving = save.disabled = input.disabled = true;
       error.hidden = true;
       try {
         if (!saved) {
-          const payload = {request_id:requestId, revision:account.revision, side:'fund_redeem_reschedule',
-            date:credited?.date || today, pending_id:order.id, expected_cash_date:input.value || null};
+          const payload = {
+            request_id: requestId,
+            revision: account.revision,
+            side: 'fund_redeem_reschedule',
+            date: credited?.date || today,
+            pending_id: order.id,
+            expected_cash_date: input.value || null,
+          };
           if (credited) payload.event_id = credited.id;
           await accountRequest(credited ? '/api/etf/event/edit' : '/api/etf/event', payload);
           saved = true;
@@ -203,7 +232,7 @@ export function createFundDialogs({
     input.focus();
   }
 
-  function openFundTrade(account, side, code, strategy, edit=null, receipt=null, installment=null) {
+  function openFundTrade(account, side, code, strategy, edit = null, receipt = null, installment = null) {
     const dialog = document.querySelector('#fund-dialog');
     const form = document.querySelector('#fund-form');
     const fields = document.querySelector('#fund-fields');
@@ -225,19 +254,19 @@ export function createFundDialogs({
     const fundName = document.querySelector('#fund-name');
     const fetchNav = document.querySelector('#fund-fetch-nav');
     const recalcQty = document.querySelector('#fund-recalc-qty');
-    let manualQty = !!edit, fetchedNavKey, feeCode, manualRedemptionNav = false;
+    let manualQty = !!edit, fetchedNavKey, feeCode, manualRedemptionNav = false, lastPreview = null, seq = 0, timer;
+    const nameState = {};
     let saving = false, saved = false, requestId = crypto.randomUUID();
     const today = shanghaiToday();
     const session = crypto.randomUUID();
     dialog.dataset.session = session;
     form.reset();
-    delete field('trading_account').dataset.context;
     const owner = field('strategy');
     const fundOwners = ownerViews().filter(acceptsFunds);
-    const holders = fundOwners.filter(row=>account.strategy_fund_positions?.[row.id]?.[code]?.qty > 0);
-    const choices = strategy ? fundOwners.filter(row=>row.id===strategy) : buy ? fundOwners : holders;
+    const holders = fundOwners.filter(row => account.strategy_fund_positions?.[row.id]?.[code]?.qty > 0);
+    const choices = strategy ? fundOwners.filter(row => row.id === strategy) : buy ? fundOwners : holders;
     owner.innerHTML = `<option value="">请选择策略</option>${strategyOptions(choices)}`;
-    owner.value = strategy || (holders.length===1 ? holders[0].id : buy && !holders.length ? 'core' : '');
+    owner.value = strategy || (holders.length === 1 ? holders[0].id : buy && !holders.length ? 'core' : '');
     owner.disabled = !!strategy;
     fields.disabled = false;
     save.disabled = false;
@@ -287,7 +316,7 @@ export function createFundDialogs({
     field('code').value = code || '';
     const editingDca = pending && !!account.dca?.sources?.[edit?.id];
     field('code').readOnly = confirming || editingDca || !!linkedRedemption || (!!code && !edit);
-    for (const name of ['amount','date']) field(name).readOnly = confirming;
+    for (const name of ['amount', 'date']) field(name).readOnly = confirming;
     field('amount').value = edit?.amount ?? installment?.row.amount ?? '';
     field('qty').readOnly = !!linkedRedemption;
     field('qty').value = (linkedRedemption || edit)?.qty ?? '';
@@ -302,81 +331,131 @@ export function createFundDialogs({
       field('fee_kind').value = edit.subscription_fee.kind;
       field('fee').value = edit.subscription_fee.value;
     }
-    function loadFeeForCode() {
-      const code = field('code').value;
-      if (!pending || accountFee || feeCode === code) return;
-      feeCode = code;
-      const fee = account.fund_subscription_fees?.[code];
-      field('fee_kind').value = fee?.kind || '';
-      field('fee').value = fee?.value ?? '';
-      options.open = !fee && /^\d{6}$/.test(code);
-    }
-    const nameState = {};
-    if (edit) feeCode = code;
-    loadFeeForCode();
     const showError = message => { error.textContent = message; error.hidden = false; };
     const navKey = () => `${field('code').value}:${field('nav_date').value}`;
-    function selectedFee() {
+
+    function draftFeeObject() {
       if (accountFee) return accountFee;
-      const kind = field('fee_kind').value, value = Number(field('fee').value);
-      if (kind === 'none') return {kind,value:0};
-      if (kind && field('fee').value !== '' && finite(value) && value >= 0) return {kind,value};
+      const kind = field('fee_kind').value;
+      if (kind === 'none') return {kind, value: 0};
+      const value = Number(field('fee').value);
+      if (kind && field('fee').value !== '' && finite(value) && value >= 0) return {kind, value};
       return null;
     }
-    function estimateQty(amount, fee, nav) {
-      if (!(amount > 0 && nav > 0) || !fee) return 0;
-      const net = fee.kind === 'rate' ? amount / (1 + fee.value / 100) : fee.kind === 'fixed' ? amount - fee.value : amount;
-      return net > 0 ? Number((Math.round(net * 100) / 100 / nav).toFixed(2)) : 0;
+
+    function buildDraftPayload() {
+      const effectiveSide = registerRedemption ? 'fund_redeem_pending' : pending ? 'fund_pending' : side;
+      const payload = {
+        side: effectiveSide,
+        strategy: owner.value,
+        code: field('code').value,
+        date: field('date').value,
+        qty: field('qty').value === '' ? null : Number(field('qty').value),
+        amount: field('amount').value === '' ? null : Number(field('amount').value),
+      };
+      if (account.trading_accounts && field('trading_account').value) {
+        payload.trading_account = field('trading_account').value;
+      }
+      const origin = linkedRedemption?.trading_account || edit?.trading_account || installment?.plan?.trading_account;
+      if (origin) payload._origin_trading_account = origin;
+      if (linkedRedemption || installment?.plan?.trading_account) payload._locked_custody = true;
+      if (linkedRedemption) {
+        payload.pending_id = linkedRedemption.id;
+        payload._receipt_mode = true;
+      }
+      if (registerRedemption) {
+        payload.auto_confirm = true;
+        payload.nav_date = redemptionNav.value;
+        if (field('redemption_rate').value !== '') payload.redemption_rate = Number(field('redemption_rate').value);
+        if (field('expected_cash_date').value) payload.expected_cash_date = field('expected_cash_date').value;
+      } else if (pending) {
+        payload.nav_date = field('nav_date').value;
+        if (!accountFee) payload.subscription_fee = draftFeeObject();
+      } else if (buy) {
+        if (field('nav').value !== '') payload.nav = Number(field('nav').value);
+        if (field('nav_date').value) payload.nav_date = field('nav_date').value;
+        const fee = draftFeeObject();
+        if (fee) payload.subscription_fee = fee;
+      }
+      return payload;
     }
-    function update() {
+
+    function syncFormChrome() {
       if (registerRedemption) {
         redemptionNav.min = field('date').value;
         if (!manualRedemptionNav) redemptionNav.value = field('date').value;
         field('expected_cash_date').min = redemptionNav.value;
         document.querySelector('#fund-redemption-nav-summary').textContent = `赎回净值日 · ${redemptionNav.value || '随申请日'}（可改）`;
       }
-      const code = field('code').value;
-      const planAccount = installment?.plan.trading_account;
-      const location=custodySelect(account,field('trading_account'),{side,kind:'fund',code,strategy:owner.value,
-        edit:linkedRedemption || edit || (planAccount ? installment.plan : null), locked:!!linkedRedemption});
-      if (planAccount) field('trading_account').disabled = true;
-      const held = location ? location.qty : account.strategy_fund_positions?.[owner.value]?.[code]?.qty || 0;
-      const reserved = !buy && !receipt ? Object.values(account.fund_redeem_pending || {})
-        .filter(order=>order.code===code && order.strategy===owner.value && order.trading_account===(location?.id || 'unlocated'))
-        .reduce((total,order)=>total+order.qty,0) : 0;
-      const available = Math.max(0, Number((held-reserved).toFixed(6)));
-      const cash = account.cash_by_strategy[owner.value];
-      const amount = Number(field('amount').value);
       const kind = field('fee_kind').value;
       const usesFee = buy && !accountFee && (kind === 'rate' || kind === 'fixed');
       document.querySelector('#fund-fee-field').hidden = !usesFee;
       document.querySelector('#fund-fee-label').textContent = kind === 'rate' ? '实际费率 / %' : '申购费 / 元';
       field('fee').disabled = !usesFee || confirming;
       field('nav_date').max = field('date').value;
+    }
+
+    function applyPreview(data) {
+      lastPreview = data;
+      const currentCode = field('code').value;
+      if (pending && !accountFee && feeCode !== currentCode) {
+        feeCode = currentCode;
+        const remembered = data.fund?.default_fee;
+        if (!edit) {
+          field('fee_kind').value = remembered?.kind || '';
+          field('fee').value = remembered?.value ?? '';
+          options.open = !remembered && /^\d{6}$/.test(currentCode);
+          syncFormChrome();
+        }
+      }
+      const location = renderCustodySelect(field('trading_account'), data.custody);
+      if (installment?.plan?.trading_account) field('trading_account').disabled = true;
+      const holding = data.holding || {};
+      const held = holding.held || 0;
+      const available = holding.available || 0;
       field('qty').max = buy ? '1000000000' : String(linkedRedemption?.qty ?? available);
+      const estimate = data.fund?.estimated_qty;
       if (buy && !pending && !confirming) {
-        const estimate = estimateQty(amount, selectedFee(), Number(field('nav').value));
         if (!manualQty) field('qty').value = estimate || '';
         recalcQty.hidden = !manualQty || !estimate;
       } else {
         recalcQty.hidden = true;
       }
-      const fee = selectedFee();
-      const feeLabel = fee?.kind === 'none' ? '免申购费'
-        : fee?.kind === 'rate' ? `费率 ${fee.value}%`
-        : fee?.kind === 'fixed' ? `申购费 ${money(fee.value)} 元` : '待设置费用';
-      summary.textContent = [code && `基金 ${code}`, `买入日 ${field('nav_date').value || '待选择'}`, accountFee ? `账户申购费：${feeLabel}` : feeLabel].filter(Boolean).join(' · ');
+      const feeLabel = data.fund?.fee_label || '待设置费用';
+      summary.textContent = [currentCode && `基金 ${currentCode}`, `买入日 ${field('nav_date').value || '待选择'}`, accountFee ? `账户申购费：${feeLabel}` : feeLabel].filter(Boolean).join(' · ');
       preview.hidden = confirming;
       preview.textContent = owner.value
-        ? `${strategyName(owner.value)}现金 ${money(cash)} 元 · ${registerRedemption ? '可申请赎回' : '持有'} ${fundShares(registerRedemption ? available : held)} 份${amount > 0 ? ` · 记账后现金 ${money(cash + (buy ? -amount : amount))} 元` : ''}`
+        ? `${strategyName(owner.value)}现金 ${money(data.owner_cash)} 元 · ${registerRedemption ? '可申请赎回' : '持有'} ${fundShares(registerRedemption ? available : held)} 份${finite(data.cash_delta) ? ` · 记账后现金 ${money(data.owner_cash_after)} 元` : ''}`
         : '请选择所属策略。';
-      if(location?.id) preview.textContent+=' · 账户现金 '+money(location.cash)+' 元';
-      field('amount').setCustomValidity(buy && !confirming && amount > cash ? '所属策略现金不足，请先分配现金。' :
-        buy && !confirming && location?.id && amount>location.cash ? '所选交易账户现金不足。' : '');
+      if (location?.id) preview.textContent += ' · 账户现金 ' + money(location.cash) + ' 元';
+      for (const name of ['amount', 'qty']) field(name).setCustomValidity('');
+      if (data.validation_error && data.validation_field && field(data.validation_field)) {
+        field(data.validation_field).setCustomValidity(data.validation_error);
+      }
     }
+
+    function requestPreview(immediate = false) {
+      clearTimeout(timer);
+      const run = async () => {
+        const mySeq = ++seq;
+        try {
+          const data = await accountRequest('/api/etf/event/preview', {
+            revision: account.revision,
+            event_id: edit?.id || null,
+            payload: buildDraftPayload(),
+          });
+          if (mySeq === seq && dialog.open && dialog.dataset.session === session) applyPreview(data);
+        } catch (failure) {
+          if (mySeq === seq && dialog.open && dialog.dataset.session === session) showError(failure.message);
+        }
+      };
+      if (immediate) return run();
+      timer = setTimeout(run, 80);
+      return Promise.resolve();
+    }
+
     form.oninput = event => {
       if (event?.target === field('code')) {
-        loadFeeForCode();
         fillFundName(dialog, session, field('code'), fundName, nameState);
       }
       if (event?.target === field('qty')) manualQty = !!field('qty').value;
@@ -388,16 +467,18 @@ export function createFundDialogs({
       }
       requestId = crypto.randomUUID();
       error.hidden = true;
-      update();
+      syncFormChrome();
+      requestPreview();
     };
-    update();
+    syncFormChrome();
+    requestPreview(true);
 
     if (!receipt?.auto_confirm && receipt?.nav_date && receipt.redemption_rate != null) {
       const help = document.querySelector('#fund-help');
       const active = () => dialog.open && dialog.dataset.session === session && !saving && !saved;
       const quoteRequestId = requestId;
       help.textContent = '正在查询赎回净值；也可直接填写平台实际到账金额。';
-      void accountRequest('/api/etf/fund/nav', {redemption_id:receipt.id}).then(result => {
+      void accountRequest('/api/etf/fund/nav', {redemption_id: receipt.id}).then(result => {
         if (!active()) return;
         help.textContent = `净值日 ${result.date} · 赎回费率 ${receipt.redemption_rate}% · 预计回款 ${money(result.estimated_amount)} 元。请按平台实收核对，可修改。`;
         if (requestId === quoteRequestId && !field('amount').value && result.estimated_amount > 0) {
@@ -410,13 +491,13 @@ export function createFundDialogs({
     }
 
     fetchNav.onclick = async () => {
-      const code = field('code').value, date = field('nav_date').value;
-      if (!/^\d{6}$/.test(code) || !date) return showError('请先填写六位基金代码和申购净值日期。');
+      const targetCode = field('code').value, targetDate = field('nav_date').value;
+      if (!/^\d{6}$/.test(targetCode) || !targetDate) return showError('请先填写六位基金代码和申购净值日期。');
       error.hidden = true;
       fetchNav.disabled = true;
       try {
-        const result = await accountRequest('/api/etf/fund/nav', {code,date});
-        if (!saving && !saved && dialog.open && dialog.dataset.session === session && field('code').value === code && field('nav_date').value === date) {
+        const result = await accountRequest('/api/etf/fund/nav', {code: targetCode, date: targetDate});
+        if (!saving && !saved && dialog.open && dialog.dataset.session === session && field('code').value === targetCode && field('nav_date').value === targetDate) {
           field('nav').value = result.nav;
           fetchedNavKey = navKey();
           form.oninput();
@@ -436,8 +517,10 @@ export function createFundDialogs({
     form.onsubmit = async event => {
       event.preventDefault();
       if (saving) return;
+      clearTimeout(timer);
+      await requestPreview(true);
       if (!saved && !form.reportValidity()) return;
-      if (!saved && pending && (!field('nav_date').value || !selectedFee())) {
+      if (!saved && pending && (!field('nav_date').value || (!accountFee && !draftFeeObject()))) {
         options.open = true;
         return showError('请先确认买入日和申购费用。');
       }
@@ -448,9 +531,17 @@ export function createFundDialogs({
       error.hidden = true;
       try {
         if (!saved) {
-          const payload = {request_id:requestId, revision:account.revision, side, strategy:owner.value, code:field('code').value,
-            date:field('date').value, qty:Number(field('qty').value), amount:Number(field('amount').value)};
-          if (account.trading_accounts) payload.trading_account=field('trading_account').value;
+          const payload = {
+            request_id: requestId,
+            revision: account.revision,
+            side,
+            strategy: owner.value,
+            code: field('code').value,
+            date: field('date').value,
+            qty: Number(field('qty').value),
+            amount: Number(field('amount').value),
+          };
+          if (account.trading_accounts) payload.trading_account = field('trading_account').value;
           if (edit) payload.event_id = edit.id;
           if (registerRedemption) {
             payload.side = 'fund_redeem_pending';
@@ -467,20 +558,24 @@ export function createFundDialogs({
           if (pending) {
             payload.side = 'fund_pending';
             payload.nav_date = field('nav_date').value;
-            if (!accountFee) payload.subscription_fee = selectedFee();
+            if (!accountFee) payload.subscription_fee = draftFeeObject();
             delete payload.qty;
           } else if (buy) {
             if (field('nav').value) {
               payload.nav = Number(field('nav').value);
               payload.nav_date = field('nav_date').value;
             }
-            const fee = selectedFee();
+            const fee = draftFeeObject();
             if (edit?.code === payload.code && fee) payload.subscription_fee = fee;
           }
           if (installment) {
-            await accountRequest('/api/etf/dca/record', {...payload, id:installment.plan.id,
-              due_date:installment.row.due_date, plan_amount:installment.plan.amount,
-              plan_account:installment.plan.trading_account ?? null});
+            await accountRequest('/api/etf/dca/record', {
+              ...payload,
+              id: installment.plan.id,
+              due_date: installment.row.due_date,
+              plan_amount: installment.plan.amount,
+              plan_account: installment.plan.trading_account ?? null,
+            });
           } else {
             await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
           }
@@ -503,125 +598,127 @@ export function createFundDialogs({
     fillFundName(dialog, session, field('code'), fundName, nameState);
   }
 
-  function openDcaPlans(account, strategy='', code='', selectedPlanId='') {
-    const dialog=document.querySelector('#dca-dialog');
-    const form=document.querySelector('#dca-form');
-    const fields=document.querySelector('#dca-fields');
-    const save=document.querySelector('#dca-save');
-    const error=document.querySelector('#dca-error');
-    const plansBox=document.querySelector('#dca-plans');
-    const installmentsBox=document.querySelector('#dca-installments');
-    const formTitle=document.querySelector('#dca-form-title');
-    const fundName=code && fundDisplayName(code);
-    document.querySelector('#dca-title').textContent=code
+  function openDcaPlans(account, strategy = '', code = '', selectedPlanId = '') {
+    const dialog = document.querySelector('#dca-dialog');
+    const form = document.querySelector('#dca-form');
+    const fields = document.querySelector('#dca-fields');
+    const save = document.querySelector('#dca-save');
+    const error = document.querySelector('#dca-error');
+    const plansBox = document.querySelector('#dca-plans');
+    const installmentsBox = document.querySelector('#dca-installments');
+    const formTitle = document.querySelector('#dca-form-title');
+    const fundName = code && fundDisplayName(code);
+    document.querySelector('#dca-title').textContent = code
       ? `${strategyName(strategy)} · ${fundName || code}定投计划`
       : '定投计划';
-    const nameHint=document.querySelector('#dca-fund-name');
-    const frequencySelect=form.elements.namedItem('frequency');
-    const anchorSelect=form.elements.namedItem('anchor');
-    const anchorLabel=document.querySelector('#dca-anchor-label');
-    const codeInput=form.elements.namedItem('code');
-    const planOwner=form.elements.namedItem('strategy');
-    const plans=(account.dca?.plans || []).filter(plan=>
-      !code || (plan.code===code && (plan.strategy || 'core')===strategy));
-    let selectedPlan=plans.find(plan=>plan.id===selectedPlanId) || (plans.length===1 ? plans[0] : null);
-    const FREQUENCY_ANCHORS={monthly:Array.from({length:31},(_,i)=>[i+1,`${i+1} 日`]),
-      weekly:[[1,'周一'],[2,'周二'],[3,'周三'],[4,'周四'],[5,'周五']]};
-    let editing=null, saving=false;
-    const nameState={};
-    const session=crypto.randomUUID();
-    dialog.dataset.session=session;
-    form.reset();error.hidden=true;fields.disabled=false;save.disabled=false;
-    fields.hidden=save.hidden=Boolean(code && plans.length>1);
-    codeInput.readOnly=Boolean(code);
-    codeInput.value=code;
-    planOwner.innerHTML=`<option value="">请选择所属组合</option>${strategyOptions(ownerViews().filter(acceptsFunds))}`;
-    planOwner.value=strategy;
-    planOwner.disabled=Boolean(code);
-    nameHint.textContent=fundName || '';
-    nameHint.hidden=!fundName;
-    save.textContent='保存计划';formTitle.textContent='添加计划';
-    const planAccount=form.elements.namedItem('trading_account');
-    planAccount.parentElement.hidden=planAccount.disabled=!account.trading_accounts;
-    planAccount.replaceChildren(new Option('跟随产品或渠道默认账户',''),...Object.entries(account.trading_accounts?.accounts || {})
-      .filter(([,r])=>r.channel==='fund').map(([id,r])=>new Option(r.name,id)));
+    const nameHint = document.querySelector('#dca-fund-name');
+    const frequencySelect = form.elements.namedItem('frequency');
+    const anchorSelect = form.elements.namedItem('anchor');
+    const anchorLabel = document.querySelector('#dca-anchor-label');
+    const codeInput = form.elements.namedItem('code');
+    const planOwner = form.elements.namedItem('strategy');
+    const plans = (account.dca?.plans || []).filter(plan =>
+      !code || (plan.code === code && (plan.strategy || 'core') === strategy));
+    let selectedPlan = plans.find(plan => plan.id === selectedPlanId) || (plans.length === 1 ? plans[0] : null);
+    const FREQUENCY_ANCHORS = {
+      monthly: Array.from({length: 31}, (_, i) => [i + 1, `${i + 1} 日`]),
+      weekly: [[1, '周一'], [2, '周二'], [3, '周三'], [4, '周四'], [5, '周五']],
+    };
+    let editing = null, saving = false;
+    const nameState = {};
+    const session = crypto.randomUUID();
+    dialog.dataset.session = session;
+    form.reset(); error.hidden = true; fields.disabled = false; save.disabled = false;
+    fields.hidden = save.hidden = Boolean(code && plans.length > 1);
+    codeInput.readOnly = Boolean(code);
+    codeInput.value = code;
+    planOwner.innerHTML = `<option value="">请选择所属组合</option>${strategyOptions(ownerViews().filter(acceptsFunds))}`;
+    planOwner.value = strategy;
+    planOwner.disabled = Boolean(code);
+    nameHint.textContent = fundName || '';
+    nameHint.hidden = !fundName;
+    save.textContent = '保存计划'; formTitle.textContent = '添加计划';
+    const planAccount = form.elements.namedItem('trading_account');
+    planAccount.parentElement.hidden = planAccount.disabled = !account.trading_accounts;
+    planAccount.replaceChildren(new Option('跟随产品或渠道默认账户', ''), ...Object.entries(account.trading_accounts?.accounts || {})
+      .filter(([, r]) => r.channel === 'fund').map(([id, r]) => new Option(r.name, id)));
     function fillAnchors() {
-      const current=Number(anchorSelect.value);
-      const anchors=FREQUENCY_ANCHORS[frequencySelect.value] || [];
-      anchorLabel.hidden=anchorSelect.disabled=anchors.length===0;
-      anchorSelect.innerHTML=anchors.map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
-      if ([...anchorSelect.options].some(option=>Number(option.value)===current)) anchorSelect.value=current;
+      const current = Number(anchorSelect.value);
+      const anchors = FREQUENCY_ANCHORS[frequencySelect.value] || [];
+      anchorLabel.hidden = anchorSelect.disabled = anchors.length === 0;
+      anchorSelect.innerHTML = anchors.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+      if ([...anchorSelect.options].some(option => Number(option.value) === current)) anchorSelect.value = current;
     }
     function editPlan(plan) {
-      editing=plan;
-      fields.hidden=save.hidden=false;
-      planOwner.value=plan.strategy || 'core';
-      planAccount.value=plan.trading_account || '';
-      formTitle.textContent='修改计划';
-      save.textContent='保存修改';
-      codeInput.value=plan.code;
-      form.elements.namedItem('amount').value=plan.amount;
-      frequencySelect.value=plan.frequency;
+      editing = plan;
+      fields.hidden = save.hidden = false;
+      planOwner.value = plan.strategy || 'core';
+      planAccount.value = plan.trading_account || '';
+      formTitle.textContent = '修改计划';
+      save.textContent = '保存修改';
+      codeInput.value = plan.code;
+      form.elements.namedItem('amount').value = plan.amount;
+      frequencySelect.value = plan.frequency;
       fillAnchors();
-      if (!anchorSelect.disabled) anchorSelect.value=plan.anchor;
-      form.elements.namedItem('note').value=plan.note || '';
-      nameState.code=plan.code;
-      nameHint.textContent=fundDisplayName(plan.code) || '';
-      nameHint.hidden=!nameHint.textContent;
-      error.hidden=true;
+      if (!anchorSelect.disabled) anchorSelect.value = plan.anchor;
+      form.elements.namedItem('note').value = plan.note || '';
+      nameState.code = plan.code;
+      nameHint.textContent = fundDisplayName(plan.code) || '';
+      nameHint.hidden = !nameHint.textContent;
+      error.hidden = true;
     }
     function renderPlans() {
-      plansBox.innerHTML=plans.length ? `<table><thead><tr><th scope="col">基金</th><th scope="col">计划</th><th scope="col">状态</th><th scope="col">下次扣款日</th><th scope="col">操作</th></tr></thead><tbody>${plans.map(plan=>{
-        const name=fundDisplayName(plan.code);
-        const owner=strategyName(plan.strategy || 'core');
-        let cadence='每个交易日';
-        if (plan.frequency==='monthly') cadence=`每月 ${plan.anchor} 日`;
-        if (plan.frequency==='weekly') cadence=`每周${FREQUENCY_ANCHORS.weekly[plan.anchor-1][1].slice(1)}`;
-        const detail=[name && plan.code, !code && owner].filter(Boolean).join(' · ');
-        return `<tr><td>${esc(name || plan.code)}${detail?`<small>${esc(detail)}</small>`:''}</td><td>${cadence} · ${money(plan.amount)} 元${account.trading_accounts?`<small>${plan.trading_account?esc(custodyName(account,plan.trading_account)):'跟随默认账户'}</small>`:''}${plan.note?`<small>${esc(plan.note)}</small>`:''}</td><td>${plan.enabled?'启用中':'已停用'}</td><td>${plan.next_due?esc(plan.next_due):'—'}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" aria-controls="dca-installments" aria-expanded="${selectedPlan===plan}" data-dca-history="${esc(plan.id)}">每期记录</button><button type="button" class="text-button" data-dca-edit="${esc(plan.id)}">修改</button><button type="button" class="text-button" data-dca-toggle="${esc(plan.id)}">${plan.enabled?'停用':'启用'}</button><button type="button" class="text-button" data-dca-delete="${esc(plan.id)}">删除计划</button></div></td></tr>`;
+      plansBox.innerHTML = plans.length ? `<table><thead><tr><th scope="col">基金</th><th scope="col">计划</th><th scope="col">状态</th><th scope="col">下次扣款日</th><th scope="col">操作</th></tr></thead><tbody>${plans.map(plan => {
+        const name = fundDisplayName(plan.code);
+        const ownerLabel = strategyName(plan.strategy || 'core');
+        let cadence = '每个交易日';
+        if (plan.frequency === 'monthly') cadence = `每月 ${plan.anchor} 日`;
+        if (plan.frequency === 'weekly') cadence = `每周${FREQUENCY_ANCHORS.weekly[plan.anchor - 1][1].slice(1)}`;
+        const detail = [name && plan.code, !code && ownerLabel].filter(Boolean).join(' · ');
+        return `<tr><td>${esc(name || plan.code)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${cadence} · ${money(plan.amount)} 元${account.trading_accounts ? `<small>${plan.trading_account ? esc(custodyName(account, plan.trading_account)) : '跟随默认账户'}</small>` : ''}${plan.note ? `<small>${esc(plan.note)}</small>` : ''}</td><td>${plan.enabled ? '启用中' : '已停用'}</td><td>${plan.next_due ? esc(plan.next_due) : '—'}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" aria-controls="dca-installments" aria-expanded="${selectedPlan === plan}" data-dca-history="${esc(plan.id)}">每期记录</button><button type="button" class="text-button" data-dca-edit="${esc(plan.id)}">修改</button><button type="button" class="text-button" data-dca-toggle="${esc(plan.id)}">${plan.enabled ? '停用' : '启用'}</button><button type="button" class="text-button" data-dca-delete="${esc(plan.id)}">删除计划</button></div></td></tr>`;
       }).join('')}</tbody></table>` : '<div class="empty">暂无定投计划。请在基金 App 设定自动扣款后，把计划录到这里。</div>';
-      plansBox.querySelectorAll('[data-dca-edit]').forEach(button=>button.onclick=()=>{
-        const plan=plans.find(row=>row.id===button.dataset.dcaEdit);
+      plansBox.querySelectorAll('[data-dca-edit]').forEach(button => button.onclick = () => {
+        const plan = plans.find(row => row.id === button.dataset.dcaEdit);
         if (plan) editPlan(plan);
       });
-      plansBox.querySelectorAll('[data-dca-toggle]').forEach(button=>button.onclick=()=>{
-        const plan=plans.find(row=>row.id===button.dataset.dcaToggle);
+      plansBox.querySelectorAll('[data-dca-toggle]').forEach(button => button.onclick = () => {
+        const plan = plans.find(row => row.id === button.dataset.dcaToggle);
         if (!plan) return;
-        changePlan('/api/etf/dca/save', {...plan, enabled:!plan.enabled},
-          plan.enabled?'定投计划已停用':'定投计划已启用', {keepOpen:true});
+        changePlan('/api/etf/dca/save', {...plan, enabled: !plan.enabled},
+          plan.enabled ? '定投计划已停用' : '定投计划已启用', {keepOpen: true});
       });
-      plansBox.querySelectorAll('[data-dca-delete]').forEach(button=>button.onclick=()=>{
+      plansBox.querySelectorAll('[data-dca-delete]').forEach(button => button.onclick = () => {
         if (window.confirm('删除这个定投计划？删除后将无法从定投管理查看或补记该计划的期次。已有申购仍保留在流水里。')) {
-          changePlan('/api/etf/dca/delete', {id:button.dataset.dcaDelete}, '定投计划已删除', {keepOpen:true});
+          changePlan('/api/etf/dca/delete', {id: button.dataset.dcaDelete}, '定投计划已删除', {keepOpen: true});
         }
       });
       const historyButtons = [...plansBox.querySelectorAll('[data-dca-history]')];
       for (const button of historyButtons) {
         button.onclick = () => {
-          const plan = plans.find(row=>row.id===button.dataset.dcaHistory);
+          const plan = plans.find(row => row.id === button.dataset.dcaHistory);
           selectedPlan = selectedPlan === plan ? null : plan;
-          for (const item of historyButtons) item.setAttribute('aria-expanded', String(item.dataset.dcaHistory===selectedPlan?.id));
+          for (const item of historyButtons) item.setAttribute('aria-expanded', String(item.dataset.dcaHistory === selectedPlan?.id));
           renderInstallments();
         };
       }
     }
-    let installmentSort = {key:'date', dir:-1};
+    let installmentSort = {key: 'date', dir: -1};
     function renderInstallments() {
       installmentsBox.hidden = !selectedPlan;
       if (!selectedPlan) return;
       const plan = selectedPlan;
-      const statuses = {missing:'未记账', pending:'待确认份额', confirmed:'已确认', voided:'已撤销登记', deleted:'已删除'};
+      const statuses = {missing: '未记账', pending: '待确认份额', confirmed: '已确认', voided: '已撤销登记', deleted: '已删除'};
       const installments = plan.installments || [];
       const rows = sortRows(installments, installmentSort, (row, key) => key === 'date' ? row.due_date : row.amount).map(row => {
         const status = statuses[row.status];
-        const action = row.restoration_terms ? '重新补记' : row.status==='missing' ? '手动补记' : '';
-        const detail = [row.code!==plan.code ? row.code : '', dcaSourceLabel(row.source),
-          row.date && row.date!==row.due_date ? `记账 ${row.date}` : '',
+        const action = row.restoration_terms ? '重新补记' : row.status === 'missing' ? '手动补记' : '';
+        const detail = [row.code !== plan.code ? row.code : '', dcaSourceLabel(row.source),
+          row.date && row.date !== row.due_date ? `记账 ${row.date}` : '',
           row.possible_manual ? '有手动申购待核对' : '', row.reason].filter(Boolean).join(' · ');
         return `<tr><td>${esc(row.due_date)}</td><td class="num">${money(row.amount)}</td><td>${esc(status)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${row.order_id ? `<button type="button" class="text-button" data-dca-order="${esc(row.order_id)}">查看申购</button> ` : ''}${action ? `<button type="button" class="text-button" data-dca-due="${esc(row.due_date)}">${action}</button>` : ''}</td></tr>`;
       }).join('');
       installmentsBox.innerHTML = `<div class="section-heading"><h3 id="dca-installments-title">${esc(fundDisplayName(plan.code) || plan.code)} · 每期记录</h3><span class="subtle">最近 ${esc(account.dca.history_days)} 天</span></div>
-        ${rows ? `<div class="table-wrap dca-history-table"><table><thead><tr>${sortTh('扣款日','date',installmentSort)}${sortTh('金额 / 元','amount',installmentSort,true)}<th scope="col">记账状态</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="subtle">这段时间暂无到期记录。</p>'}`;
+        ${rows ? `<div class="table-wrap dca-history-table"><table><thead><tr>${sortTh('扣款日', 'date', installmentSort)}${sortTh('金额 / 元', 'amount', installmentSort, true)}<th scope="col">记账状态</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="subtle">这段时间暂无到期记录。</p>'}`;
       installmentsBox.onclick = event => {
         const button = event.target.closest('[data-sort-key]');
         if (!button) return;
@@ -634,16 +731,16 @@ export function createFundDialogs({
           openFundOrders(button.dataset.dcaOrder);
           document.querySelector('#fund-orders-dialog').addEventListener('close', () => {
             if (dialog.open) openDcaPlans(currentAccount(), strategy, code, plan.id);
-          }, {once:true});
+          }, {once: true});
         };
       }
       for (const button of installmentsBox.querySelectorAll('[data-dca-due]')) {
         button.onclick = () => {
           if (saving) return;
-          const row = plan.installments.find(item=>item.due_date===button.dataset.dcaDue);
+          const row = plan.installments.find(item => item.due_date === button.dataset.dcaDue);
           const terms = {...plan, ...row.restoration_terms};
           openFundTrade(account, 'fund_pending', terms.code, terms.strategy || 'core', null, null, {
-            plan:terms, row,
+            plan: terms, row,
             onSaved: () => {
               openDcaPlans(currentAccount(), strategy, code, plan.id);
               document.querySelector('#status').textContent = '定投已补记';
@@ -652,48 +749,50 @@ export function createFundDialogs({
         };
       }
     }
-    frequencySelect.onchange=fillAnchors;
-    form.elements.namedItem('code').oninput=event=>fillFundName(dialog, session, event.target, nameHint, nameState);
-    document.querySelector('#dca-cancel').onclick=()=>{if(!saving)dialog.close();};
-    dialog.oncancel=event=>{if(saving)event.preventDefault();};
-    async function changePlan(path, payload, message, {keepOpen=false}={}) {
+    frequencySelect.onchange = fillAnchors;
+    form.elements.namedItem('code').oninput = event => fillFundName(dialog, session, event.target, nameHint, nameState);
+    document.querySelector('#dca-cancel').onclick = () => { if (!saving) dialog.close(); };
+    dialog.oncancel = event => { if (saving) event.preventDefault(); };
+    async function changePlan(path, payload, message, {keepOpen = false} = {}) {
       if (saving) return;
-      saving=true;save.disabled=true;fields.disabled=true;error.hidden=true;
+      saving = true; save.disabled = true; fields.disabled = true; error.hidden = true;
       try {
         await accountRequest(path, payload);
       } catch (failure) {
-        error.textContent=failure.message;error.hidden=false;
-        saving=false;fields.disabled=false;save.disabled=false;
+        error.textContent = failure.message; error.hidden = false;
+        saving = false; fields.disabled = false; save.disabled = false;
         return;
       }
       if (!keepOpen) dialog.close();
       try {
         await reloadAccount();
         if (keepOpen) openDcaPlans(currentAccount(), strategy, code, selectedPlan?.id);
-        document.querySelector('#status').textContent=message;
+        document.querySelector('#status').textContent = message;
       } catch {
         dialog.close();
-        document.querySelector('#status').textContent=`${message}，请刷新页面核对。`;
+        document.querySelector('#status').textContent = `${message}，请刷新页面核对。`;
       }
     }
-    form.onsubmit=event=>{
+    form.onsubmit = event => {
       event.preventDefault();
       if (saving || save.hidden || !form.reportValidity()) return;
-      const payload={code:codeInput.value.trim(),
-        strategy:planOwner.value,
-        amount:Number(form.elements.namedItem('amount').value),
-        frequency:frequencySelect.value,
-        note:form.elements.namedItem('note').value.trim(),
-        enabled:editing?.enabled ?? true};
-      if (!anchorSelect.disabled) payload.anchor=Number(anchorSelect.value);
-      if (editing) payload.id=editing.id;
-      if(account.trading_accounts) payload.trading_account=planAccount.value;
-      changePlan('/api/etf/dca/save', payload, editing?'定投计划已保存':'定投计划已添加');
+      const payload = {
+        code: codeInput.value.trim(),
+        strategy: planOwner.value,
+        amount: Number(form.elements.namedItem('amount').value),
+        frequency: frequencySelect.value,
+        note: form.elements.namedItem('note').value.trim(),
+        enabled: editing?.enabled ?? true,
+      };
+      if (!anchorSelect.disabled) payload.anchor = Number(anchorSelect.value);
+      if (editing) payload.id = editing.id;
+      if (account.trading_accounts) payload.trading_account = planAccount.value;
+      changePlan('/api/etf/dca/save', payload, editing ? '定投计划已保存' : '定投计划已添加');
     };
     fillAnchors();
     renderPlans();
     renderInstallments();
-    if (code && plans.length===1) editPlan(plans[0]);
+    if (code && plans.length === 1) editPlan(plans[0]);
     if (!dialog.open) dialog.showModal();
   }
 

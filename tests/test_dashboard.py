@@ -515,3 +515,36 @@ def test_handler_fails_closed_without_configured_password(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dashboard_app_isolates_state_without_module_globals(tmp_path, monkeypatch):
+    from src.portfolio_ledger import PortfolioLedger
+
+    PortfolioLedger.initialize(
+        tmp_path / "data" / "etf_account.json",
+        asof="2025-01-02",
+        cash=1000,
+        positions=[dict(code="510300", count=100, price=3, strategy="core")],
+    )
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "etf_rotation_advice_20250102.md").write_text("# 动量日报", encoding="utf-8")
+
+    monkeypatch.setenv("TRADE_DASHBOARD_PASSWORD", "app-secret")
+    monkeypatch.delenv("TRADE_DASHBOARD_TAILSCALE_LOGIN", raising=False)
+    app = dashboard.DashboardApp(root=tmp_path, auth_delay=0)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        headers = {"Authorization": basic("trader", "app-secret")}
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=headers)) as resp:
+            overview = json.load(resp)
+        assert overview["accounts"][0]["cash"] == 1000
+        with urllib.request.urlopen(urllib.request.Request(base + "/assets/ui-core.js", headers=headers)) as resp:
+            assert b"sortRows" in resp.read()
+        with urllib.request.urlopen(urllib.request.Request(base + "/report/etf_rotation_advice_20250102.md", headers=headers)) as resp:
+            assert "动量日报" in resp.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()

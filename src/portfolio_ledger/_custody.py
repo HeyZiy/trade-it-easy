@@ -91,6 +91,112 @@ def prepare_custody(
         event["trading_account"] = account
 
 
+def reserved_redemption_shares(
+    view: dict[str, Any],
+    owner: str | None,
+    code: str | None,
+    trading_account: str = UNKNOWN,
+    *,
+    exclude_pending_id: str | None = None,
+) -> Decimal:
+    """Total share quantity currently reserved by pending Redemption Orders."""
+    return sum(
+        (
+            Decimal(str(row["qty"]))
+            for order_id, row in view["fund_redeem_pending"].items()
+            if order_id != exclude_pending_id
+            and (row["strategy"], row["code"], row.get("trading_account", UNKNOWN))
+            == (owner, code, trading_account)
+        ),
+        Decimal(0),
+    )
+
+
+def custody_selection_context(
+    view: dict[str, Any],
+    settings: dict[str, Any] | None,
+    *,
+    side: str,
+    kind: str,
+    code: str,
+    strategy: str,
+    current_account: str | None = None,
+    edit_account: str | None = None,
+    locked: bool = False,
+) -> dict[str, Any]:
+    """Resolve permitted Custody Accounts, balances, and default selection for UI/preview."""
+    visible = bool(settings and side and side != "cash_transfer")
+    if not visible:
+        return {
+            "visible": False,
+            "locked": False,
+            "options": [],
+            "selected": "",
+            "selected_qty": 0.0,
+            "selected_cash": 0.0,
+            "target_options": [],
+        }
+    accounts = settings.get("accounts", {})
+    outgoing = side in ("sell", "assign", "fund_redeem", "fund_redeem_pending")
+    cash_op = side in ("deposit", "withdraw", "dividend")
+    held_by_acc = {
+        row["account"]: row["qty"]
+        for row in view["custody_positions"]
+        if (row["kind"], row["strategy"], row["code"]) == (kind, strategy, code)
+    }
+    if side == "cash_adjust":
+        ids = list(accounts)
+    elif outgoing:
+        ids = list(held_by_acc)
+    else:
+        ids = [acc_id for acc_id, row in accounts.items() if cash_op or row["channel"] == kind]
+    is_locked = bool(locked or side == "fund_confirm")
+    if edit_account and (edit_account == UNKNOWN or is_locked) and edit_account not in ids:
+        ids.append(edit_account)
+    options = [
+        {
+            "id": acc_id,
+            "name": accounts.get(acc_id, {}).get("name", "待归属"),
+            "qty": held_by_acc.get(acc_id, 0.0),
+            "cash": view["custody_cash"].get(acc_id, 0.0),
+        }
+        for acc_id in ids
+    ]
+    if current_account is not None and current_account in ids:
+        selected = current_account
+    else:
+        preferred = edit_account or (
+            None
+            if outgoing or cash_op or side == "custody_transfer"
+            else (settings["products"].get(f"{kind}:{code}") or settings["defaults"].get(kind))
+        )
+        if preferred and preferred in ids:
+            selected = preferred
+        elif len(ids) == 1:
+            selected = ids[0]
+        else:
+            selected = ""
+    selected_row = next((opt for opt in options if opt["id"] == selected), None)
+    target_options = (
+        [
+            {"id": acc_id, "name": row["name"]}
+            for acc_id, row in accounts.items()
+            if acc_id != selected and (kind == "cash" or row["channel"] == kind)
+        ]
+        if side == "custody_transfer"
+        else []
+    )
+    return {
+        "visible": True,
+        "locked": is_locked,
+        "options": options,
+        "selected": selected,
+        "selected_qty": selected_row["qty"] if selected_row else 0.0,
+        "selected_cash": selected_row["cash"] if selected_row else 0.0,
+        "target_options": target_options,
+    }
+
+
 def check_redemption_capacity(event: dict[str, Any], view: dict[str, Any]) -> None:
     """Ensure pending Redemption Orders do not overspend Custody Account shares."""
     owner = event.get("from_strategy", event.get("strategy"))
@@ -103,11 +209,8 @@ def check_redemption_capacity(event: dict[str, Any], view: dict[str, Any]) -> No
         ),
         0,
     )
-    reserved = sum(
-        Decimal(str(row["qty"]))
-        for order_id, row in view["fund_redeem_pending"].items()
-        if order_id != event.get("pending_id")
-        and (row["strategy"], row["code"], row.get("trading_account", UNKNOWN)) == (owner, event["code"], account)
+    reserved = reserved_redemption_shares(
+        view, owner, event["code"], account, exclude_pending_id=event.get("pending_id")
     )
     if reserved and Decimal(str(event["qty"])) + reserved > Decimal(str(held)):
         raise ValueError("已预登记的赎回占用份额，本次操作超过可用份额")

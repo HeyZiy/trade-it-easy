@@ -1,8 +1,8 @@
-import { esc, accountRequest } from './common.js';
+import { esc, accountRequest, sortTh, nextSort, sortRows } from './ui-core.js';
 import { money, fundShares, dcaSourceLabel } from './dashboard-format.js';
 import { custodyName } from './trading-accounts.js';
 
-import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 
 export function createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid}) {
   const filters = {code:'', status:'active', sort:{key:'date', dir:-1}};

@@ -1,4 +1,4 @@
-import { esc, accountRequest } from './common.js';
+import { esc, accountRequest } from './ui-core.js';
 
 import { valuationLabel } from './dashboard-format.js';
 

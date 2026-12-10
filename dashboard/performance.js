@@ -1,4 +1,4 @@
-import { esc, finite } from './common.js';
+import { esc, finite } from './ui-core.js';
 
 import { accountName, signed, percent, excess, timestamp, reportDate } from './dashboard-format.js';
 

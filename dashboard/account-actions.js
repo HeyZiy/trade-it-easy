@@ -1,4 +1,4 @@
-import { esc, finite, accountRequest } from './common.js';
+import { esc, finite, accountRequest } from './ui-core.js';
 
 import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel } from './dashboard-format.js';
 

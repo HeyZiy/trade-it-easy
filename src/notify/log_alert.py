@@ -55,6 +55,7 @@ class LogAlertHandler(logging.Handler):
         max_per_window: int = 10,
         window_s: float = 60,
         queue_timeout_s: float = 0.5,
+        notifier=None,
     ):
         super().__init__(level=level)
         self._dedupe_window = dedupe_window_s
@@ -71,7 +72,7 @@ class LogAlertHandler(logging.Handler):
             target=self._run, daemon=True, name="log-alert"
         )
         self._worker.start()
-        self._notifier = None
+        self._notifier = notifier
         atexit.register(self.close)
 
     def emit(self, record: logging.LogRecord) -> None:

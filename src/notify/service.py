@@ -1,30 +1,27 @@
 # -*- coding: utf-8 -*-
-"""
-===================================
-A股自选股智能分析系统 - 通知层
-===================================
+"""通知分发服务：基于通道适配器组合，统一分发 Email 与 Feishu。"""
 
-职责：
-1. 汇总分析结果生成日报
-2. 支持 Markdown 格式输出
-3. 多渠道推送（自动识别）：
-   - 企业微信 Webhook
-   - 飞书 Webhook
-   - Telegram Bot
-   - 邮件 SMTP
-   - Pushover（手机/桌面推送）
-"""
+from __future__ import annotations
+
 import json
 import logging
+from typing import Any, Callable, List, Optional, Protocol, Sequence
+
 import requests
-from datetime import datetime
-from enum import Enum
-from typing import List, Optional
 
 from src.config import get_config
-from src.notify.email import EmailSender
+from src.notify.email import EmailChannel
+from src.notify.formatters import format_feishu_elements
 
 logger = logging.getLogger(__name__)
+
+
+class NotificationChannel(Protocol):
+    """通知通道适配器协议。"""
+
+    name: str
+
+    def send(self, content: str) -> bool: ...
 
 
 def _feishu_card(elements: List[dict]) -> dict:
@@ -45,8 +42,6 @@ def _feishu_fragment(element: dict, lines: list) -> dict:
 
 def _feishu_cards(content: str, max_bytes: int) -> List[dict]:
     """按完整行拆卡，表格续片保留列定义；单行超预算时整行放行。"""
-    from src.notify.formatters import format_feishu_elements
-
     cards = []
     pending_elements = []
     for element in format_feishu_elements(content):
@@ -79,201 +74,114 @@ def _feishu_cards(content: str, max_bytes: int) -> List[dict]:
     return cards
 
 
-class NotificationChannel(Enum):
-    """通知渠道类型"""
-    WECHAT = "wechat"      # 企业微信
-    FEISHU = "feishu"      # 飞书
-    TELEGRAM = "telegram"  # Telegram
-    EMAIL = "email"        # 邮件
-    PUSHOVER = "pushover"  # Pushover（手机/桌面推送）
-    PUSHPLUS = "pushplus"  # PushPlus（国内推送服务）
-    SERVERCHAN3 = "serverchan3"  # Server酱3（手机APP推送服务）
-    CUSTOM = "custom"      # 自定义 Webhook
-    DISCORD = "discord"    # Discord 机器人 (Bot)
-    ASTRBOT = "astrbot"
-    UNKNOWN = "unknown"    # 未知
+class FeishuChannel:
+    """飞书群机器人 Webhook 交互卡片通道适配器。"""
+
+    name = "飞书"
+
+    def __init__(
+        self,
+        webhook_url: Optional[str],
+        *,
+        max_bytes: int = 20000,
+        post: Optional[Callable[..., Any]] = None,
+        timeout: float = 15,
+    ) -> None:
+        self._webhook_url = (webhook_url or "").strip()
+        self._max_bytes = max(1, int(max_bytes or 20000))
+        self._post = post or requests.post
+        self._timeout = timeout
+
+    @classmethod
+    def from_config(cls, config) -> Optional["FeishuChannel"]:
+        """若已配置飞书 Webhook 则构造适配器，否则返回 None。"""
+        url = (getattr(config, "feishu_webhook_url", None) or "").strip()
+        if not url:
+            return None
+        max_bytes = int(getattr(config, "feishu_max_bytes", 20000) or 20000)
+        return cls(url, max_bytes=max_bytes)
+
+    def send(self, content: str) -> bool:
+        """按分片预算推送交互卡片；Webhook 为空时立即失败返回。"""
+        if not self._webhook_url:
+            logger.error("飞书 Webhook 未配置（FEISHU_WEBHOOK_URL 为空），无法推送")
+            return False
+
+        try:
+            cards = _feishu_cards(content, self._max_bytes)
+        except Exception as e:
+            logger.error(f"飞书推送异常: {e}")
+            return False
+
+        ok = True
+        for idx, payload in enumerate(cards, 1):
+            try:
+                resp = self._post(self._webhook_url, json=payload, timeout=self._timeout)
+                data = resp.json()
+            except Exception as e:
+                logger.error(f"飞书推送请求失败({idx}/{len(cards)}): {e}")
+                ok = False
+                continue
+            if data.get("code", 0) != 0:
+                logger.error(f"飞书推送失败({idx}/{len(cards)}): {data}")
+                ok = False
+            else:
+                logger.info(f"飞书推送成功({idx}/{len(cards)})")
+        return ok
 
 
-class ChannelDetector:
-    """
-    渠道检测器 - 简化版
-    
-    根据配置直接判断渠道类型（无需 URL 解析）
-    """
-    
-    @staticmethod
-    def get_channel_name(channel: NotificationChannel) -> str:
-        """获取渠道中文名称"""
-        names = {
-            NotificationChannel.WECHAT: "企业微信",
-            NotificationChannel.FEISHU: "飞书",
-            NotificationChannel.TELEGRAM: "Telegram",
-            NotificationChannel.EMAIL: "邮件",
-            NotificationChannel.PUSHOVER: "Pushover",
-            NotificationChannel.PUSHPLUS: "PushPlus",
-            NotificationChannel.SERVERCHAN3: "Server酱3",
-            NotificationChannel.CUSTOM: "自定义Webhook",
-            NotificationChannel.DISCORD: "Discord机器人",
-            NotificationChannel.ASTRBOT: "ASTRBOT机器人",
-            NotificationChannel.UNKNOWN: "未知渠道",
-        }
-        return names.get(channel, "未知渠道")
+def _build_channels(config) -> List[NotificationChannel]:
+    channels: List[NotificationChannel] = []
+    for factory in (EmailChannel.from_config, FeishuChannel.from_config):
+        channel = factory(config)
+        if channel is not None:
+            channels.append(channel)
+    return channels
 
 
-class NotificationService(EmailSender):
-    """
-    通知服务
-    
-    职责：
-    1. 生成 Markdown 格式的分析日报
-    2. 向所有已配置的渠道推送消息（多渠道并发）
-    3. 支持本地保存日报
-    
-    支持的渠道：
-    - 企业微信 Webhook
-    - 飞书 Webhook
-    - Telegram Bot
-    - 邮件 SMTP
-    - Pushover（手机/桌面推送）
-    
-    注意：所有已配置的渠道都会收到推送
-    """
-    
-    def __init__(self):
-        """
-        初始化通知服务
-        
-        只初始化邮件发送功能
-        """
-        config = get_config()
+class NotificationService:
+    """统一通知服务：组合所有已配置通道适配器，逐一容错投递。"""
 
-        # 仅分析结果摘要（Issue #262）：true 时只推送汇总，不含个股详情
+    def __init__(
+        self,
+        *,
+        channels: Optional[Sequence[NotificationChannel]] = None,
+        config: Any = None,
+    ) -> None:
+        if channels is not None:
+            self._channels: List[NotificationChannel] = list(channels)
+        else:
+            cfg = config if config is not None else get_config()
+            self._channels = _build_channels(cfg)
 
-
-        # 只初始化邮件渠道
-        EmailSender.__init__(self, config)
-
-        # 检测所有已配置的渠道
-        self._available_channels = self._detect_all_channels()
-        if not self._available_channels:
+        if not self._channels:
             logger.error("未配置有效的通知渠道，将不发送推送通知")
         else:
-            channel_names = [ChannelDetector.get_channel_name(ch) for ch in self._available_channels]
-            logger.info(f"已配置 {len(channel_names)} 个通知渠道：{', '.join(channel_names)}")
-
-    def _detect_all_channels(self) -> List[NotificationChannel]:
-        """
-        检测所有已配置的渠道
-
-        Returns:
-            已配置的渠道列表
-        """
-        channels = []
-
-        # 邮件
-        if self._is_email_configured():
-            channels.append(NotificationChannel.EMAIL)
-
-        # 飞书群机器人 Webhook（FEISHU_WEBHOOK_URL）
-        try:
-            cfg = get_config()
-            if getattr(cfg, 'feishu_webhook_url', None):
-                channels.append(NotificationChannel.FEISHU)
-        except Exception:
-            pass
-
-        return channels
+            names = [channel.name for channel in self._channels]
+            logger.info(f"已配置 {len(names)} 个通知渠道：{', '.join(names)}")
 
     def is_available(self) -> bool:
-        """检查通知服务是否可用（至少有一个渠道）"""
-        return len(self._available_channels) > 0
-    
+        """至少存在一个可用通道时返回 True。"""
+        return bool(self._channels)
 
-
-    def send(
-        self,
-        content: str,
-        email_stock_codes: Optional[List[str]] = None,
-        email_send_to_all: bool = False
-    ) -> bool:
-        """
-        统一发送接口 - 只向邮件渠道发送
-
-        Args:
-            content: 消息内容（Markdown 格式）
-            email_stock_codes: 股票代码列表（可选，用于邮件渠道路由到对应分组邮箱，Issue #268）
-            email_send_to_all: 邮件是否发往所有配置邮箱（用于大盘复盘等无股票归属的内容）
-
-        Returns:
-            是否发送成功
-        """
-        if not self._available_channels:
+    def send(self, content: str) -> bool:
+        """向所有已配置通道发送通知；任一通道成功即返回 True。"""
+        if not self._channels:
             logger.warning("通知服务不可用，跳过推送")
             return False
 
         success_count = 0
         fail_count = 0
-
-        for channel in self._available_channels:
-            channel_name = ChannelDetector.get_channel_name(channel)
+        for channel in self._channels:
             try:
-                if channel == NotificationChannel.EMAIL:
-                    receivers = None
-                    if email_send_to_all and self._stock_email_groups:
-                        receivers = self.get_all_email_receivers()
-                    elif email_stock_codes and self._stock_email_groups:
-                        receivers = self.get_receivers_for_stocks(email_stock_codes)
-                    result = self.send_to_email(content, receivers=receivers)
-                elif channel == NotificationChannel.FEISHU:
-                    result = self._send_feishu(content)
-                else:
-                    logger.warning(f"不支持的通知渠道: {channel}")
-                    result = False
-
-                if result:
-                    success_count += 1
-                else:
-                    fail_count += 1
-
+                ok = channel.send(content)
             except Exception as e:
-                logger.error(f"{channel_name} 发送失败: {e}")
+                logger.error(f"{channel.name} 发送失败: {e}")
+                ok = False
+            if ok:
+                success_count += 1
+            else:
                 fail_count += 1
 
         logger.info(f"通知发送完成：成功 {success_count} 个，失败 {fail_count} 个")
         return success_count > 0
-   
-    def _send_feishu(self, content: str) -> bool:
-        """
-        通过飞书群机器人 Webhook 以交互卡片推送报告。
-
-        文本使用 lark_md，表格使用原生 table 组件，按行分片以保留表头。
-        注意：机器人安全设置请选「无需」或「自定义关键词」，勿选「签名校验」（本方法不计算签名）。
-        """
-        try:
-            cfg = get_config()
-            url = getattr(cfg, 'feishu_webhook_url', None)
-            if not url:
-                logger.error("飞书 Webhook 未配置（FEISHU_WEBHOOK_URL 为空），无法推送")
-
-            max_bytes = int(getattr(cfg, 'feishu_max_bytes', 20000) or 20000)
-            cards = _feishu_cards(content, max_bytes)
-
-            ok = True
-            for idx, payload in enumerate(cards, 1):
-                try:
-                    resp = requests.post(url, json=payload, timeout=15)
-                    data = resp.json()
-                except Exception as e:
-                    logger.error(f"飞书推送请求失败({idx}/{len(cards)}): {e}")
-                    ok = False
-                    continue
-                if data.get("code", 0) != 0:
-                    logger.error(f"飞书推送失败({idx}/{len(cards)}): {data}")
-                    ok = False
-                else:
-                    logger.info(f"飞书推送成功({idx}/{len(cards)})")
-            return ok
-        except Exception as e:
-            logger.error(f"飞书推送异常: {e}")
-            return False
-

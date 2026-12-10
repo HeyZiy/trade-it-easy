@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.quality_pool import feeds, screener, signal, state, execution
+from src.quality_pool import execution, feeds, screener, signal
 from test_quality_pool_state import (
     env, _patch_signal_data,
 )
@@ -13,7 +13,7 @@ from test_quality_pool_state import (
 
 def test_missing_values_defer_holding_without_rebalancing_and_recover_next_day(env):
     _patch_signal_data(env)
-    saved = state.empty_state()
+    saved = signal.empty_state()
     original = feeds.fetch_fundamentals
 
     def missing(codes, asof, raw_closes=None, **kwargs):
@@ -35,7 +35,7 @@ def test_missing_values_defer_holding_without_rebalancing_and_recover_next_day(e
 
 def test_quality_failure_adds_exit_and_allows_fresh_entries(env):
     _patch_signal_data(env)
-    saved = state.empty_state()
+    saved = signal.empty_state()
     original = feeds.fetch_fundamentals
 
     def low_roe(codes, asof, raw_closes=None, **kwargs):
@@ -52,7 +52,7 @@ def test_quality_failure_adds_exit_and_allows_fresh_entries(env):
 
 def test_suspended_quality_holding_is_retained(env):
     _patch_signal_data(env)
-    saved = state.empty_state()
+    saved = signal.empty_state()
     original = feeds.fetch_screening_status
 
     def suspended(codes, day):
@@ -67,7 +67,7 @@ def test_suspended_quality_holding_is_retained(env):
     assert '600001' in plan['kept'] and plan['exit_reasons'] == {}
 def test_old_holding_missing_momentum_does_not_pause_round(env):
     _patch_signal_data(env)
-    saved = state.empty_state()
+    saved = signal.empty_state()
     original = feeds.fetch_closes
 
     def missing(codes, asof, rows=253):
