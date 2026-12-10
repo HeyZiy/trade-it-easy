@@ -1812,6 +1812,7 @@ class PortfolioLedger:
                     today=today,
                     config=cfg,
                     allow_book_value=bool(old_event),
+                    historical=bool(old_event and old_event.get("trading_account", UNKNOWN) == UNKNOWN),
                 )
             except ValueError as err:
                 validation_error = str(err)

@@ -36,6 +36,8 @@ export function createEntryDialog({
     let requestId = crypto.randomUUID();
     let saving = false;
     const field = name => form.elements.namedItem(name);
+    field('trading_account').replaceChildren();
+    field('trading_account').value = '';
     field('side').value = 'buy';
     const owners = strategyOptions();
     field('strategy').innerHTML = `<option value="">请选择策略</option>${owners}`;

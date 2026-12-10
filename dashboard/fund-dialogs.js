@@ -291,6 +291,8 @@ export function createFundDialogs({
     const session = crypto.randomUUID();
     dialog.dataset.session = session;
     form.reset();
+    field('trading_account').replaceChildren();
+    field('trading_account').value = '';
     const owner = field('strategy');
     const fundOwners = ownerViews().filter(acceptsFunds);
     const holders = fundOwners.filter(row => account.strategy_fund_positions?.[row.id]?.[code]?.qty > 0);
@@ -311,7 +313,7 @@ export function createFundDialogs({
       ? (installment.row.possible_manual ? '账本已有同日同额的手动申购。请核对基金 App，确认这笔扣款尚未登记后再补记。' : '请先核对基金 App 的实际扣款。扣款计入在途资金，之后按公布净值确认份额。')
       : pending
       ? '扣款计入在途资金。每日更新或刷新估值时查到买入日净值，就会自动确认份额。'
-      : confirming ? '可更正份额或买入日；修改买入日后可点「查该日净值」并按需重算份额。' : reminder
+      : confirming ? '仅改买入日时无需重算份额，保留原份额与原交易账户即可；如确需重算份额，请先核对后续划转或赎回。' : reminder
       ? `由预约卖出转入赎回（买入 ${reminder.buy_date} · 目标满 ${reminder.target_days} 天）；保存后将自动完结该预约提醒。`
       : registerRedemption
       ? '填了赎回费率后，查到净值日公布净值即自动扣份额并入账成可用现金；费率未知可留空，事后补记实收。'
@@ -1062,7 +1064,8 @@ export function createFundDialogs({
         const statusNote = result.ready_now
           ? `当前已达标（若今日/最近交易日卖出，确认时满 ${result.holding_days_if_sold_now} 天）`
           : `距可卖日还有 ${result.days_until_sell} 天`;
-        preview.textContent = `确认日 ${result.confirm_date} · 满 ${result.target_days} 天最早可卖 ${result.sell_date}（15:00 前提交 → ${result.redeem_confirm_date} 确认，计 ${result.holding_days_on_sell} 天）· ${statusNote}`;
+        const fallbackNote = result.calendar_fallback ? ' · 未公布日历区间按周一~周五估算' : '';
+        preview.textContent = `确认日 ${result.confirm_date} · 满 ${result.target_days} 天最早可卖 ${result.sell_date}（15:00 前提交 → ${result.redeem_confirm_date} 确认，计 ${result.holding_days_on_sell} 天）· ${statusNote}${fallbackNote}`;
       } catch (failure) {
         if (mySeq === seq && dialog.open && dialog.dataset.session === session) {
           preview.textContent = failure.message;

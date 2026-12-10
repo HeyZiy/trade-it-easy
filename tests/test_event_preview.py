@@ -246,3 +246,93 @@ def test_http_event_preview_endpoint_returns_fee_and_validation(preview_ledger, 
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_edit_preview_pre_custody_event_after_holding_transfer(tmp_path):
+    """Pre-custody events retain unlocated cash during edit preview even after moving holdings/cash to core."""
+    path = tmp_path / "etf_account.json"
+    adapters = build_production_adapters(path, clock=FixedClock(date.fromisoformat(DAY)), calendar=WeekdayCalendar())
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-02",
+        cash=5000.0,
+        cash_allocations={"holding_area": 5000.0},
+        positions=[{"code": "510300", "count": 100, "price": 1.0, "strategy": "core"}],
+        adapters=adapters,
+    )
+    rev = ledger.snapshot().revision
+    fund_ev = ledger.apply(
+        RecordEvent(
+            dict(date="2025-01-03", side="fund_buy", strategy="holding_area", code="000001", qty=1000, nav=1.0, amount=1000, nav_date="2025-01-03"),
+            request_id=str(uuid4()),
+            revision=rev,
+        )
+    )
+    buy_ev = ledger.apply(
+        RecordEvent(
+            dict(date="2025-01-03", side="buy", strategy="holding_area", code="510300", qty=100, price=2.0, fee=0.0),
+            request_id=str(uuid4()),
+            revision=ledger.snapshot().revision,
+        )
+    )
+    ledger.apply(
+        RecordEvent(
+            dict(date=DAY, side="assign", from_strategy="holding_area", strategy="core", kind="fund", code="000001", qty=1000),
+            request_id=str(uuid4()),
+            revision=ledger.snapshot().revision,
+        )
+    )
+    ledger.apply(
+        RecordEvent(
+            dict(date=DAY, side="cash_transfer", from_strategy="holding_area", strategy="core", amount=3800.0),
+            request_id=str(uuid4()),
+            revision=ledger.snapshot().revision,
+        )
+    )
+
+    cp = portfolio_config.path_for(path)
+    cfg = portfolio_config.load(cp)
+    cfg["trading_accounts"] = deepcopy(CUSTODY_TEMPLATE)
+    portfolio_config.save_config(cp, cfg, portfolio_config.current_revision(cp))
+    latest_rev = ledger.snapshot().revision
+
+    fund_preview = ledger.preview(
+        EventPreviewQuery(
+            event_id=fund_ev["id"],
+            payload={
+                "side": "fund_buy",
+                "strategy": "holding_area",
+                "code": "000001",
+                "date": "2025-01-03",
+                "qty": 1000,
+                "nav": 1.0,
+                "amount": 1000,
+                "nav_date": "2025-01-02",
+                "_origin_trading_account": "unlocated",
+            },
+            revision=latest_rev,
+        )
+    )
+    assert fund_preview["valid"] is True
+    assert fund_preview["custody"]["selected"] == "unlocated"
+    assert fund_preview["custody"]["selected_cash"] == 5000.0
+
+    buy_preview = ledger.preview(
+        EventPreviewQuery(
+            event_id=buy_ev["id"],
+            payload={
+                "side": "buy",
+                "strategy": "holding_area",
+                "code": "510300",
+                "date": "2025-01-03",
+                "qty": 100,
+                "price": 2.0,
+                "fee": 0.0,
+                "trading_account": "unlocated",
+            },
+            revision=latest_rev,
+        )
+    )
+    assert buy_preview["valid"] is True
+    assert buy_preview["custody"]["selected"] == "unlocated"
+    assert buy_preview["custody"]["selected_cash"] == 4000.0

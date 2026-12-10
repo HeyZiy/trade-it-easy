@@ -33,6 +33,16 @@ def _next_weekdays(day: date, count: int) -> list[date]:
     return days
 
 
+def _weekdays_between(start: date, end: date) -> list[date]:
+    days: list[date] = []
+    cursor = start
+    while cursor <= end:
+        if cursor.weekday() < 5:
+            days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
+
+
 def effective_trade_day(day: date, calendar: TradingCalendar) -> date:
     """Return the first trading day on or after `day`."""
     days = calendar.trading_dates(day, day + timedelta(days=30))
@@ -48,7 +58,8 @@ def nth_trading_day_after(day: date, offset: int, calendar: TradingCalendar) -> 
     days = calendar.trading_dates(day + timedelta(days=1), day + timedelta(days=max(30, offset * 7 + 30)))
     if len(days) >= offset:
         return days[offset - 1]
-    return _next_weekdays(day + timedelta(days=1), offset)[-1]
+    tail_start = (days[-1] if days else day) + timedelta(days=1)
+    return _next_weekdays(tail_start, offset - len(days))[-1]
 
 
 def confirm_date_for(buy_date: date, confirm_lag: int, calendar: TradingCalendar) -> date:
@@ -88,10 +99,15 @@ def project_sell_date(
         confirm_dt = confirm_date_for(buy_dt, confirm_lag, calendar)
 
     min_redeem_confirm = confirm_dt + timedelta(days=target_days)
-    search_end = confirm_dt + timedelta(days=target_days + 45)
-    candidates = calendar.trading_dates(confirm_dt, search_end)
-    if not candidates:
-        candidates = _next_weekdays(confirm_dt, target_days + 30)
+    search_end = min_redeem_confirm + timedelta(days=30)
+    candidates = list(calendar.trading_dates(confirm_dt, search_end))
+    probe_start = (candidates[-1] + timedelta(days=1)) if candidates else confirm_dt
+    if not candidates or (
+        candidates[-1] < search_end
+        and not calendar.trading_dates(probe_start, search_end + timedelta(days=30))
+    ):
+        # Extend beyond the published calendar horizon with Mon-Fri weekdays.
+        candidates.extend(_weekdays_between(probe_start, search_end))
 
     sell_dt = None
     redeem_confirm_dt = None
@@ -102,8 +118,21 @@ def project_sell_date(
             redeem_confirm_dt = rc
             break
     if sell_dt is None or redeem_confirm_dt is None:
-        sell_dt = candidates[-1]
-        redeem_confirm_dt = nth_trading_day_after(sell_dt, eff_redeem_lag, calendar)
+        cursor = (candidates[-1] if candidates else min_redeem_confirm) + timedelta(days=1)
+        for _ in range(90):
+            if cursor.weekday() < 5:
+                rc = nth_trading_day_after(cursor, eff_redeem_lag, calendar)
+                if rc >= min_redeem_confirm:
+                    sell_dt = cursor
+                    redeem_confirm_dt = rc
+                    break
+            cursor += timedelta(days=1)
+    assert sell_dt is not None and redeem_confirm_dt is not None
+    calendar_fallback = (
+        (confirm_date_override is None and not calendar.trading_dates(confirm_dt, confirm_dt))
+        or not calendar.trading_dates(sell_dt, sell_dt)
+        or not calendar.trading_dates(redeem_confirm_dt, redeem_confirm_dt)
+    )
 
     result: dict[str, Any] = {
         "buy_date": buy_dt.isoformat(),
@@ -114,6 +143,7 @@ def project_sell_date(
         "sell_date": sell_dt.isoformat(),
         "redeem_confirm_date": redeem_confirm_dt.isoformat(),
         "holding_days_on_sell": (redeem_confirm_dt - confirm_dt).days,
+        "calendar_fallback": calendar_fallback,
     }
     if today is not None:
         next_submit = effective_trade_day(today, calendar)

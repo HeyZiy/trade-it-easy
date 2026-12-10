@@ -118,6 +118,27 @@ def test_project_sell_date_handles_weekends_holidays_and_qdii():
         "2026-10-08", "2026-10-14", "2026-10-15"
     )
 
+
+def test_project_sell_date_extends_beyond_calendar_horizon():
+    class _HorizonCalendar(WeekdayCalendar):
+        def trading_dates(self, start: date, end: date) -> list[date]:
+            return [d for d in super().trading_dates(start, end) if d <= date(2026, 12, 31)]
+
+    cal = _HorizonCalendar()
+    proj = project_sell_date("2026-07-03", 180, confirm_lag=1, calendar=cal, today=date(2026, 12, 10))
+    assert proj["confirm_date"] == "2026-07-06"
+    assert proj["sell_date"] == "2027-01-01"
+    assert proj["redeem_confirm_date"] == "2027-01-04"
+    assert proj["holding_days_on_sell"] == 182
+    assert proj["calendar_fallback"] is True
+
+    proj_t2 = project_sell_date("2026-07-03", 180, confirm_lag=2, calendar=cal)
+    assert proj_t2["confirm_date"] == "2026-07-07"
+    assert proj_t2["sell_date"] == "2026-12-31"
+    assert proj_t2["redeem_confirm_date"] == "2027-01-04"
+    assert proj_t2["holding_days_on_sell"] == 181
+    assert proj_t2["calendar_fallback"] is True
+
     # QDII T+2 confirmation
     qdii = project_sell_date("2026-12-07", 7, confirm_lag=2, calendar=cal)
     assert (qdii["confirm_date"], qdii["sell_date"], qdii["redeem_confirm_date"]) == (
