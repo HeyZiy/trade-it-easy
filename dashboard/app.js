@@ -45,18 +45,18 @@ const {openCashAdjust, openCustodyMove} = createCustodyDialogs({strategyName, re
 const openEntry = createEntryDialog({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt,
 });
-const {pendingFundSection, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans} = createFundDialogs({
+const {pendingFundSection, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans, openSellReminder} = createFundDialogs({
   currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt,
   openFundOrders: id => fundOrders.open(id),
 });
-const fundOrders = createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid});
+const fundOrders = createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid, openSellReminder});
 const portfolio = createPortfolioView({
   currentAccount, ownerViews, strategyName, fundDisplayName, pendingFundSection,
   recordSection: records.recordSection, recordsExpanded: records.recordsExpanded, receiptText: records.receiptText,
 });
 const {bindAccountActions} = createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
-  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
+  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans, openSellReminder,
   openFundOrders: fundOrders.open, bindRecords: records.bindRecords, bindReconciliation: portfolio.bindReconciliation,
 });
 const {updateQuoteControls, scheduleQuotePoll, refreshQuotes} = createQuoteRefresh({

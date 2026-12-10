@@ -30,6 +30,15 @@ from src.portfolio_ledger._dca import (
     subscription_fees,
 )
 from src.portfolio_ledger._ports import ConfigSnapshot, LedgerAdapters, build_production_adapters
+from src.portfolio_ledger._reminders import (
+    active_reminders_view,
+    collect_due_reminders,
+    compute_fund_lots,
+    delete_reminder_in_state,
+    mark_reminder_executed,
+    project_sell_date,
+    save_reminder_in_state,
+)
 from src.portfolio_ledger._replay import (
     FUND_TRADES,
     _subscription_fee,
@@ -58,8 +67,11 @@ from src.portfolio_ledger._store import (
     plans_path_for,
     read_ledger_raw,
     read_plans_raw,
+    read_reminders_raw,
+    reminders_path_for,
     write_ledger_raw,
     write_plans_raw,
+    write_reminders_raw,
 )
 from src.portfolio_ledger._valuation import (
     close_record,
@@ -129,6 +141,7 @@ class RecordEvent:
     request_id: str | None = None
     revision: str | None = None
     dca: Mapping[str, Any] | None = None
+    reminder_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +183,21 @@ class DismissSuggestion:
 
 
 @dataclass(frozen=True, slots=True)
+class SaveSellReminder:
+    reminder: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteSellReminder:
+    reminder_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class MarkRemindersNotified:
+    updates: Sequence[tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
 class CommitSignal:
     expected_revision: str
     rotation_signal: Any = _UNSET
@@ -185,6 +213,9 @@ LedgerCommand = (
     | SaveDcaPlan
     | DeleteDcaPlan
     | RecordDcaInstallment
+    | SaveSellReminder
+    | DeleteSellReminder
+    | MarkRemindersNotified
     | DismissSuggestion
     | CommitSignal
 )
@@ -223,16 +254,25 @@ class EventPreviewQuery:
     actual_cash: float | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class SellDatePreviewQuery:
+    buy_date: str
+    target_days: int = 7
+    confirm_lag: int = 1
+    confirm_date: str | None = None
+
+
 PreviewQuery = (
     EditContextQuery
     | DeleteSubscriptionPreviewQuery
     | CashRebalancePreviewQuery
     | FundNavQuoteQuery
     | EventPreviewQuery
+    | SellDatePreviewQuery
 )
 
-ReconcileStep = Literal["funds", "dca", "close", "benchmarks", "close_prices"]
-_RECONCILE_ORDER: tuple[ReconcileStep, ...] = ("funds", "dca", "close", "benchmarks", "close_prices")
+ReconcileStep = Literal["funds", "dca", "close", "benchmarks", "close_prices", "reminders"]
+_RECONCILE_ORDER: tuple[ReconcileStep, ...] = ("funds", "dca", "close", "benchmarks", "close_prices", "reminders")
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +352,8 @@ class ReconcileReport:
     benchmark_updated: tuple[str, ...] = ()
     missing_close_codes: tuple[str, ...] = ()
     valuation_date: str | None = None
+    due_reminders: tuple[dict[str, Any], ...] = ()
+    overdue_reminders: tuple[dict[str, Any], ...] = ()
     persisted: bool = True
 
 
@@ -386,7 +428,7 @@ def _edit_location(
         raise ValidationError("在途申购归属迁移流水不可更正")
     if old["side"] == "fund_pending":
         if any(e.get("pending_id") == old["id"] for e in events[index + 1:]):
-            raise ValidationError("申购已确认，请在确认流水中更正份额")
+            raise ValidationError("申购已确认，请在确认流水中更正份额或买入日")
         if any(e.get("voided_pending_id") == old["id"] for e in events[index + 1:]):
             raise ValidationError("申购已撤销，流水不可更正")
     if old["side"] == "fund_void" or payload.get("side") == "fund_void":
@@ -559,6 +601,7 @@ class PortfolioLedger:
         *,
         now: datetime | None = None,
         include_dca: bool = False,
+        include_reminders: bool | None = None,
         fetch_missing_closes: bool = False,
         close_override: dict[str, Any] | None = None,
         config: ConfigSnapshot | dict[str, Any] | None = None,
@@ -692,6 +735,24 @@ class PortfolioLedger:
                 config=cfg,
                 calendar=self.adapters.calendar,
             )
+        load_reminders = include_dca if include_reminders is None else include_reminders
+        if load_reminders:
+            payload["fund_lots"] = compute_fund_lots(
+                state,
+                calendar=self.adapters.calendar,
+                today=day,
+            )
+            reminders_path = reminders_path_for(self.path)
+            try:
+                reminders_state: dict[str, Any] | None = read_reminders_raw(reminders_path)
+            except Exception:
+                logger.warning("预约卖出提醒读取失败，页面隐藏提醒", exc_info=True)
+                reminders_state = None
+            payload["sell_reminders"] = active_reminders_view(
+                reminders_state,
+                today=day,
+                calendar=self.adapters.calendar,
+            )
         return PortfolioValuation(payload=payload, _state=state, _config_snap=config_snap)
 
     def preview(self, query: PreviewQuery, *, config: ConfigSnapshot | dict[str, Any] | None = None) -> dict[str, Any]:
@@ -812,6 +873,16 @@ class PortfolioLedger:
         if isinstance(query, EventPreviewQuery):
             return self._preview_event(query, config_snap=config_snap, today=today)
 
+        if isinstance(query, SellDatePreviewQuery):
+            return project_sell_date(
+                query.buy_date,
+                query.target_days,
+                confirm_lag=query.confirm_lag,
+                confirm_date_override=query.confirm_date,
+                today=today,
+                calendar=self.adapters.calendar,
+            )
+
         raise TypeError(f"Unsupported preview query: {type(query).__name__}")
 
     def apply(self, command: LedgerCommand, *, config: ConfigSnapshot | dict[str, Any] | None = None) -> Any:
@@ -824,11 +895,13 @@ class PortfolioLedger:
             payload = dict(command.payload)
             request_id = command.request_id if command.request_id is not None else payload.get("request_id")
             expected_rev = command.revision if command.revision is not None else payload.get("revision")
+            reminder_id = command.reminder_id if command.reminder_id is not None else payload.pop("reminder_id", None)
             return self._apply_record_event(
                 payload,
                 request_id=request_id,
                 expected_rev=expected_rev,
                 dca=dict(command.dca) if command.dca is not None else None,
+                reminder_id=reminder_id,
                 today=today,
                 config_snap=config_snap,
             )
@@ -856,8 +929,8 @@ class PortfolioLedger:
                     ):
                         raise ValidationError("退回待到账时，请选择未来的预计到账日，或留空暂停结转")
                 if old["side"] == "fund_pending" and is_dca_subscription(old):
-                    if any(payload.get(key) != old[key] for key in ("code", "nav_date")):
-                        raise ValidationError("定投申购的基金和申购净值日期不可更改，请核对原期次")
+                    if payload.get("code") != old["code"]:
+                        raise ValidationError("定投申购的基金不可更改，请核对原期次")
                 state["events"] = replay_edit(
                     state,
                     index,
@@ -945,6 +1018,43 @@ class PortfolioLedger:
                     config_snap=config_snap,
                 )
 
+        if isinstance(command, SaveSellReminder):
+            with locked_bundle(self.path):
+                reminders_path = reminders_path_for(self.path)
+                reminders_state = read_reminders_raw(reminders_path)
+                saved = save_reminder_in_state(
+                    reminders_state,
+                    dict(command.reminder),
+                    config=cfg,
+                    today=today,
+                    now=self.adapters.clock.now(),
+                    calendar=self.adapters.calendar,
+                )
+                write_reminders_raw(reminders_path, reminders_state)
+                return saved
+
+        if isinstance(command, DeleteSellReminder):
+            with locked_bundle(self.path):
+                reminders_path = reminders_path_for(self.path)
+                reminders_state = read_reminders_raw(reminders_path)
+                if delete_reminder_in_state(reminders_state, command.reminder_id):
+                    write_reminders_raw(reminders_path, reminders_state)
+                return None
+
+        if isinstance(command, MarkRemindersNotified):
+            with locked_bundle(self.path):
+                reminders_path = reminders_path_for(self.path)
+                reminders_state = read_reminders_raw(reminders_path)
+                targets = dict(command.updates)
+                dirty = False
+                for row in reminders_state.get("reminders", ()):
+                    if row.get("id") in targets and row.get("last_notified_date") != targets[row["id"]]:
+                        row["last_notified_date"] = targets[row["id"]]
+                        dirty = True
+                if dirty:
+                    write_reminders_raw(reminders_path, reminders_state)
+                return None
+
         if isinstance(command, DismissSuggestion):
             price_day = valuation_day(today, calendar=self.adapters.calendar, now=self.adapters.clock.now())
             with locked_bundle(self.path):
@@ -1006,12 +1116,13 @@ class PortfolioLedger:
         request_id: Any,
         expected_rev: Any,
         dca: dict[str, Any] | None,
+        reminder_id: str | None = None,
         today: date,
         config_snap: ConfigSnapshot,
     ) -> dict[str, Any]:
         with locked_bundle(self.path):
             state = _load_raw(self.path)
-            return self._record_event_in_lock(
+            event = self._record_event_in_lock(
                 state,
                 payload,
                 request_id=request_id,
@@ -1020,6 +1131,12 @@ class PortfolioLedger:
                 today=today,
                 config_snap=config_snap,
             )
+            if reminder_id and event["side"] in {"fund_redeem_pending", "fund_redeem"}:
+                reminders_path = reminders_path_for(self.path)
+                reminders_state = read_reminders_raw(reminders_path)
+                if mark_reminder_executed(reminders_state, str(reminder_id), event_id=event["id"], today=today):
+                    write_reminders_raw(reminders_path, reminders_state)
+            return event
 
     def _record_event_in_lock(
         self,
@@ -1097,6 +1214,8 @@ class PortfolioLedger:
         benchmark_updated: list[str] = []
         missing_closes: list[str] = []
         price_day: str | None = None
+        due_reminders: list[dict[str, Any]] = []
+        overdue_reminders: list[dict[str, Any]] = []
 
         if "funds" in requested and not dry_run:
             funds_result = self._reconcile_funds(through, today=today, config_snap=config_snap)
@@ -1136,6 +1255,23 @@ class PortfolioLedger:
             price_day = valuation_day(today, calendar=self.adapters.calendar, now=active_now)
             missing_closes = self._reconcile_close_prices(today, price_day, config_snap=config_snap)
 
+        if "reminders" in requested:
+            run_day = date.fromisoformat(through) if asof is not None else today
+            with locked_bundle(self.path):
+                state = _load_raw(self.path)
+                reminders_path = reminders_path_for(self.path)
+                reminders_state = read_reminders_raw(reminders_path)
+                view = replay_snapshot(state, through, config=cfg, catalog=self.adapters.catalog)
+                due_reminders, overdue_reminders, rem_dirty = collect_due_reminders(
+                    reminders_state,
+                    view=view,
+                    today=run_day,
+                    calendar=self.adapters.calendar,
+                    mark_notified=False,
+                )
+                if rem_dirty and not dry_run:
+                    write_reminders_raw(reminders_path, reminders_state)
+
         return ReconcileReport(
             funds=funds_result,
             dca_recorded=tuple(dca_recorded),
@@ -1146,6 +1282,8 @@ class PortfolioLedger:
             benchmark_updated=tuple(benchmark_updated),
             missing_close_codes=tuple(missing_closes),
             valuation_date=price_day,
+            due_reminders=tuple(due_reminders),
+            overdue_reminders=tuple(overdue_reminders),
             persisted=not dry_run,
         )
 
@@ -1158,6 +1296,8 @@ class PortfolioLedger:
         pending = replay_snapshot(state, through, config=cfg, catalog=self.adapters.catalog)["fund_pending"]
         sub_marks: dict[tuple[str, str], float] = {}
         for code, buy_day in sorted({(row["code"], row["nav_date"]) for row in pending.values()}):
+            if buy_day > through:
+                continue
             try:
                 mark = self.adapters.fund_navs.latest_nav(code, buy_day)
             except Exception:
@@ -1578,7 +1718,13 @@ class PortfolioLedger:
             if side == "fund_pending" and not account_fee and len(code) == 6 and code.isdigit()
             else None
         )
-        raw_sub_fee = account_fee if account_fee is not None else draft.get("subscription_fee")
+        raw_sub_fee = (
+            account_fee
+            if account_fee is not None
+            else draft.get("subscription_fee")
+            if "subscription_fee" in draft
+            else (old_event or {}).get("subscription_fee")
+        )
         valid_fee = None
         if raw_sub_fee is not None:
             try:

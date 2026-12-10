@@ -23,6 +23,7 @@ from src.portfolio_config import HOLDING_AREA, OWNER_NAMES, STRATEGY_NAMES
 from src.portfolio_ledger import (
     CashRebalancePreviewQuery,
     DeleteDcaPlan,
+    DeleteSellReminder,
     DeleteSubscription,
     DeleteSubscriptionPreviewQuery,
     DismissSuggestion,
@@ -35,6 +36,8 @@ from src.portfolio_ledger import (
     RecordDcaInstallment,
     RecordEvent,
     SaveDcaPlan,
+    SaveSellReminder,
+    SellDatePreviewQuery,
     fund_code,
 )
 from src.trading_calendar import SHANGHAI
@@ -60,6 +63,7 @@ _JSON_RESULT_ENDPOINTS = frozenset({
     "/api/etf/cash/rebalance",
     "/api/etf/fund/nav",
     "/api/etf/fund/names",
+    "/api/etf/fund/sell-date-preview",
     "/api/etf/security/names",
 })
 
@@ -260,6 +264,24 @@ class DashboardApp:
                 raise ValueError("账户已更新，请刷新后重试")
             set_budgets(account_path, body.get("budgets"))
 
+        def _sell_date_preview(account_path, body):
+            if not isinstance(body, dict):
+                raise ValueError("预约计算参数缺失")
+            raw_days = body.get("target_days", 7)
+            raw_lag = body.get("confirm_lag", 1)
+            if isinstance(raw_days, bool) or not isinstance(raw_days, int):
+                raise ValueError("目标持有天数须为整数")
+            if isinstance(raw_lag, bool) or not isinstance(raw_lag, int):
+                raise ValueError("申购确认周期须为 1 或 2")
+            return PortfolioLedger(account_path).preview(
+                SellDatePreviewQuery(
+                    buy_date=str(body.get("buy_date") or "").strip(),
+                    target_days=raw_days,
+                    confirm_lag=raw_lag,
+                    confirm_date=str(body["confirm_date"]).strip() if body.get("confirm_date") else None,
+                )
+            )
+
         return {
             "/api/etf/event": lambda p, body: PortfolioLedger(p).apply(RecordEvent(body)),
             "/api/etf/dismiss": lambda p, body: PortfolioLedger(p).apply(
@@ -310,6 +332,11 @@ class DashboardApp:
                 DeleteDcaPlan(str((body or {}).get("id") or ""))
             ),
             "/api/etf/dca/record": lambda p, body: PortfolioLedger(p).apply(RecordDcaInstallment(body)),
+            "/api/etf/fund/sell-date-preview": _sell_date_preview,
+            "/api/etf/sell-reminders/save": lambda p, body: PortfolioLedger(p).apply(SaveSellReminder(body)),
+            "/api/etf/sell-reminders/delete": lambda p, body: PortfolioLedger(p).apply(
+                DeleteSellReminder(str((body or {}).get("id") or ""))
+            ),
         }
 
     def has_write_handler(self, path: str) -> bool:

@@ -426,6 +426,14 @@ dialog details { margin: 15px 0; color: var(--muted); font-size: 12px; }
 .settings-editor .entry-preview { margin: 14px 0; }
 .settings-editor details { color: var(--muted); font-size: 13px; }
 #config-status:empty { display: none; }
+.sell-day-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.sell-day-chips .text-button { border: 1px solid var(--border); background: #f8faf8; padding: 6px 10px; border-radius: 999px; }
+.sell-day-chips .text-button.is-active { background: var(--green-soft); border-color: var(--green); color: var(--green-deep); font-weight: 650; }
+.reminder-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--green-soft); color: var(--green-deep); }
+.reminder-badge.is-due { background: #fdf3e1; color: #8a5b14; font-weight: 650; }
+#sell-reminder-lots { margin-bottom: 12px; max-height: 220px; overflow-y: auto; }
+#sell-reminder-lots table { min-width: 360px; }
+.sell-lot-selected { background: #f3f8f4; }
 @media (max-width: 740px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .settings-menu { display: flex; flex-wrap: wrap; gap: 4px; }

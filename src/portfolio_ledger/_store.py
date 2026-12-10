@@ -14,6 +14,7 @@ from src.portfolio_ledger._ports import ConfigSnapshot
 FILENAME = "etf_account.json"
 DEFAULT_PATH = Path("data") / FILENAME
 PLANS_FILENAME = "fund_plans.json"
+REMINDERS_FILENAME = "fund_sell_reminders.json"
 REDEMPTION_ORDERS = frozenset({"fund_redeem_pending", "fund_redeem_void", "fund_redeem_reschedule"})
 _TRANSIENT_KEYS = frozenset({"targets", "budgets", "_config", "_config_revision"})
 
@@ -24,6 +25,14 @@ def plans_path_for(ledger_path: Path | str) -> Path:
     if path.name == FILENAME:
         return path.with_name(PLANS_FILENAME)
     return path.with_suffix(".plans.json")
+
+
+def reminders_path_for(ledger_path: Path | str) -> Path:
+    """Resolve the sibling Sell Reminder file path under the same directory."""
+    path = Path(ledger_path)
+    if path.name == FILENAME:
+        return path.with_name(REMINDERS_FILENAME)
+    return path.with_suffix(".reminders.json")
 
 
 def read_ledger_raw(path: Path | str) -> dict[str, Any]:
@@ -56,6 +65,23 @@ def read_plans_raw(plans_path: Path | str) -> dict[str, Any]:
 def write_plans_raw(plans_path: Path | str, state: dict[str, Any]) -> None:
     """Persist DCA Plan JSON atomically."""
     _json_save(plans_path, state)
+
+
+def read_reminders_raw(reminders_path: Path | str) -> dict[str, Any]:
+    """Read sibling Sell Reminder JSON; missing file yields empty reminders."""
+    path = Path(reminders_path)
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"reminders": []}
+    if not isinstance(state, dict) or not isinstance(state.get("reminders"), list):
+        raise ValueError("预约卖出提醒文件损坏，请修复或删除 fund_sell_reminders.json")
+    return state
+
+
+def write_reminders_raw(reminders_path: Path | str, state: dict[str, Any]) -> None:
+    """Persist Sell Reminder JSON atomically."""
+    _json_save(reminders_path, state)
 
 
 @contextmanager

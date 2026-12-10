@@ -289,8 +289,6 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
         return result
     if side == "fund_pending":
         nav_date = validate_day(payload.get("nav_date", ""), today=today)
-        if nav_date > day:
-            raise ValueError("买入日不能晚于记账日")
         fee = _subscription_fee(payload.get("subscription_fee"), amount)
         if net_subscription(amount, fee) <= 0:
             raise ValueError("扣除申购费后的金额不足一分")
@@ -304,10 +302,16 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
     if side in {"fund_buy", "fund_confirm"} and "subscription_fee" in payload:
         result["subscription_fee"] = _subscription_fee(payload["subscription_fee"], amount)
     if side == "fund_confirm" or (side == "fund_buy" and (payload.get("nav") is not None or payload.get("nav_date"))):
-        nav, nav_date = money(payload.get("nav")), validate_day(payload.get("nav_date", ""), today=today)
-        if nav_date > day or nav > 1e8 or round(nav, 8) != nav:
-            raise ValueError("单位净值最多八位小数，净值日期不得晚于记账日")
-        result.update(nav=nav, nav_date=nav_date)
+        if side == "fund_buy" and payload.get("nav") is None:
+            nav_date = validate_day(payload.get("nav_date", ""), today=today)
+            if nav_date > day:
+                raise ValueError("净值日期不得晚于记账日")
+            result["nav_date"] = nav_date
+        else:
+            nav, nav_date = money(payload.get("nav")), validate_day(payload.get("nav_date", ""), today=today)
+            if nav_date > day or nav > 1e8 or round(nav, 8) != nav:
+                raise ValueError("单位净值最多八位小数，净值日期不得晚于记账日")
+            result.update(nav=nav, nav_date=nav_date)
     if side == "fund_confirm":
         if not subscription or any(
             result.get(key) != subscription[key]
@@ -962,10 +966,17 @@ def replay_edit(
     if old["side"] in {"fund_pending", "fund_confirm"} or payload.get("side") in {"fund_pending", "fund_confirm"}:
         if old["side"] != payload.get("side"):
             raise ValueError("不能更改场外申购流水的类型")
+    sync_pending: tuple[str, str] | None = None
     if old["side"] == "fund_confirm":
-        if any(payload.get(key) != old[key] for key in ("date", "code", "amount", "nav", "nav_date", "subscription_fee")):
-            raise ValueError("已确认申购仅可更正份额")
+        if any(payload.get(key) != old.get(key) for key in ("date", "code", "amount")):
+            raise ValueError("已确认申购仅可更正份额、净值与买入日")
+        if "subscription_fee" in payload and payload["subscription_fee"] != old.get("subscription_fee"):
+            raise ValueError("已确认申购不可更改申购费用")
         payload = {**payload, "pending_id": old["pending_id"]}
+        if "subscription_fee" not in payload and "subscription_fee" in old:
+            payload["subscription_fee"] = old["subscription_fee"]
+        if payload.get("nav_date") and payload["nav_date"] != old.get("nav_date"):
+            sync_pending = (old["pending_id"], payload["nav_date"])
     if old.get("receipt_only"):
         if payload.get("pending_id", old["pending_id"]) != old["pending_id"]:
             raise ValueError("更正到账须沿用原赎回登记")
@@ -981,6 +992,7 @@ def replay_edit(
         edit_index=index,
         replacement=payload,
         dca_meta=dca_meta,
+        sync_pending=sync_pending,
         today=today,
         config=config,
         catalog=catalog,
@@ -1005,6 +1017,7 @@ def _replay_correction(
     edit_index: int | None = None,
     replacement: dict[str, Any] | None = None,
     dca_meta: dict[str, Any] | None = None,
+    sync_pending: tuple[str, str] | None = None,
     removed_ids: set[str] | frozenset[str] = frozenset(),
     today: date,
     config: dict[str, Any] | None,
@@ -1017,6 +1030,8 @@ def _replay_correction(
         if stored["id"] in removed_ids:
             changed = True
             continue
+        if sync_pending is not None and stored["id"] == sync_pending[0]:
+            stored = {**stored, "nav_date": validate_day(sync_pending[1], today=today)}
         editing = i == edit_index
         if edit_index is None and not changed:
             replay.apply(stored)

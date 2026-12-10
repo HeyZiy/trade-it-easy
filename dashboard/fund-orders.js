@@ -4,7 +4,7 @@ import { custodyName } from './trading-accounts.js';
 
 
 
-export function createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid}) {
+export function createFundOrders({currentAccount, fundDisplayName, openFundTrade, openFundVoid, openSellReminder}) {
   const filters = {code:'', status:'active', sort:{key:'date', dir:-1}};
   let selectedId;
   const statuses = {active:'有效申购', deleted:'已删除', voided:'已撤销登记', all:'全部'};
@@ -49,14 +49,17 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
         const {row, confirmation, deleted, events} = order;
         const active = state(order)==='active';
         const target = confirmation || account.fund_pending?.[row.id] || row;
-        const status = active ? (confirmation || row.side==='fund_buy' ? '已确认' : '待确认份额') : statuses[state(order)];
+        const lot = active && (confirmation || row.side==='fund_buy')
+          ? (account.fund_lots?.lots || []).find(item => item.lot_id === row.id)
+          : null;
+        const status = active ? (confirmation || row.side==='fund_buy' ? (lot ? `已确认 · 持有 ${lot.held_days} 天` : '已确认') : '待确认份额') : statuses[state(order)];
         const source = dcaSourceLabel(account.dca?.sources?.[row.id]);
         const platform = account.trading_accounts ? custodyName(account,target.trading_account) : '';
         const detail = [...events].sort((a,b)=>a.date.localeCompare(b.date)).map(event => {
           const label = event.kind==='pending' ? '在途归属划转' : event.side==='fund_confirm' ? '确认份额' : event.side==='fund_void' ? '撤销登记' : '登记申购';
           return `<li>${esc(event.date)} · ${label}${event.nav == null ? '' : ` · 单位净值 ${esc(event.nav)}`}</li>`;
         }).join('');
-        return `<tr><td>${esc(day(order))}</td><td>${esc(fundDisplayName(row.code) || row.code)}<small>${esc([row.code,platform].filter(Boolean).join(' · '))}</small></td><td class="num">${money(row.amount)}</td><td class="num">${fundShares(confirmation?.qty ?? row.qty)}</td><td>${status}</td><td>${active ? `<button type="button" class="text-button" data-order-edit="${esc(row.id)}">${confirmation?'更正份额':'修改申购'}</button> <button type="button" class="text-button fund-void-action" data-order-delete="${esc(row.id)}">删除申购</button>` : ''}<details ${selectedId===row.id?'open':''}><summary>流水详情</summary><ul>${source?`<li>${esc(source)}</li>`:''}${detail}${deleted?`<li>${esc(deleted)} · 删除申购</li>`:''}</ul></details></td></tr>`;
+        return `<tr><td>${esc(day(order))}</td><td>${esc(fundDisplayName(row.code) || row.code)}<small>${esc([row.code,platform].filter(Boolean).join(' · '))}</small></td><td class="num">${money(row.amount)}</td><td class="num">${fundShares(confirmation?.qty ?? row.qty)}</td><td>${status}</td><td>${active ? `<button type="button" class="text-button" data-order-edit="${esc(row.id)}">${confirmation?'改买入日/份额':'修改申购'}</button>${lot ? ` <button type="button" class="text-button" data-order-remind="${esc(row.id)}">预约卖出</button>` : ''} <button type="button" class="text-button fund-void-action" data-order-delete="${esc(row.id)}">删除申购</button>` : ''}<details ${selectedId===row.id?'open':''}><summary>流水详情</summary><ul>${source?`<li>${esc(source)}</li>`:''}${detail}${deleted?`<li>${esc(deleted)} · 删除申购</li>`:''}</ul></details></td></tr>`;
       }).join('')}</tbody></table>` : '<p class="empty">暂无符合条件的申购</p>';
     }
     content.querySelector('#fund-orders-code').oninput = event => {filters.code=event.target.value.trim();update();};
@@ -71,12 +74,18 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
         return;
       }
       const edit=event.target.closest('[data-order-edit]');
+      const remind=event.target.closest('[data-order-remind]');
       const remove=event.target.closest('[data-order-delete]');
-      const button=edit || remove;
+      const button=edit || remind || remove;
       if (!button) return;
-      selectedId=edit ? edit.dataset.orderEdit : remove.dataset.orderDelete;
+      selectedId=(edit || remind || remove).dataset[edit ? 'orderEdit' : remind ? 'orderRemind' : 'orderDelete'];
       const order=orders.get(selectedId);
       const target=order.confirmation || order.row;
+      if (remind) {
+        const lot = (account.fund_lots?.lots || []).find(item => item.lot_id === selectedId);
+        if (lot && openSellReminder) openSellReminder(account, lot.code, lot.strategy, {lot});
+        return;
+      }
       button.disabled=true;
       error.hidden=true;
       try {

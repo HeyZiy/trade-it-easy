@@ -4,7 +4,7 @@ import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel 
 
 export function createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
-  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
+  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans, openSellReminder,
   openFundOrders, bindRecords, bindReconciliation,
 }) {
   function closeActionMenus() {
@@ -110,6 +110,23 @@ export function createAccountActions({
     for (const button of document.querySelectorAll('[data-fund-side]')) {
       button.onclick = () => openFundTrade(account, button.dataset.fundSide, button.dataset.code, button.dataset.strategy);
     }
+    for (const button of document.querySelectorAll('[data-fund-remind]')) {
+      button.onclick = () => openSellReminder(account, button.dataset.fundRemind, button.dataset.strategy);
+    }
+    const findReminder = id => (account.sell_reminders || []).find(item => item.id === id);
+    document.querySelectorAll('[data-reminder-redeem]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderRedeem);
+      if (rem) openFundTrade(account, 'fund_redeem', rem.code, rem.strategy, null, null, null, rem);
+    });
+    document.querySelectorAll('[data-reminder-edit]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderEdit);
+      if (rem) openSellReminder(account, rem.code, rem.strategy, {reminder: rem});
+    });
+    document.querySelectorAll('[data-reminder-delete]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderDelete);
+      if (!rem) return;
+      withGuard(button, () => accountRequest('/api/etf/sell-reminders/delete', {id: rem.id}));
+    });
     document.querySelectorAll('[data-open-cash]').forEach(button=>button.onclick=()=>openCashAllocation(account));
     document.querySelectorAll('[data-cash-rebalance]').forEach(button=>button.onclick=()=>openCashAllocation(account,{rebalance:true}));
     document.querySelectorAll('[data-fill]').forEach(button => button.onclick = () => openEntry(account, view.suggestions[Number(button.dataset.fill)], strategy));

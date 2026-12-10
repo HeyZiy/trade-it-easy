@@ -127,6 +127,41 @@
         <button class="primary-button" type="submit">保存</button>
       </form>
     </dialog>
+    <dialog id="sell-reminder-dialog" aria-labelledby="sell-reminder-title">
+      <form id="sell-reminder-form">
+        <div class="section-heading"><h2 id="sell-reminder-title">预约卖出</h2><button id="sell-reminder-cancel" type="button" class="text-button">关闭</button></div>
+        <p id="sell-reminder-help" class="subtle"></p>
+        <div id="sell-reminder-lots" class="table-wrap" hidden></div>
+        <fieldset id="sell-reminder-fields" class="entry-fields">
+          <div class="entry-grid">
+            <label>所属策略<select name="strategy" required></select></label>
+            <label hidden>交易账户<select name="trading_account" disabled></select></label>
+            <label>买入日期<input name="buy_date" type="date" required></label>
+            <label>申购确认规则<select name="confirm_lag"><option value="1">T+1 确认（普通基金）</option><option value="2">T+2 确认（QDII 等）</option></select></label>
+          </div>
+          <div class="sell-day-chips" id="sell-reminder-day-chips" role="group" aria-label="常用持有天数">
+            <button type="button" class="text-button" data-target-days="7">7 天（免1.5%）</button>
+            <button type="button" class="text-button" data-target-days="30">30 天</button>
+            <button type="button" class="text-button" data-target-days="90">90 天</button>
+            <button type="button" class="text-button" data-target-days="180">180 天</button>
+            <button type="button" class="text-button" data-target-days="365">365 天</button>
+            <button type="button" class="text-button" data-target-days="730">730 天</button>
+          </div>
+          <div class="entry-grid">
+            <label>目标持有天数<input name="target_days" type="number" min="0" max="3650" step="1" value="7" required></label>
+            <label>提醒卖出日（可微调）<input name="remind_date" type="date" required></label>
+            <label>提前提醒<select name="advance_days"><option value="0">前一交易日 18:30 预告</option><option value="1">再提前 1 个交易日 18:30</option></select></label>
+            <label>卖出范围<select name="planned_scope"><option value="lot">该批次份额</option><option value="all">全部可卖份额</option><option value="custom">自定义份额</option></select></label>
+            <label id="sell-reminder-qty-field">计划卖出份额<input name="planned_qty" type="number" min="0.000001" max="1000000000" step="0.000001"></label>
+            <label>目标赎回费率 / %<input name="target_fee_rate" type="number" min="0" max="99.999999" step="0.000001" placeholder="免手续费填 0"></label>
+            <label>备注<input name="note" maxlength="80" placeholder="可选，如满7天免1.5%赎回费"></label>
+          </div>
+          <p id="sell-reminder-preview" class="entry-preview"></p>
+        </fieldset>
+        <p id="sell-reminder-error" class="warning" role="alert" hidden></p>
+        <button type="submit" class="primary-button" id="sell-reminder-save">保存预约</button>
+      </form>
+    </dialog>
     <dialog id="dca-dialog" aria-labelledby="dca-title">
       <form id="dca-form">
         <div class="section-heading"><h2 id="dca-title">定投计划</h2><button id="dca-cancel" type="button" class="text-button">关闭</button></div>

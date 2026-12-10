@@ -12,9 +12,14 @@ from src.portfolio_ledger import (
     DEFAULT_PATH,
     FixedClock,
     LedgerNotInitializedError,
+    MarkRemindersNotified,
     PortfolioLedger,
     VALUATION_CUTOFF,
     build_production_adapters,
+    future_suppressed_codes,
+    nth_trading_day_after,
+    read_reminders_raw,
+    reminders_path_for,
 )
 from src.trading_calendar import get_trading_dates
 
@@ -145,6 +150,15 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False, 
     if not errors and asof is None and target == today and after_close:
         try:
             day_key = target.isoformat()
+            rem_res = active_ledger.reconcile({"reminders"}, asof=today, dry_run=dry_run, now=now)
+            due_reminders = list(rem_res.due_reminders)
+            next_trade_day = nth_trading_day_after(today, 1, active_ledger.adapters.calendar).isoformat()
+            reminders_state = read_reminders_raw(reminders_path_for(active_ledger.path))
+            suppressed = future_suppressed_codes(reminders_state, through_day=next_trade_day)
+
+            val = None
+            actions = None
+            deferred = {}
             if target_record and not target_record.get("issues") and target_record.get("nav"):
                 val = active_ledger.valuation(
                     target,
@@ -153,19 +167,56 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False, 
                     close_override=target_record if dry_run else None,
                 )
                 actions = allocation_report.allocation_actions(val)
-                if actions is not None:
-                    if dry_run:
-                        sections.append(
-                            allocation_report.render_report(day_key, actions, {})
-                            if actions
-                            else "权益组合与固收组合暂无再平衡建议。"
-                        )
-                    elif not allocation_report.publish(day_key, actions, no_notify=no_notify):
-                        errors += 1
+                if actions is not None and suppressed:
+                    deferred = allocation_report.deferred_sell_actions(val, suppressed)
             else:
                 logger.warning("收盘记录待重新估值，跳过再平衡报告")
+
+            reminder_section = allocation_report.render_sell_reminders_section(
+                due_reminders,
+                actions=actions,
+                valuation=val,
+                next_trade_day=next_trade_day,
+            )
+            if actions is not None:
+                if dry_run:
+                    if actions or reminder_section:
+                        sections.append(
+                            allocation_report.render_report(
+                                day_key,
+                                actions,
+                                {},
+                                deferred=deferred,
+                                extra_sections=(reminder_section,) if reminder_section else (),
+                            )
+                        )
+                    else:
+                        sections.append("权益组合与固收组合暂无再平衡建议。")
+                else:
+                    kwargs = {"no_notify": no_notify}
+                    if deferred:
+                        kwargs["deferred"] = deferred
+                    if reminder_section:
+                        kwargs["extra_sections"] = (reminder_section,)
+                    if not allocation_report.publish(day_key, actions, **kwargs):
+                        errors += 1
+                    elif not no_notify and due_reminders:
+                        active_ledger.apply(
+                            MarkRemindersNotified([(r["id"], r["remind_date"]) for r in due_reminders])
+                        )
+            elif reminder_section:
+                report_body = f"# 基金预约卖出提醒（{day_key}）\n\n{reminder_section}"
+                if dry_run:
+                    sections.append(report_body)
+                elif not no_notify:
+                    if not allocation_report.notify(report_body):
+                        errors += 1
+                    else:
+                        active_ledger.apply(
+                            MarkRemindersNotified([(r["id"], r["remind_date"]) for r in due_reminders])
+                        )
         except Exception:
-            logger.exception("收盘再平衡报告生成失败")
+            logger.exception("收盘再平衡或预约卖出提醒生成失败")
             errors += 1
     if dry_run:
         sections.append("试运行：未保存收盘记录。")
