@@ -77,7 +77,7 @@ export function createAccountActions({
       button.disabled=true;
       try {
         const event=account.trades?.find(row=>row.id===button.dataset.editEvent);
-        if (event?.opening_lot || event?.linked_buy) {
+        if (event?.linked_buy || account.trades?.some(row=>row.linked_buy===event?.id && event?.id)) {
           button.disabled=false;
           return await openLedger(event.linked_buy || event.id);
         }
@@ -230,7 +230,7 @@ export function createAccountActions({
     document.querySelector('#cash-date-label').hidden=!options.edit;
     const dateField=form.elements.namedItem('date');
     dateField.value=options.edit?.date || '';
-    dateField.min=account.min_date || account.start_date;
+    dateField.min=account.min_date || account.start_date || '';
     dateField.max=account.max_date || '';
     dateField.required=!!options.edit;
     document.querySelector('#cash-total').textContent=money(account.cash);

@@ -290,11 +290,14 @@ def test_invalid_rotation_pool_does_not_replace_valid_config(account,mutation):
 
 def test_legacy_migration_is_exact_and_never_overwrites_new_config(tmp_path):
     path=tmp_path/'etf_account.json'
-    legacy={'initial':{'date':'2025-01-03','cash':1000,'equity':1200,
-                      'positions':[{'code':'512010','name':'旧名称','count':100,'price':2,'strategy':'core'}]},
-            'events':[],'records':[],'dismissed':[],'targets':{'512010':.123456789,'CASH':.876543211},'budgets':{'core':.83,'rotation':.07}}
-    path.write_text(json.dumps(legacy),encoding='utf-8')
-    c=config.migrate(path)
+    # 只测试配置从账本中分离，持仓使用当前流水格式。
+    source = tmp_path / "source.json"
+    PortfolioLedger.initialize(source, asof="2025-01-03", cash=1000,
+                               positions=[dict(code="512010", count=100, price=2, strategy="core")])
+    legacy = json.loads(source.read_bytes())
+    legacy.update(targets={"512010": .123456789, "CASH": .876543211}, budgets={"core": .83, "rotation": .07})
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    c = config.migrate(path)
     assert c['core'][0]['weight']==.123456789
     assert 'targets' not in json.loads(path.read_text(encoding='utf-8'))
     ledger = PortfolioLedger(path, adapters=build_production_adapters(path, close_prices=_CloseFeed({"512010": 2})))

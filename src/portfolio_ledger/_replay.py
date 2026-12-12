@@ -453,7 +453,7 @@ def make_event(
         event.update(_assignment(normalized, view, allow_book_value=allow_book_value))
     elif side in {"buy", "sell"}:
         qty, price = normalized.get("qty"), money(normalized.get("price"))
-        if not positive(qty) or int(qty) != qty or (side == "buy" and qty % 100 and not (historical and payload.get("opening_lot"))):
+        if not positive(qty) or int(qty) != qty or (side == "buy" and qty % 100 and not (historical and (payload.get("settled") or payload.get("odd_lot")))):
             raise ValueError("份额须为正整数，买入须为100份的整数倍")
         qty = int(qty)
         code = canonical_stock_code(normalized.get("code", ""))
@@ -530,13 +530,10 @@ class _Replay:
 
     def __init__(self, state: dict[str, Any], *, config: dict[str, Any] | None = None, catalog: Catalog) -> None:
         self._catalog = catalog
-        initial = state["initial"]
-        positions = [{**row, "strategy": current_owners(row).get("strategy", HOLDING_AREA)} for row in initial["positions"]]
-        self.custody = CustodyBalances({**initial, "positions": positions})
+        self.custody = CustodyBalances()
         self.trading_accounts = (config or {}).get("trading_accounts")
-        self.initial_equity = self.units = initial["equity"]
-        self.cash = initial["cash"]
-        self.cash_by_strategy = cash_allocation(initial.get("cash_allocations", {}), self.cash)
+        self.units = self.cash = 0.0
+        self.cash_by_strategy = cash_allocation({}, 0)
         self.units_by_strategy = dict(self.cash_by_strategy)
         self.held: dict[tuple[str, str], dict[str, Any]] = {}
         self.marks: dict[str, float] = {}
@@ -549,18 +546,6 @@ class _Replay:
         self.observed_navs = state.get("_observed_navs", {})
         self.fund_history = {code: sorted(history.items()) for code, history in state.get("fund_navs", {}).items()}
         self.net_capital = dict.fromkeys(portfolio_config.OWNER_NAMES, 0.0)
-        for row in positions:
-            code = row["code"]
-            strategy = row["strategy"]
-            held = self.held.setdefault(
-                (strategy, code),
-                {**row, "name": self._catalog.security_name(code), "count": 0, "avail_count": 0},
-            )
-            held["count"] += row["count"]
-            held["avail_count"] += row["count"]
-            self.marks[code] = row["price"]
-            self.net_capital[strategy] += row["count"] * row["price"]
-            self.units_by_strategy[strategy] += row["count"] * row["price"]
         self.net_flows = 0.0
         self.day: str | None = None
         self.day_closes: dict[str, float] = {}
@@ -823,6 +808,8 @@ class _Replay:
             self.marks[code] = price
             if side == "buy":
                 row["count"] += qty
+                if event.get("settled"):
+                    row["avail_count"] += qty
                 amount = round(qty * price + event["fee"], 2)
                 self.cash -= amount
                 self.cash_by_strategy[strategy] -= amount
@@ -935,7 +922,7 @@ class _Replay:
                 for key in portfolio_config.OWNER_NAMES
             },
             "cash_by_strategy": {key: round(value, 2) or 0.0 for key, value in self.cash_by_strategy.items()},
-            "pnl": round(equity - self.initial_equity - self.net_flows, 2) or 0.0,
+            "pnl": round(equity - self.net_flows, 2) or 0.0,
         }
 
 
@@ -1077,6 +1064,15 @@ def _replay_correction(
             event_day = validate_day(candidate["date"], today=today)
             if editing and "trading_account" not in candidate and "trading_account" in stored:
                 candidate = {**candidate, "trading_account": stored["trading_account"]}
+            flags = {}
+            if editing:
+                candidate = {k: v for k, v in candidate.items() if k not in ("settled", "odd_lot")}
+                if candidate.get("side") == "buy" and candidate.get("code") == stored.get("code"):
+                    if stored.get("settled") and stored["date"] == event_day:
+                        flags["settled"] = True
+                    if stored.get("odd_lot") or (stored.get("settled") and stored["qty"] % 100):
+                        flags["odd_lot"] = True
+                candidate.update(flags)
             checked = make_event(
                 candidate,
                 stored["id"],
@@ -1094,6 +1090,7 @@ def _replay_correction(
                 and all(checked.get(key) == stored[key] for key in ("side", "code", "qty", "price", "fee"))
             ):
                 checked.update(commission=stored["commission"], stamp_duty=stored["stamp_duty"])
+            checked.update(flags)
             event = checked if editing else stored
             replay.apply(event)
         except (ValueError, KeyError, ZeroDivisionError) as error:

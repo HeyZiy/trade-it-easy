@@ -20,7 +20,7 @@ from src.portfolio_ledger._replay import (
     replay_snapshot,
 )
 from src.portfolio_ledger._ports import Catalog, SignalLifecycle
-from src.portfolio_ledger._store import deleted_subscription_events, ledger_revision
+from src.portfolio_ledger._store import first_date, deleted_subscription_events, ledger_revision
 
 logger = logging.getLogger(__name__)
 
@@ -326,7 +326,7 @@ def record_due_in_state(
     unlinked = _unlinked_subscriptions(events, {event["voided_pending_id"] for event in events if event["side"] == "fund_void"})
     recorded: list[dict[str, Any]] = []
     failures: dict[str, dict[str, Any]] = {}
-    last_day = events[-1]["date"] if events else state["initial"]["date"]
+    last_day = events[-1]["date"] if events else ""
     run_iso = run_day.isoformat()
     for plan in plans:
         if not plan.get("enabled", True) or run_day not in due_dates(plan, run_day, run_day, calendar=calendar):
@@ -339,7 +339,7 @@ def record_due_in_state(
             continue
         try:
             if run_iso < last_day:
-                raise ValueError("记账日期不能早于期初或上笔流水")
+                raise ValueError("记账日期不能早于上笔流水")
             if run_day > today:
                 raise ValueError("日期须有效且不能晚于今天")
             if "fund_subscription_fee" not in config:
@@ -424,7 +424,7 @@ def build_installment_request(
     ):
         raise ValueError("该次补记已撤销或删除，请重新发起补记")
     terms = {**plan, **_restoration_terms(existing)} if existing else plan
-    start = max(today - timedelta(days=HISTORY_DAYS - 1), date.fromisoformat(state["initial"]["date"]))
+    start = max(today - timedelta(days=HISTORY_DAYS - 1), date.fromisoformat(first_date(state)) if state["events"] else today)
     if (
         not start <= due <= today
         or (existing is None and (not plan.get("enabled", True) or due not in due_dates(plan, due, due, calendar=calendar)))
@@ -469,7 +469,7 @@ def compute_dca_status(
     recorded_today: list[str] = []
     by_strategy: dict[str, list[str]] = {}
     events = state["events"]
-    start = max(today - timedelta(days=HISTORY_DAYS - 1), date.fromisoformat(state["initial"]["date"]))
+    start = max(today - timedelta(days=HISTORY_DAYS - 1), date.fromisoformat(first_date(state)) if state["events"] else today)
     deleted = deleted_subscription_events(state)
     known_ids = {event["id"] for event in events} | deleted.keys()
     confirmed = {event["pending_id"] for event in events if event["side"] == "fund_confirm"}

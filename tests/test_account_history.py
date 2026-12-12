@@ -30,15 +30,15 @@ def change(path, *rows):
 def test_migration_and_fee_adjusted_nav(ledger, monkeypatch):
     before = ledger.read_bytes()
     preview = PortfolioLedger(ledger).history_rows()
-    assert preview["convert"] and ledger.read_bytes() == before
-    buy = preview["rows"][0]
+    assert "convert" not in preview and ledger.read_bytes() == before
+    buy = next(r for r in preview["rows"] if r["side"] == "buy")
     result = change(ledger, {**buy, "date": "2025-01-03", "funding_date": "2025-01-02",
                              "price": 1.49, "fee": 1})
     assert (ledger.parent / "account_backups" / result["backup"]).read_bytes() == before
     state = load(ledger)
-    assert state["initial"]["positions"] == []
+    assert "initial" not in state
     assert [e["amount"] for e in state["events"] if e["side"] == "deposit"] == [150, 500]
-    assert not PortfolioLedger(ledger).history_rows()["convert"]
+    assert "convert" not in PortfolioLedger(ledger).history_rows()
     days = [date(2025, 1, i) for i in (1, 2, 3, 6, 7)]
     monkeypatch.setattr(TradingCalendarAdapter, "trading_dates", lambda *_: days)
     fetched = []
@@ -69,7 +69,7 @@ def test_negative_balances_and_later_sale_are_rejected_atomically(ledger):
     PortfolioLedger(ledger).apply(RecordEvent(dict(request_id="sale-00001", date="2025-01-07", side="sell",
                          strategy="core", qty=100, price=2, code="588000", revision=PortfolioLedger(ledger).snapshot().revision)))
     before = ledger.read_bytes()
-    buy = PortfolioLedger(ledger).history_rows()["rows"][0]
+    buy = next(r for r in PortfolioLedger(ledger).history_rows()["rows"] if r["side"] == "buy")
     with pytest.raises(ValueError, match="持仓"):
         change(ledger, {**buy, "date": "2025-01-08"})
     with pytest.raises(ValueError, match="现金"):
@@ -80,8 +80,10 @@ def test_negative_balances_and_later_sale_are_rejected_atomically(ledger):
 
 
 def test_unlink_and_supplement_before_original_start(ledger):
-    change(ledger, {**PortfolioLedger(ledger).history_rows()["rows"][0], "unlink": True})
-    flow, buy = [r for r in PortfolioLedger(ledger).history_rows()["rows"] if r["id"] in {"opening-flow-0", "opening-buy-0"}]
+    funding = next(e for e in load(ledger)["events"] if e.get("linked_buy"))
+    buy = next(r for r in PortfolioLedger(ledger).history_rows()["rows"] if r["id"] == funding["linked_buy"])
+    change(ledger, {**buy, "unlink": True})
+    flow, buy = [r for r in PortfolioLedger(ledger).history_rows()["rows"] if r["id"] in {funding["id"], buy["id"]}]
     assert "funding_date" not in buy
     change(ledger, {**flow, "date": "2025-01-02", "amount": 250},
            {**buy, "price": 2.2, "date": "2025-01-03"},
@@ -135,7 +137,7 @@ def test_rebuild_does_not_overwrite_concurrent_change(ledger, monkeypatch):
 
 
 def test_missing_price_before_deposit_blocks_bad_unit_calculation(ledger):
-    buy = PortfolioLedger(ledger).history_rows()["rows"][0]
+    buy = next(r for r in PortfolioLedger(ledger).history_rows()["rows"] if r["side"] == "buy")
     change(ledger, {**buy, "date": "2025-01-03", "funding_date": "2025-01-03"})
     days = ["2025-01-03", "2025-01-06", "2025-01-07"]
     state = load(ledger)
@@ -169,7 +171,7 @@ def test_history_quotes_batch_and_reject_neighboring_date(monkeypatch):
 def test_review_is_read_only_and_matches_saving_with_same_prices(ledger):
     original = ledger.read_bytes()
     preview = PortfolioLedger(ledger).history_rows()
-    buy = preview["rows"][0]
+    buy = next(r for r in preview["rows"] if r["side"] == "buy")
     assert buy["funding_amount"] == 200
     corrected = {**buy, "date": "2025-01-03", "funding_date": "2025-01-03", "price": 1.5, "fee": 1}
     payload = {"changes": [corrected], "revision": preview["revision"]}
@@ -177,7 +179,7 @@ def test_review_is_read_only_and_matches_saving_with_same_prices(ledger):
     assert ledger.read_bytes() == original
     assert not (ledger.parent / "account_backups").exists()
     assert result["before"]["pnl"] == 50
-    assert result["after"] == {"start": "2025-01-02", "cash": 500, "pnl": 99, "equity": 750}
+    assert result["after"] == {"start": "2025-01-03", "cash": 500, "pnl": 99, "equity": 750}
     assert result["funding"][buy["id"]] == 151
     PortfolioLedger(ledger).correct_history(payload)
     assert PortfolioLedger(ledger).snapshot("2025-01-07").raw["pnl"] == 99
@@ -196,3 +198,18 @@ def test_review_validates_later_cash_and_shows_missing_quotes(ledger):
     with pytest.raises(ValueError, match="现金"):
         PortfolioLedger(ledger).review_history(request)
     assert ledger.read_bytes() == original
+
+
+def test_empty_account_starts_with_first_deposit(tmp_path):
+    ledger = PortfolioLedger.initialize(tmp_path / "empty.json", asof="2025-01-06")
+    snap = ledger.snapshot()
+    assert snap.start_date is None and snap.raw["units"] == 0 and not snap.events
+    assert not ledger.valuation().to_dict()["history"]
+    event = dict(request_id="first-deposit", date="2025-01-03", side="deposit",
+                 strategy="core", amount=800, revision=snap.revision)
+    ledger.apply(RecordEvent(event))
+    snap = ledger.snapshot()
+    assert snap.start_date == "2025-01-03"
+    assert snap.raw["cash"] == snap.raw["units"] == 800
+    assert snap.raw["pnl"] == 0
+    assert load(ledger.path)["records"][0]["nav"] == 1

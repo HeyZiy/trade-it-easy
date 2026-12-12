@@ -63,7 +63,7 @@ from src.portfolio_ledger._store import (
     DEFAULT_PATH,
     REDEMPTION_ORDERS,
     deleted_subscription_events,
-    ledger_revision,
+    first_date, nav_anchor, ledger_revision,
     locked_bundle,
     plans_path_for,
     read_ledger_raw,
@@ -284,8 +284,7 @@ class LedgerSnapshot:
     revision: str
     config_revision: str
     config: dict[str, Any]
-    initial_date: str
-    initial_equity: float
+    start_date: str | None
     events: tuple[dict[str, Any], ...]
     records: tuple[dict[str, Any], ...]
     signals: SignalBundle
@@ -415,7 +414,7 @@ def _edit_location(
     if index is None:
         raise ValidationError("流水不存在")
     old = events[index]
-    if old.get("opening_lot") or old.get("linked_buy"):
+    if old.get("linked_buy") or any(e.get("linked_buy") == old["id"] for e in events):
         raise ValidationError("请在收益曲线的历史流水中修改关联入金和买入")
     if old.get("receipt_only"):
         side = payload.get("side")
@@ -436,7 +435,7 @@ def _edit_location(
             raise ValidationError("申购已撤销，流水不可更正")
     if old["side"] == "fund_void" or payload.get("side") == "fund_void":
         raise ValidationError("撤销流水不可更正")
-    min_day = events[index - 1]["date"] if index else state["initial"]["date"]
+    min_day = events[index - 1]["date"] if index else "1990-12-19"
     max_day = events[index + 1]["date"] if index + 1 < len(events) else today.isoformat()
     return index, min_day, max_day
 
@@ -485,8 +484,8 @@ class PortfolioLedger:
         path: Path | str = DEFAULT_PATH,
         *,
         asof: str,
-        cash: float,
-        positions: Sequence[Mapping[str, Any]],
+        cash: float = 0,
+        positions: Sequence[Mapping[str, Any]] = (),
         targets: Mapping[str, float] | None = None,
         budgets: Mapping[str, float] | None = None,
         cash_allocations: Mapping[str, float] | None = None,
@@ -518,18 +517,17 @@ class PortfolioLedger:
                 raise ValidationError("代码不得重复，份额须为正整数")
             codes.add((strategy, code))
             rows.append({"code": code, "count": int(count), "price": price, "strategy": strategy})
-        if not rows:
-            raise ValidationError("初始化持仓不能为空")
         resolved_targets = {canonical_stock_code(c): float(w) for c, w in (targets or {}).items()}
         if any(not math.isfinite(w) or not 0 <= w <= 1 for w in resolved_targets.values()) or sum(resolved_targets.values()) > 1:
             raise ValidationError("目标权重无效")
         resolved_targets.setdefault("CASH", max(0.0, 1.0 - sum(resolved_targets.values())))
         allocations = cash_allocation(dict(cash_allocations or {}), cash)
-        equity = round(cash + sum(r["count"] * r["price"] for r in rows), 2)
+        if round(cash, 2) != cash:
+            raise ValidationError("现金最多两位小数")
         state: dict[str, Any] = {
+            "schema_version": 3,
             "holding_area_version": 2,
-            "initial": {"date": asof, "cash": cash, "cash_allocations": allocations, "positions": rows, "equity": equity},
-            "events": [],
+            "events": _history.import_events(asof, rows, cash, allocations),
             "records": [],
             "dismissed": [],
         }
@@ -541,20 +539,8 @@ class PortfolioLedger:
             if config_path.exists():
                 raise LedgerAlreadyExistsError("账户配置已存在，请使用迁移或已有配置初始化")
             config = portfolio_config.from_legacy(legacy_seed)
+            _history.refresh_base(state, config=config, catalog=active_adapters.catalog)
             portfolio_config.create(config_path, config)
-            config_snap = ConfigSnapshot(config=config, revision=portfolio_config.revision(config))
-            mark = replay_snapshot(state, asof, config=config, catalog=active_adapters.catalog)
-            state["records"] = [
-                {
-                    **mark,
-                    "date": asof,
-                    "nav": 1.0,
-                    "strategy_revision": ledger_revision(state, config_snap, asof=asof, include_transfers=True),
-                    "issues": [],
-                    "source": "用户确认的期初估值",
-                    "revision": ledger_revision(state, config_snap, asof=asof),
-                }
-            ]
             write_ledger_raw(ledger_path, state)
         return cls(ledger_path, adapters=active_adapters)
 
@@ -589,8 +575,7 @@ class PortfolioLedger:
             revision=rev,
             config_revision=config_snap.revision,
             config=config_snap.config,
-            initial_date=state["initial"]["date"],
-            initial_equity=state["initial"]["equity"],
+            start_date=first_date(state),
             events=tuple(state["events"]),
             records=tuple(state["records"]),
             signals=signals,
@@ -655,8 +640,7 @@ class PortfolioLedger:
             if kind != "other" or values
         }
         net_contributed = round(
-            state["initial"]["equity"]
-            + math.fsum(
+            math.fsum(
                 event["amount"] if event["side"] == "deposit" else -event["amount"]
                 for event in state["events"]
                 if event["date"] <= today_iso and event["side"] in {"deposit", "withdraw"}
@@ -673,7 +657,7 @@ class PortfolioLedger:
             catalog=self.adapters.catalog,
         )
         fund_subscription_fees = subscription_fees(state)
-        benchmark = benchmark_navs(state, "etf", state["initial"]["date"])
+        benchmark = benchmark_navs(state, "etf", nav_anchor(state)) if state["events"] else {}
         trades = []
         for e in map(display_event, reversed(state["events"])):
             row = {k: v for k, v in e.items() if k != "request"}
@@ -705,8 +689,7 @@ class PortfolioLedger:
             "missing_security_names": _missing_security_names(state, view["positions"], strategies, cfg, self.adapters),
             "performance": latest,
             "trades": trades,
-            "start_date": state["initial"]["date"],
-            "initial_equity": state["initial"]["equity"],
+            "start_date": first_date(state),
             "revision": rev,
             "config_revision": config_snap.revision,
             "suggestions": [],
@@ -812,7 +795,7 @@ class PortfolioLedger:
                 **snap,
                 "event": {k: v for k, v in event.items() if k != "request"},
                 "revision": query.revision,
-                "start_date": state["initial"]["date"],
+                "start_date": first_date(state),
                 "min_date": min_day,
                 "max_date": max_day,
             }
@@ -961,6 +944,10 @@ class PortfolioLedger:
                     config=cfg,
                     catalog=self.adapters.catalog,
                 )
+                if index == 0 or not state["records"] or state["records"][0]["date"] != nav_anchor(state) or (
+                    min(old["date"], state["events"][index]["date"]) <= nav_anchor(state)
+                ):
+                    _history.refresh_base(state, config=cfg, catalog=self.adapters.catalog)
                 state.setdefault("event_edits", []).append(
                     {"id": request_id, "event_id": old["id"], "request": payload, "before": old, "after": state["events"][index]}
                 )
@@ -1187,9 +1174,10 @@ class PortfolioLedger:
         if payload.get("side") == "fund_redeem_confirm" or payload.get("scheduled"):
             raise ValidationError("赎回自动确认与结转由系统处理")
         day = validate_day(payload.get("date", ""), today=today)
-        last_day = state["events"][-1]["date"] if state["events"] else state["initial"]["date"]
-        if day < last_day:
-            raise ValidationError("记账日期不能早于期初或上笔流水")
+        if not state["events"] and payload.get("side") != "deposit":
+            raise ValidationError("请先登记入金")
+        if state["events"] and day < state["events"][-1]["date"]:
+            raise ValidationError("记账日期不能早于上笔流水")
         cfg = config_snap.config
         view = replay_snapshot(state, day, config=cfg, catalog=self.adapters.catalog)
         event = make_event(payload, request_id, day, view, today=today, config=cfg, dca=dca)
@@ -1198,6 +1186,8 @@ class PortfolioLedger:
             if patch:
                 state.update(patch)
         state["events"].append(event)
+        if len(state["events"]) == 1 or day == nav_anchor(state):
+            _history.refresh_base(state, config=cfg, catalog=self.adapters.catalog)
         write_ledger_raw(self.path, state)
         return event
 
@@ -1458,7 +1448,7 @@ class PortfolioLedger:
         def collect_one(day_str: str) -> dict[str, Any]:
             with locked_bundle(self.path):
                 state = _load_raw(self.path)
-                if day_str <= state["initial"]["date"]:
+                if not state["events"] or day_str <= nav_anchor(state):
                     return state
                 record = close_record(
                     state,
@@ -1478,7 +1468,9 @@ class PortfolioLedger:
                 return state
 
         state = _load_raw(self.path)
-        first_day = date.fromisoformat(state["initial"]["date"])
+        if not state["events"]:
+            return [], [], None
+        first_day = date.fromisoformat(nav_anchor(state))
         target_date = date.fromisoformat(through)
         for day in backfill_dates:
             if not first_day < day < target_date:

@@ -485,7 +485,7 @@ def test_suggestions_do_not_trade_and_partial_fill_recalculates(account):
     assert view["cash"] == 1199
     assert view["equity"] == 2999
     assert view["strategies"][0]["suggestions"][0]["qty"] == 300
-    assert len(view["trades"]) == 1
+    assert len(view["trades"]) == 4
 
 
 def test_buy_fee_dividend_and_cashflows_are_accounted(account):
@@ -511,7 +511,7 @@ def test_retries_are_idempotent_and_conflicting_retry_is_rejected(account):
     payload = event(account, "buy", code="588000", name="ETF", qty=100, price=2, fee=1)
     record_event(account, payload)
     record_event(account, payload)
-    assert len(load(account)["events"]) == 1
+    assert len(load(account)["events"]) == 4
     with pytest.raises(ValueError, match="不一致"):
         record_event(account, {**payload, "qty": 200})
     assert account_data(account)["cash"] == 799
@@ -778,9 +778,9 @@ def test_confirmed_fund_trades_use_core_cash_and_are_replayed_on_edit(account, m
         "request_id": str(uuid4()),
         "qty": 0.01,
     }
-    with pytest.raises(ValueError, match="第2笔"):
+    with pytest.raises(ValueError, match="第5笔"):
         edit_event(account, edit)
-    assert load(account)["events"] == [buy, sell]
+    assert load(account)["events"][3:] == [buy, sell]
     edit_event(account, {**edit, "qty": 50.025, "amount": 99.05})
     assert account_data(account)["cash"] == 901
 
@@ -885,7 +885,7 @@ def test_account_trade_fees_apply_by_security_and_side(account):
         assert (trade["commission"], trade["stamp_duty"], trade["fee"]) == expected
     manual = record_event(account, event(account, "sell", code="600519", qty=100, price=1000, fee=7))
     assert manual["fee"] == 7 and "commission" not in manual
-    stock_sale = load(account)["events"][2]
+    stock_sale = load(account)["events"][5]
     current = portfolio_config.data(account)
     config = current["config"]
     portfolio_config.update(
@@ -1170,7 +1170,7 @@ def test_buy_suggestions_do_not_treat_projected_sales_as_actual_cash(account, ta
     buy = next(r for r in view["strategies"][0]["suggestions"] if r["side"] == "buy")
     assert expected in buy["cash_note"]
     assert view["cash"] == 0
-    assert not view["trades"]
+    assert len(view["trades"]) == 4
 
 
 def test_positions_and_cash_without_strategy_belong_to_holding_area(tmp_path):
@@ -1239,7 +1239,7 @@ def test_strategy_history_includes_outgoing_transfers_and_cash_allocation(accoun
     strategies = account_data(account)["strategies"]
     for strategy in strategies:
         expected = [transfer["id"], cash["id"]] if strategy["id"] in {"core", "rotation"} else [cash["id"]]
-        assert [row["id"] for row in strategy["trades"]] == expected
+        assert [row["id"] for row in strategy["trades"] if row["side"] in {"assign", "cash_assign"}] == expected
 
 
 def test_budget_change_does_not_move_cash_positions_or_change_nav(account):

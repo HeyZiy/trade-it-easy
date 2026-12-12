@@ -219,11 +219,9 @@ def check_redemption_capacity(event: dict[str, Any], view: dict[str, Any]) -> No
 class CustodyBalances:
     """In-memory Custody Account cash and share balances accumulated during replay."""
 
-    def __init__(self, initial: dict[str, Any]) -> None:
-        self.cash: defaultdict[str, Decimal] = defaultdict(Decimal, {UNKNOWN: Decimal(str(initial["cash"]))})
+    def __init__(self) -> None:
+        self.cash: defaultdict[str, Decimal] = defaultdict(Decimal, {UNKNOWN: Decimal(0)})
         self.positions: defaultdict[tuple[str, str, str, str], Decimal] = defaultdict(Decimal)
-        for row in initial["positions"]:
-            self.positions[UNKNOWN, "listed", row["strategy"], row["code"]] += row["count"]
 
     def apply(self, event: dict[str, Any], cash_change: float) -> None:
         account = event.get("trading_account", UNKNOWN)

@@ -84,7 +84,7 @@ def test_plan_uses_ten_percent_budget_and_ignores_old_simulated_positions(accoun
     row = quality(account)
     assert row["budget"] == 12000 and row["cash"] == 12000
     assert {o["code"]: o["qty"] for o in row["suggestions"]} == {"600001": 200, "600002": 100}
-    assert not row["positions"] and not row["trades"]
+    assert not row["positions"] and [e["side"] for e in row["trades"]] == ["deposit"]
     after = PortfolioLedger(account).valuation().to_dict()
     assert (after["equity"], after["cash"], after["history"]) == (initial["equity"], initial["cash"], initial["history"])
     assert old_ledger.read_bytes() == simulated
@@ -209,7 +209,7 @@ def test_concurrent_account_change_rejects_plan_without_overwriting_user_event(a
     env.setattr(feeds, "fetch_universe", changing_account)
     with pytest.raises(ValueError, match="账户已更新"):
         account_advice.publish_quality(DAY.isoformat(), path=account)
-    assert quality(account)["cash"] == 12100 and len(read_ledger_raw(account)["events"]) == 1
+    assert quality(account)["cash"] == 12100 and len(read_ledger_raw(account)["events"]) == 6
     assert not quality(account)["suggestions"]
 
 
@@ -294,7 +294,7 @@ def test_entry_publishes_account_advice_and_reports_candidates(account, env):
     assert heading not in notices[0] and "买入" in notices[0]
     assert entry.run(DAY).partition(heading)[2] == table
     assert table in Path("reports/quality_pool_advice_20261002.md").read_text(encoding="utf-8")
-    assert not quality(account)["positions"] and not read_ledger_raw(account)["events"]
+    assert not quality(account)["positions"] and len(read_ledger_raw(account)["events"]) == 5
     assert not account.with_name("trade_ledger_quality_pool.jsonl").exists()
     assert read_ledger_raw(account)["quality_state"]["pending_plan"] is None
 

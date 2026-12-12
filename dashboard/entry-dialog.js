@@ -44,7 +44,7 @@ export function createEntryDialog({
     field('from_strategy').innerHTML = owners;
     const today = shanghaiToday();
     field('date').value = options.edit?.date || options.date || today;
-    field('date').min = options.edit ? account.min_date : account.trades?.[0]?.date || account.start_date;
+    field('date').min = options.edit ? account.min_date : account.trades?.[0]?.date || account.start_date || '';
     field('date').max = options.edit ? account.max_date : today;
     field('strategy').value = strategy;
     if (suggestion) {

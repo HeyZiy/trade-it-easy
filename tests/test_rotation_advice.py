@@ -241,7 +241,7 @@ def test_repeated_publication_without_fill_does_not_duplicate_or_change_suggesti
     before = strategy(account)["suggestions"]
     update(account)
     assert strategy(account)["suggestions"] == before
-    assert not PortfolioLedger(account).snapshot().events
+    assert len(PortfolioLedger(account).snapshot().events) == 4
 
 
 def test_entry_publishes_account_advice_from_one_snapshot(account, monkeypatch):
@@ -460,5 +460,5 @@ def test_signal_publication_and_first_fill_do_not_lose_each_other(account):
         trade.result(timeout=10)
     remaining, = strategy(account)["suggestions"]
     assert remaining["qty"] == 500
-    assert len(ledger.snapshot().events) == 1
+    assert len(ledger.snapshot().events) == 5
     assert strategy(account)["positions"][0]["count"] == 400

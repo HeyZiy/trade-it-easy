@@ -24,7 +24,7 @@ export function createPortfolioView({
   function warnings(account) {
     const messages = [...(account?.error ? [account.error] : []), ...(account?.warnings || [])];
     const labels = {
-      '投资账户尚未初始化':'尚未设置期初资产。',
+      '投资账户尚未初始化':'尚未创建账本。',
       '最新成绩待重新估值，曲线保留最近有效数据。':'收盘收益待更新，暂显示最近有效记录。'
     };
     return [...new Set(messages.map(message=>labels[message] || message))].map(message => `<div class="warning">${esc(message)}</div>`).join('');
@@ -89,7 +89,7 @@ export function createPortfolioView({
       </div>
       <dl id="account-cash-detail" class="reconciliation-cash" aria-label="各策略现金（元）" hidden>${cash}</dl>
       ${assetComposition(account)}
-      <details class="calculation-note"><summary>盈亏对账</summary><p>期初资产 ${money(account.initial_equity)} 元 · 净入金 ${money(account.net_contributed - account.initial_equity)} 元 · 累计投入 ${money(account.net_contributed)} 元</p><p>累计盈亏等于总资产减累计投入。收益率按有效收盘净值计算，扣除入出金影响。</p></details>
+      <details class="calculation-note"><summary>盈亏对账</summary><p>累计净入金 ${money(account.net_contributed)} 元</p><p>累计盈亏等于总资产减累计净入金。收益率按有效收盘净值计算，扣除入出金影响。</p></details>
     </section>`;
   }
 

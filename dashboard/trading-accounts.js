@@ -41,7 +41,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
     if (edit) field('actual').value = (recorded + edit.amount).toFixed(2);
     document.querySelector('#adjust-source').textContent = `${custodyName(account, id)} · 账面现金 ${money(recorded)} 元`;
     Object.assign(field('date'), {
-      min: account.min_date || account.trades[0]?.date || account.start_date,
+      min: account.min_date || account.trades[0]?.date || account.start_date || '',
       max: account.max_date || shanghaiToday(),
       value: edit?.date || shanghaiToday(),
     });
@@ -148,7 +148,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
     document.querySelector('#custody-unit').textContent = cash ? '划转金额 / 元' : '划转份额';
     Object.assign(field('quantity'), {min: step, step, max: String(max), value: String(edit?.qty ?? edit?.amount ?? max)});
     Object.assign(field('date'), {
-      min: account.min_date || account.trades[0]?.date || account.start_date,
+      min: account.min_date || account.trades[0]?.date || account.start_date || '',
       max: account.max_date || shanghaiToday(),
       value: edit?.date || shanghaiToday(),
     });

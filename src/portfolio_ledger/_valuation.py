@@ -24,7 +24,7 @@ def valid_records(state: dict[str, Any], today: str) -> tuple[list[dict[str, Any
         for r in records
         if positive(r.get("nav"))
         and not r["issues"]
-        and (r["source"] == "用户确认的期初估值" or r["revision"] == ledger_revision(state, asof=r["date"]))
+        and r["revision"] == ledger_revision(state, asof=r["date"])
     ]
     return records, valid
 

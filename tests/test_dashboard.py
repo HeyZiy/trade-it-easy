@@ -96,7 +96,7 @@ def test_old_simulation_files_stay_out_of_the_dashboard(tmp_path):
     strategies = {s["id"]: s for s in overview["strategies"]}
     assert [p["code"] for p in strategies["core"]["positions"]] == ["510300"]
     assert not strategies["rotation"]["positions"] and "observation" not in strategies["rotation"]
-    assert strategies["core"]["trades"] == []
+    assert {t["side"] for t in strategies["core"]["trades"]} == {"deposit", "buy"}
     assert overview["accounts"][0]["cash"] == 1000
     assert strategies["core"]["account_id"] == "etf"
 

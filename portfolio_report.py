@@ -82,11 +82,11 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False, 
     errors = 0
     window = _backfill_dates(target) if backfill else []
     target_record = None
-    initial_date = ""
+    start_date = ""
 
     try:
         snap = active_ledger.snapshot()
-        initial_date = snap.initial_date
+        start_date = snap.start_date
         if asof is None and not dry_run:
             try:
                 funds = active_ledger.reconcile({"funds"}, asof=today, now=now).funds
@@ -137,7 +137,7 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False, 
                     logger.warning("[账户估值] 收盘价缺失：%s", "、".join(missing))
             except Exception:
                 logger.exception("盘前账户估值补价失败")
-        if target.isoformat() >= initial_date:
+        if start_date and target.isoformat() >= start_date:
             sections.append(_render_summary(active_ledger.valuation(today, now=now)))
         if target_record and target_record.get("issues"):
             errors += 1

@@ -360,7 +360,7 @@ export function createFundDialogs({
     if (registerRedemption && reminder && finite(reminder.target_fee_rate)) {
       field('redemption_rate').value = reminder.target_fee_rate;
     }
-    field('date').min = account.min_date || account.trades[0]?.date || receipt?.date || account.start_date;
+    field('date').min = account.min_date || account.trades[0]?.date || receipt?.date || account.start_date || '';
     field('date').max = account.max_date || today;
     field('date').value = edit?.date || today;
     field('nav').value = edit?.nav ?? '';

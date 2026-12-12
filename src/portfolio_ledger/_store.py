@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -41,11 +42,15 @@ def read_ledger_raw(path: Path | str) -> dict[str, Any]:
     if not ledger_path.exists():
         raise FileNotFoundError("投资账户尚未初始化")
     state = json.loads(ledger_path.read_text(encoding="utf-8"))
+    if state.get("schema_version") != 3 or "initial" in state:
+        raise ValueError("账本格式不兼容，请先将旧账本迁移至流水账本 v3")
     return {k: v for k, v in state.items() if k not in _TRANSIENT_KEYS}
 
 
 def write_ledger_raw(path: Path | str, state: dict[str, Any]) -> None:
     """Persist pure Portfolio Ledger JSON, stripping any transient fields."""
+    if state.get("schema_version") != 3 or "initial" in state:
+        raise ValueError("只能写入流水账本 v3")
     clean = {k: v for k, v in state.items() if k not in _TRANSIENT_KEYS}
     _json_save(path, clean)
 
@@ -120,7 +125,7 @@ def ledger_revision(
 ) -> str:
     """Compute the SHA-256 fingerprint of ledger state and optional Portfolio Config snapshot."""
     facts: dict[str, Any] = {
-        "initial": state["initial"],
+        "schema_version": 3,
         "events": [e for e in state["events"] if _counted(e, asof, include_transfers)],
     }
     if asof is None:
@@ -138,3 +143,18 @@ def ledger_revision(
             if key in state:
                 facts[key] = state[key]
     return hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def first_date(state):
+    """最早流水日。空账本没有业务起算日期。"""
+    return state["events"][0]["date"] if state["events"] else None
+
+
+def nav_anchor(state):
+    """已交收持仓按导入日估值；普通入金从上一日净值 1 计算当天收益。"""
+    day = first_date(state)
+    if not day:
+        return None
+    if any(e.get("settled") and e["side"] == "buy" and e["date"] == day for e in state["events"]):
+        return day
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()

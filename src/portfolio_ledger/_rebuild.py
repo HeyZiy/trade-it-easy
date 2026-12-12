@@ -8,7 +8,7 @@ from data_provider.closing_prices import HistoryPrices
 from src.portfolio_ledger import _benchmarks, _valuation
 from src.portfolio_ledger._history import backup
 from src.portfolio_ledger._replay import daily_views, positive
-from src.portfolio_ledger._store import ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
+from src.portfolio_ledger._store import nav_anchor, ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
 from src.trading_calendar import SHANGHAI
 
 logger = logging.getLogger(__name__)
@@ -16,7 +16,9 @@ logger = logging.getLogger(__name__)
 
 def rebuild_records(state, sessions, fetch, *, config, catalog):
     """复用原始收盘，不沿用失效的历史持仓、市值或回放时的成交价。"""
-    anchor = state["initial"]["date"]
+    anchor = nav_anchor(state)
+    if not anchor:
+        return []
     old = {r["date"]: r for r in state["records"]}
     days = sorted({d for d in sessions if d > anchor})
     flows = [e for e in state["events"] if e["side"] in {"deposit", "withdraw"}]
@@ -69,7 +71,9 @@ def rebuild(ledger, through, fetch=None):
     state = read_ledger_raw(path)
     if fetch is None:
         fetch = HistoryPrices(through.isoformat()).close_prices
-    start = date.fromisoformat(state["initial"]["date"])
+    if not state["events"]:
+        return "尚无流水，请先登记入金"
+    start = date.fromisoformat(nav_anchor(state))
     sessions = {d.isoformat() for d in ledger.adapters.calendar.trading_dates(start, through)}
     existing = {r["date"] for r in state["records"] if r["date"] > start.isoformat()}
     days = sessions | existing

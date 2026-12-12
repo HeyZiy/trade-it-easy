@@ -179,7 +179,7 @@ def test_edit_replays_history_keeps_audit_and_is_idempotent(path):
     ledger.apply(cmd)
     state = read_ledger_raw(path)
     assert result["id"] == original["id"] and result["price"] == 4
-    assert len(state["events"]) == 2 and len(state["event_edits"]) == 1
+    assert len(state["events"]) == 5 and len(state["event_edits"]) == 1
     assert state["event_edits"][0]["before"]["price"] == 3
     assert _view(path)["cash"] == 1408
 
@@ -189,7 +189,7 @@ def test_edit_rejects_later_insufficient_cash_without_writing(path):
     _record(path, "buy", code="588000", qty=500, price=3, fee=1)
     before = path.read_bytes()
     ledger = PortfolioLedger(path)
-    with pytest.raises(ValueError, match="第2笔"):
+    with pytest.raises(ValueError, match="第5笔"):
         ledger.apply(EditEvent(funding["id"], edit_payload(funding, amount=1), request_id=str(uuid4()), revision=ledger.snapshot().revision))
     assert path.read_bytes() == before
 
@@ -217,7 +217,7 @@ def test_delete_confirmed_subscription_replays_cash_shares_and_keeps_audit(path,
     assert deletion["events"] == [debit, confirmation]
     assert ledger.apply(del_cmd) == deletion
     state = read_ledger_raw(path)
-    assert state["events"] == [keep] and state["subscription_deletions"] == [deletion]
+    assert state["events"][3:] == [keep] and state["subscription_deletions"] == [deletion]
     after = ledger.snapshot("2025-01-07")
     assert after.cash == after.cash_by_strategy["core"] == after.custody_cash["unlocated"] == 950
     assert after.pending_fund_value == 0
@@ -235,7 +235,7 @@ def test_delete_single_subscription_from_ledger(path, side):
     entry = _record(path, side, code="019736", amount=10, nav_date="2025-01-06", **fields)
     ledger.apply(DeleteSubscription(entry["id"], request_id=str(uuid4()), revision=ledger.snapshot().revision))
     after = ledger.snapshot("2025-01-07")
-    assert not after.events and after.revision != before
+    assert len(after.events) == 3 and after.revision != before
     assert after.cash == 1000 and after.pending_fund_value == 0 and not after.fund_positions
 
 
@@ -245,9 +245,9 @@ def test_delete_subscription_rejects_dependent_redemption_atomically(path):
     before = path.read_bytes()
     ledger = PortfolioLedger(path)
     rev = ledger.snapshot().revision
-    with pytest.raises(ValueError, match="删除申购会使第2笔流水"):
+    with pytest.raises(ValueError, match="删除申购会使第5笔流水"):
         ledger.preview(DeleteSubscriptionPreviewQuery(entry["id"], rev))
-    with pytest.raises(ValueError, match="删除申购会使第2笔流水"):
+    with pytest.raises(ValueError, match="删除申购会使第5笔流水"):
         ledger.apply(DeleteSubscription(entry["id"], request_id=str(uuid4()), revision=rev))
     assert path.read_bytes() == before
 
@@ -262,7 +262,7 @@ def test_delete_pending_while_nav_fetch_is_in_progress(path, monkeypatch):
 
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", fetch)
     assert ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed", []) == []
-    assert not ledger.snapshot().events
+    assert len(ledger.snapshot().events) == 3
 
 
 def test_edit_rejects_later_overselling_and_stale_revision(path):
@@ -273,7 +273,7 @@ def test_edit_rejects_later_overselling_and_stale_revision(path):
     with pytest.raises(ValueError, match="账户已更新"):
         ledger.apply(EditEvent(first["id"], edit_payload(first, qty=600), request_id=str(uuid4()), revision=stale_rev))
     before = path.read_bytes()
-    with pytest.raises(ValueError, match="第2笔"):
+    with pytest.raises(ValueError, match="第5笔"):
         ledger.apply(EditEvent(first["id"], edit_payload(first, qty=600), request_id=str(uuid4()), revision=ledger.snapshot().revision))
     assert path.read_bytes() == before
 
@@ -304,7 +304,7 @@ def test_edit_context_uses_balance_before_original_sale(path):
 def test_all_history_can_be_edited_beyond_twenty_rows(path):
     for _ in range(22):
         _record(path, "deposit", amount=1)
-    assert len(_view(path)["trades"]) == 22
+    assert len(_view(path)["trades"]) == 25
 
 
 def test_cash_transfer_rejects_overdraft_and_same_strategy(path):
@@ -339,7 +339,7 @@ def test_edit_preserves_future_transfer_valuation_and_rejects_conflicting_retry(
     req_id = str(uuid4())
     rev = ledger.snapshot().revision
     ledger.apply(EditEvent(first["id"], edit_payload(first, amount=200), request_id=req_id, revision=rev))
-    assert ledger.snapshot().events[1] == transfer
+    assert ledger.snapshot().events[-1] == transfer
     with pytest.raises(ValueError, match="内容不一致"):
         ledger.apply(EditEvent(first["id"], edit_payload(first, amount=300), request_id=req_id, revision=rev))
 
@@ -354,8 +354,8 @@ def test_edit_replays_same_day_close_and_next_day_availability(path):
     ledger.apply(EditEvent(purchase["id"], edit_payload(purchase, price=3.5), request_id=str(uuid4()), revision=ledger.snapshot().revision))
 
     snap = ledger.snapshot("2025-01-07")
-    assert list(snap.events[1:]) == [transfer, sale]
-    assert snap.events[0]["id"] == purchase["id"]
+    assert list(snap.events[-2:]) == [transfer, sale]
+    assert snap.events[-3]["id"] == purchase["id"]
 
     def position_before(event):
         view = ledger.preview(EditContextQuery(event["id"], snap.revision))
@@ -409,7 +409,7 @@ def test_fund_assignment_preserves_account_value_and_moves_future_pnl(path):
     context = ledger.preview(EditContextQuery(move["id"], ledger.snapshot().revision))
     assert context["strategy_fund_positions"]["holding_area"]["110020"]["qty"] == 375.78
     original = path.read_bytes()
-    with pytest.raises(ValueError, match="第3笔"):
+    with pytest.raises(ValueError, match="第6笔"):
         ledger.apply(EditEvent(purchase["id"], edit_payload(purchase, qty=100), request_id=str(uuid4()), revision=ledger.snapshot().revision))
     assert path.read_bytes() == original
     ledger.apply(EditEvent(move["id"], edit_payload(move, qty=375.78), request_id=str(uuid4()), revision=ledger.snapshot().revision))

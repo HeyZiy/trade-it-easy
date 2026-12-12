@@ -58,7 +58,7 @@ def test_account_code_only_renames_without_rewriting_ledger_or_nav(tmp_path):
     before = path.read_bytes()
     view = ledger.valuation().to_dict()
     assert view["positions"][0]["name"] == "588000"
-    assert "name" not in ledger.snapshot()._state["initial"]["positions"][0]
+    assert "name" not in next(e for e in ledger.snapshot().events if e["side"] == "buy")
     names.remember({"588000": "科创50ETF"})
     renamed = ledger.valuation().to_dict()
     assert renamed["positions"][0]["name"] == "科创50ETF"

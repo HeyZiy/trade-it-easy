@@ -6,7 +6,7 @@ const options = items => Object.entries(items).map(([id,name])=>`<option value="
 const listed = row => ['buy','sell'].includes(row.side);
 
 export async function openHistory(account, owners, reload, focusId, tools, {filters={},sort={key:"date",dir:-1}}={}) {
-  const {rows,revision,convert} = await accountRequest('/api/etf/history/preview',{});
+  const {rows,revision} = await accountRequest('/api/etf/history/preview',{});
   const dialog = document.createElement('dialog');
   dialog.className = 'history-editor';
   dialog.setAttribute('aria-labelledby','history-title');
@@ -17,7 +17,6 @@ export async function openHistory(account, owners, reload, focusId, tools, {filt
     <div class="section-heading"><h2 id="history-title">历史流水</h2><button type="button" class="text-button" data-close>取消</button></div>
     <div class="history-work">
       <p>可更正场内买卖和出入金。筛选按原流水匹配，预览包含全部改动。场外申赎请在原订单中处理。</p>
-      ${convert ? '<p class="history-notice">首次保存会将全部截面持仓转成同日等额入金和买入，原现金按策略入金。请核对日期和成本。</p>' : ''}
       <details class="history-search" ${matchMedia('(min-width: 700px)').matches?'open':''}>
         <summary>筛选与排序</summary>
         <div class="ledger-fields">${tools.filterFields(rows,filters)}
@@ -185,7 +184,6 @@ export async function openHistory(account, owners, reload, focusId, tools, {filt
     }).join('');
     review.innerHTML=`<h3>账户变动预览</h3><p>${data.price_day?'按 '+esc(data.price_day)+' 已保存行情估值':'暂无已保存收盘行情'}，保存后将重算收益。</p>
       <table><thead><tr><th>项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${totals}</tbody></table>
-      ${convert?'<p class="history-notice">将同时转换全部期初持仓与现金。未更正的持仓按原截面价格生成买入和等额入金。</p>':''}
       <ol>${details}</ol>`;
     work.hidden=true; review.hidden=false; back.hidden=false;
     submit.textContent='备份、保存并重算';

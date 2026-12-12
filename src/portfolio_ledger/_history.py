@@ -1,5 +1,4 @@
-"""将旧持仓展开为资金和成交流水。只有用户提交历史更正时才写入。"""
-from datetime import date, timedelta
+"""批量导入成交与资金流水、预览和更正。"""
 import math
 from pathlib import Path
 from uuid import uuid4
@@ -9,38 +8,50 @@ from src.portfolio_ledger import _valuation as account_valuation
 from src.portfolio_ledger._custody import UNKNOWN
 from src.portfolio_ledger._replay import (cash_allocation, current_owners, money, positive, replay_snapshot,
                                          validate_day, validate_history)
-from src.portfolio_ledger._store import ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
+from src.portfolio_ledger._store import first_date, nav_anchor, ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
 from src.trading_calendar import shanghai_today
 
 EDITABLE = {"buy", "sell", "deposit", "withdraw"}
 
 
-def _opening(initial):
-    """稳定的虚拟编号使预览和提交能定位到相同的行。"""
-    day = initial["date"]
-    for i, item in enumerate(initial["positions"]):
+def import_events(day, positions, cash, allocations):
+    """将已交收的持仓和现金展开。所有入金先于买入，现金按策略单独记账。"""
+    flows, buys = [], []
+    for item in positions:
         owner = current_owners(item).get("strategy", portfolio_config.HOLDING_AREA)
-        key = f"opening-buy-{i}"
-        yield {"id": f"opening-flow-{i}", "date": day, "side": "deposit", "strategy": owner,
-               "amount": round(item["price"] * item["count"], 2), "linked_buy": key}
-        yield {"id": key, "date": day, "side": "buy", "strategy": owner, "opening_lot": True,
-               "code": item["code"], "qty": item["count"], "price": item["price"], "fee": 0.0}
-    for owner, amount in cash_allocation(initial.get("cash_allocations", {}), initial["cash"]).items():
+        key = uuid4().hex
+        amount = round(item["price"] * item["count"], 2)
+        if amount <= 0:
+            raise ValueError("持仓金额不足一分")
+        flows.append({"id": uuid4().hex, "date": day, "side": "deposit", "strategy": owner,
+                      "amount": amount, "linked_buy": key})
+        buys.append({"id": key, "date": day, "side": "buy", "strategy": owner, "settled": True,
+                     "code": item["code"], "qty": item["count"], "price": item["price"], "fee": 0.0})
+    for owner, amount in cash_allocation(allocations, cash).items():
         if amount:
-            yield {"id": f"opening-cash-{owner}", "date": day, "side": "deposit",
-                   "strategy": owner, "amount": amount}
+            flows.append({"id": uuid4().hex, "date": day, "side": "deposit",
+                          "strategy": owner, "amount": amount})
+    return [{**e, "request": dict(e)} for e in flows + buys]
 
 
-def _expanded(state):
-    rows = list(_opening(state["initial"]))
-    if {r["id"] for r in rows}.intersection(e["id"] for e in state["events"]):
-        raise ValueError("历史流水编号冲突，未转换")
-    return [{**r, "request": dict(r)} for r in rows] + state["events"]
+def refresh_base(state, *, config, catalog):
+    """仅缓存从流水派生出的收益基点，不将其用作回放输入。"""
+    day = nav_anchor(state)
+    if not day:
+        state["records"] = []
+        return
+    old = [r for r in state["records"] if r["date"] > day and r["source"] != "净值基点"]
+    source = {**state, "records": []}
+    mark = replay_snapshot(source, day, config=config, catalog=catalog)
+    nav = mark["equity"] / mark["units"] if mark["units"] else 1.0
+    mark.update(date=day, nav=nav, source="净值基点", issues=[], revision=ledger_revision(state, asof=day),
+                strategy_revision=ledger_revision(state, asof=day, include_transfers=True))
+    state["records"] = [mark, *old]
 
 
 def preview(ledger):
     state = read_ledger_raw(ledger.path)
-    events = _expanded(state)
+    events = state["events"]
     links = {e["linked_buy"]: e for e in events if e.get("linked_buy")}
     fields = ("id", "date", "side", "code", "qty", "price", "fee", "strategy", "amount", "trading_account")
     rows = []
@@ -55,13 +66,16 @@ def preview(ledger):
             row["funding_date"] = links[event["id"]]["date"]
             row["funding_amount"] = links[event["id"]]["amount"]
         rows.append(row)
-    return {"rows": rows, "revision": ledger_revision(state, ledger.adapters.config_reader.read()), "convert": bool(state["initial"]["equity"])}
+    return {"rows": rows, "revision": ledger_revision(state, ledger.adapters.config_reader.read())}
 
 
 def _update(row, change, today):
     day = validate_day(change.get("date"), today=today)
     if day < "1990-12-19":
         raise ValueError("日期早于交易日历支持范围")
+    if day != row.get("date"):
+        if row.pop("settled", None) and row["qty"] % 100:
+            row["odd_lot"] = True
     row.update(date=day)
     if row["side"] in ("buy", "sell"):
         qty, fee = change.get("qty"), change.get("fee", 0)
@@ -86,7 +100,7 @@ def _update(row, change, today):
 
 
 def _apply(state, changes, *, today, config, catalog):
-    events = _expanded(state)
+    events = state["events"]
     by_id = {e["id"]: e for e in events}
     links = {e["linked_buy"]: e for e in events if e.get("linked_buy")}
     incoming = set()
@@ -124,21 +138,13 @@ def _apply(state, changes, *, today, config, catalog):
             if change.get("unlink"):
                 del funding["linked_buy"]
     # 保留原有同日顺序。新增入金在当日最先入账，新增交易在当日最后入账。
-    incoming.update(e["id"] for e in events if e["side"] == "deposit" and e["id"].startswith("opening-"))
+    incoming.update(e["id"] for e in events if e.get("linked_buy"))
     events.sort(key=lambda e: (e["date"], e["id"] not in incoming))
     if not events or events[0]["side"] != "deposit":
         raise ValueError("请先补录首笔入金，入金日期不能晚于交易")
     state["events"] = events
-    anchor = (date.fromisoformat(events[0]["date"]) - timedelta(days=1)).isoformat()
-    state["initial"] = {"date": anchor, "cash": 0, "equity": 0, "positions": [], "cash_allocations": {}}
-    # 首笔入金前净值为 1，买入日的费用和收盘涨跌计入收益。
-    old = [r for r in state["records"] if r["date"] > anchor and r["source"] != "用户确认的期初估值"]
-    state["records"] = []
-    base = replay_snapshot(state, anchor, config=config, catalog=catalog)
-    base.update(date=anchor, nav=1.0, source="用户确认的期初估值", issues=[],
-                revision=ledger_revision(state, asof=anchor), strategy_revision=ledger_revision(state, asof=anchor, include_transfers=True))
-    state["records"] = [base, *old]
     validate_history(state, today=today, config=config, catalog=catalog)
+    refresh_base(state, config=config, catalog=catalog)
 
 
 def backup(path):
@@ -173,7 +179,7 @@ def review(ledger, payload):
     def totals():
         view = account_valuation.valuation_view(state, today, price_day, config=config_snap.config, catalog=ledger.adapters.catalog)
         return {"cash": view["cash"], "pnl": view["pnl"], "equity": view["equity"],
-                "start": state["initial"]["date"]}
+                "start": first_date(state)}
 
     before = totals()
     _apply(state, changes, today=today, config=config_snap.config, catalog=ledger.adapters.catalog)
