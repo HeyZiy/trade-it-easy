@@ -19,6 +19,8 @@ from src import fund_plans
 from src.account_advice import strategy_identity
 from src.etf_account import FILENAME as ETF_FILENAME, SHANGHAI, account_data as etf_account_data
 from src.dashboard_quotes import QuoteRefresh
+from src import account_history, account_store
+from src.account_rebuild import HistoryJobs
 from src.dashboard_timing import QueueFull, TimingReports
 from src.portfolio_config import HOLDING_AREA, OWNER_NAMES, STRATEGY_NAMES
 
@@ -30,6 +32,7 @@ ASSET_TYPES = {".js": "text/javascript; charset=utf-8",
                ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 COMPRESSIBLE = {"text/html", "text/plain", "text/css", "text/javascript", "application/json"}
 QUOTES = QuoteRefresh()
+HISTORY = HistoryJobs()
 TIMING_URL = "/research/timing"
 TIMING_API = "/api" + TIMING_URL
 TIMING = TimingReports(ROOT / "data" / "timing_reports",
@@ -105,6 +108,7 @@ def account_data(root):
     path = root / "data" / ETF_FILENAME
     refresh = QUOTES.read(path)
     account = etf_account_data(path)
+    account["history_job"] = HISTORY.read(path)
     account["quote_refresh"] = refresh if refresh and refresh["date"] == account["valuation_date"] else None
     account["dca"] = fund_plans.dca_status(path)
     return account
@@ -226,7 +230,11 @@ class Handler(BaseHTTPRequestHandler):
             FILENAME, cash_rebalance, delete_fund_subscription, dismiss, edit_event, event_context, lookup_fund_names, lookup_fund_nav,
             lookup_security_names, preview_fund_subscription_deletion, record_event, set_budgets,
         )
-        handlers = {"/api/etf/event": record_event, "/api/etf/dismiss": dismiss,
+        handlers = {"/api/etf/history/preview": account_history.preview,
+                    "/api/etf/history/review": account_history.review,
+                    "/api/etf/history/save": account_history.correct,
+                    "/api/etf/history/rebuild": lambda path, _: HISTORY.start(path),
+                    "/api/etf/event": record_event, "/api/etf/dismiss": dismiss,
                     "/api/etf/budgets": set_budgets, "/api/etf/event/edit": edit_event,
                     "/api/etf/event/delete-subscription": delete_fund_subscription,
                     "/api/etf/event/preview-delete-subscription": preview_fund_subscription_deletion,
@@ -257,13 +265,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             # 配置包含所有策略的产品列表和分类，单次记账请求则很小。
-            limit = 1024 * 1024 if self.path == "/api/etf/config" else 16384
+            limit = 1024 * 1024 if self.path in {"/api/etf/config", "/api/etf/history/review", "/api/etf/history/save"} else 16384
             if not 0 < length <= limit:
                 raise ValueError("请求内容过长或为空")
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("记账内容须为对象")
-            result = handlers[self.path](ROOT / "data" / FILENAME, payload)
+            path = ROOT / "data" / FILENAME
+            result = handlers[self.path](path, payload)
+            if self.path == "/api/etf/history/save":
+                HISTORY.start(path, changed=True)
+            elif self.path in {"/api/etf/event/edit", "/api/etf/event/delete-subscription", "/api/etf/event"}:
+                account = account_store.load(path)
+                if any(r["source"] == "收盘行情" and r["revision"] != account_store.revision(account, r["date"])
+                       for r in account["records"]):
+                    HISTORY.start(path, changed=True)
         except (ValueError, TypeError, KeyError) as error:
             self.respond(json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8", status=400)
@@ -273,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(json.dumps({"error": "保存失败，请刷新核对后重试。"}, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8", status=500)
             return
-        self.respond(json.dumps(result if self.path in {"/api/etf/event/context", "/api/etf/cash/rebalance", "/api/etf/fund/nav",
+        self.respond(json.dumps(result if self.path in {"/api/etf/history/preview", "/api/etf/history/review", "/api/etf/history/save", "/api/etf/event/context", "/api/etf/cash/rebalance", "/api/etf/fund/nav",
                                                             "/api/etf/fund/names", "/api/etf/security/names"} else {"ok": True},
                                 ensure_ascii=False).encode(), "application/json; charset=utf-8")
 

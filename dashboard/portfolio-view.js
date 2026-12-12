@@ -93,16 +93,20 @@ export function createPortfolioView({
     </section>`;
   }
 
+  function recordLink(code,channel) {
+    return `<button type="button" class="text-button" data-record-code="${esc(code)}" data-record-channel="${channel}" aria-label="查看 ${esc(code)} 流水">流水</button>`;
+  }
+
   function positionActions(code, strategy, held=true, suggestion=null) {
     const button = side => `<button type="button" class="text-button" ${suggestion?.side===side ? `data-fill="${suggestion.index}"` : `data-position-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"`}>${side==='buy' ? '买入' : '卖出'}</button>`;
-    return `<div class="position-actions">${button('buy')}${held ? button('sell') : ''}</div>`;
+    return `<div class="position-actions">${button('buy')}${held ? button('sell') : ''}${held ? recordLink(code,'listed') : ''}</div>`;
   }
 
   function fundActions(code, held, strategy='') {
     if (strategy && !ownerViews().find(row => row.id === strategy)?.accepts_funds) return '';
     const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}">${label}</button>`;
     const dca = strategy ? `<button type="button" class="text-button" data-fund-dca="${esc(code)}" data-strategy="${esc(strategy)}">定投</button>` : '';
-    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${dca}</div>`;
+    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${dca}${recordLink(code,'fund')}</div>`;
   }
 
   function fundMark(row) {

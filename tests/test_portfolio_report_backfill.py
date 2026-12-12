@@ -142,3 +142,28 @@ def test_close_report_stays_quiet_without_actions_and_retries_failed_delivery(tm
     assert len(sent) == 2
     assert allocation_report.publish("2026-09-25", actions, reports_dir=tmp_path)
     assert "仍待处理" not in sent[2]
+
+
+def test_expired_close_outside_five_day_window_is_replayed(account, monkeypatch):
+    """只修改旧流水，原有收盘价足够时不再请求该日行情。"""
+    from data_provider.closing_prices import HistoryPrices
+    from src.account_store import save
+    wallet.collect_close(account, "2026-09-22", lambda *_: {"510300": 11})
+    state = wallet.load(account)
+    state["records"][-1]["revision"] = "expired"
+    state["records"][-1]["nav"] = 99
+    save(account, state)
+    calls = []
+
+    def prices(_, codes, day):
+        calls.append(day)
+        return {code: 10 for code in codes}
+
+    monkeypatch.setattr(HistoryPrices, "close_prices", prices)
+    _, errors = entry.run(now=NOW + timedelta(days=12), backfill=True)
+    assert errors == 0
+    saved = wallet.load(account)
+    old = next(r for r in saved["records"] if r["date"] == "2026-09-22")
+    assert old["nav"] == pytest.approx(2100 / 2000)
+    assert old["revision"] == wallet.revision(saved, old["date"])
+    assert calls and "2026-09-22" not in calls

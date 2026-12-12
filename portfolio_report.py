@@ -136,6 +136,22 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False):
                 except Exception:
                     logger.exception("当日定投记账失败，请核对定投计划")
             state = load_core(path)
+        # 中断的历史重算或更早的过期记录，不受日常五日补采窗口限制。
+        if backfill and not dry_run and asof is None and window and (
+            state.get("history_pending") or any(
+                r["source"] == "收盘行情" and r["date"] < window[0].isoformat()
+                and r["revision"] != revision(state, r["date"]) for r in state["records"]
+            )
+        ):
+            from data_provider.closing_prices import HistoryPrices
+            from src.account_rebuild import rebuild
+            try:
+                result = rebuild(path, target, HistoryPrices(target.isoformat()).close_prices,
+                                 benchmark_returns, calendar=get_trading_dates)
+                logger.info("收盘历史回补：%s", result)
+                state = load_core(path)
+            except Exception:
+                logger.exception("历史重算未完成，继续日常收盘采集")
         first_day = datetime.fromisoformat(state["initial"]["date"]).date() + timedelta(days=1)
         healed, lingering = _backfill_records(
             state, window, first_day=first_day, target=target, collect_day=collect_day,

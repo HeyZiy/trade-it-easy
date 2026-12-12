@@ -22,6 +22,13 @@ export function chartSection(account) {
   return `<section class="section chart-section" aria-labelledby="chart-title">
     <div class="section-heading"><div><h2 id="chart-title">${esc(accountName(account))} · 收盘收益</h2></div>
       <div class="range-buttons" role="group" aria-label="收益曲线时间范围" ${!hasHistory ? 'hidden' : ''}>${[['30','近30天'],['90','近90天'],['all','全部']].map(([value,label]) => `<button type="button" data-range="${value}" class="${chartRange === value ? 'active' : ''}" aria-pressed="${chartRange === value}">${label}</button>`).join('')}</div></div>
+    ${account?.id === 'etf' && account.can_record ? `<div class="history-tools">
+      <button class="text-button" id="history-edit">历史流水</button>
+      <button class="text-button" id="history-rebuild" ${account.history_job?.running ? 'disabled' : ''}>重算收益</button>
+      <span role="status">${esc(account.history_job?.message || '')}</span>
+      ${account.history_gaps?.length ? `<details><summary>${account.history_gaps.length} 个收盘日待修复</summary>
+        ${account.history_gaps.map(r=>`<div>${esc(r.date)} · ${esc(r.issues.join('、'))}</div>`).join('')}</details>` : ''}
+    </div>` : ''}
     <div class="chart-summary" aria-live="polite">
       <div class="chart-metric primary"><small><i class="legend-line"></i><span id="chart-return-label">累计收益率</span></small><b id="chart-nav">—</b></div>
       <div class="chart-metric benchmark" ${!hasBenchmark ? 'hidden' : ''}><small><i class="legend-line benchmark"></i>同期基准</small><b id="chart-base">—</b></div>
@@ -111,11 +118,12 @@ function drawChart(account) {
   if (navPath) {
     const area = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     area.setAttribute('class', 'chart-account-area');
-    const lastX = [...navPath.matchAll(/([\d.]+),[\d.]+/g)].map(m => Number(m[1]));
     const zeroY = y(0).toFixed(2);
-    const firstX = lastX.length ? lastX[0].toFixed(2) : left;
-    const endX = lastX.length ? lastX.at(-1).toFixed(2) : left;
-    area.setAttribute('d', `${navPath}L${endX},${zeroY} L${firstX},${zeroY} Z`);
+    const segments = navPath.split('M').filter(Boolean).map(segment => {
+      const xs = segment.trim().split('L').map(point => point.split(',')[0]);
+      return `M${segment}L${xs.at(-1)},${zeroY} L${xs[0]},${zeroY} Z`;
+    });
+    area.setAttribute('d', segments.join(' '));
     area.setAttribute('fill', `url(#${gradientId})`);
     svg.querySelector('.chart-benchmark').before(area);
   }

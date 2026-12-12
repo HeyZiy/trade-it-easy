@@ -373,7 +373,7 @@ def make_event(payload, request_id, day, view, *, config=None, historical=False,
         event.update(_assignment(payload, view, allow_book_value=allow_book_value))
     elif side in {"buy", "sell"}:
         qty, price = payload.get("qty"), money(payload.get("price"))
-        if not positive(qty) or int(qty) != qty or (side == "buy" and qty % 100):
+        if not positive(qty) or int(qty) != qty or (side == "buy" and qty % 100 and not (historical and payload.get("opening_lot"))):
             raise ValueError("份额须为正整数，买入须为100份的整数倍")
         qty = int(qty)
         code = canonical_stock_code(payload.get("code", ""))
@@ -455,6 +455,7 @@ class _Replay:
         self.fund_shares = {}
         self.fund_cost = {}
         self.fund_trade_marks = {}
+        self.observed_navs = state.get("_observed_navs", {})
         self.fund_history = {code: sorted(history.items()) for code, history in state.get("fund_navs", {}).items()}
         self.net_capital = dict.fromkeys(portfolio_config.OWNER_NAMES, 0.0)
         for row in positions:
@@ -485,11 +486,17 @@ class _Replay:
         while self.record and self.record["date"] <= day:
             # 当日收盘价可以用于查看和校验，流水推进时沿用交易前已有的价格。
             marks = self.day_closes if self.record["date"] == day else self.marks
-            marks.update({row["code"]: row["close"] for row in self.record["positions"]
-                          if positive(row.get("close"))})
+            if "closing_prices" in self.record:
+                marks.update(self.record["closing_prices"])
+            else:
+                marks.update({row["code"]: row["close"] for row in self.record["positions"]
+                              if positive(row.get("close"))})
             self.record = next(self.records, None)
 
     def _fund_mark(self, code):
+        observed = self.observed_navs.get(self.day, {}).get(code)
+        if observed and positive(observed.get("nav")) and observed.get("date") and observed["date"] <= self.day:
+            return max((observed["date"], observed["nav"]), self.fund_trade_marks.get(code, ("", None)))
         marks = self.fund_history.get(code, ())
         index = bisect_right(marks, (self.day, math.inf)) - 1
         published = marks[index] if index >= 0 else ("", None)
@@ -641,7 +648,7 @@ class _Replay:
             equity = math.fsum(assets.values())
             delta = event["amount"] * (1 if side == "deposit" else -1)
             self._flow_units(strategy, delta, assets)
-            self.units += delta / (equity / self.units)
+            self.units += delta / (equity / self.units) if self.units else delta
             self.cash += delta
             self.cash_by_strategy[strategy] += delta
             self.net_flows += delta
@@ -797,6 +804,19 @@ class _Replay:
         }
 
 
+def daily_views(state, days):
+    """按日期顺推一次。调用方须在推进下一日前消费当日视图并提交收盘价。"""
+    replay = _Replay(state)
+    events = iter(state["events"])
+    event = next(events, None)
+    for day in days:
+        while event and event["date"] <= day:
+            replay.apply(event)
+            event = next(events, None)
+        replay._advance(day)
+        yield day, replay
+
+
 def snapshot(state, asof, prices=None):
     """重放流水，按指定日期返回账户事实。"""
     replay = _Replay(state)
@@ -830,15 +850,20 @@ def replay_edit(state, index, payload, min_day, max_day):
     return _replay_correction(state, edit_index=index, replacement=payload)
 
 
+def validate_history(state):
+    """历史补录、移动或迁移后，逐笔校验余额、持仓和后续流水的依赖。"""
+    _replay_correction(state, validate_all=True)
+
+
 def replay_without_subscription(state, removed_ids):
     """验证去掉误录申购后，其他流水仍能按原内容记账。"""
     return _replay_correction(state, removed_ids=removed_ids)
 
 
-def _replay_correction(state, *, edit_index=None, replacement=None, removed_ids=frozenset()):
+def _replay_correction(state, *, edit_index=None, replacement=None, removed_ids=frozenset(), validate_all=False):
     replay = _Replay(state)
     events = []
-    changed = False
+    changed = validate_all
     for i, stored in enumerate(state["events"]):
         if stored["id"] in removed_ids:
             changed = True
@@ -869,7 +894,7 @@ def _replay_correction(state, *, edit_index=None, replacement=None, removed_ids=
             event = checked if editing else stored
             replay.apply(event)
         except (ValueError, KeyError, ZeroDivisionError) as error:
-            action = "更正" if edit_index is not None else "删除申购"
+            action = "更正" if edit_index is not None or validate_all else "删除申购"
             raise ValueError(f"{action}会使第{i + 1}笔流水（{candidate['date']}）无效：{error}") from error
         events.append(event)
     return events

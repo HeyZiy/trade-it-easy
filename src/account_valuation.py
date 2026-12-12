@@ -34,11 +34,16 @@ def valuation_day(today, *, now=None):
 
 def close_record(state, asof, close_prices, *, revision, strategy_revision=None):
     """生成采集日的收盘成绩，缺收盘价或基金净值时标记待估值。"""
-    current = snapshot(state, asof)
+    return value_close(asof, close_prices, lambda prices: snapshot(state, asof, prices),
+                       revision, strategy_revision)
+
+
+def value_close(asof, close_prices, view_at, revision, strategy_revision):
+    current = view_at(None)
     codes = [row["code"] for row in current["positions"]]
     prices, missing = holding_closes(codes, asof, close_prices)
     issues = ["缺少当日收盘价：" + "、".join(missing)] if missing else []
-    view = snapshot(state, asof, prices)
+    view = view_at(prices)
     for key in ("trading_accounts", "custody_cash", "custody_positions"):
         view.pop(key)
     missing_funds = [code for code, row in view["fund_positions"].items() if row["nav"] is None]

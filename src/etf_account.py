@@ -365,6 +365,8 @@ def _edit_location(state, payload):
     if index is None:
         raise ValueError("流水不存在")
     old = events[index]
+    if old.get("opening_lot") or old.get("linked_buy"):
+        raise ValueError("请在收益曲线的历史流水中修改关联入金和买入")
     if old.get("receipt_only"):
         side = payload.get("side")
         if (side not in {None, "fund_redeem"} and not (side == "fund_redeem_reschedule" and old.get("scheduled"))) or payload.get("scheduled"):
@@ -427,6 +429,8 @@ def edit_event(path, payload):
                                                    "after": state["events"][index]})
         if old["side"] != "custody_transfer" or state["events"][index]["side"] != "custody_transfer":
             account_advice.invalidate_after_edit(state, _today().isoformat())
+        from src.account_history import backup
+        backup(path)
         _save(path, state)
         return state["events"][index]
 
@@ -474,6 +478,8 @@ def delete_fund_subscription(path, payload):
         deletion = {"id": request_id, "request": payload, "date": today, "events": removed}
         deletions.append(deletion)
         account_advice.invalidate_after_edit(state, today)
+        from src.account_history import backup
+        backup(path)
         _save(path, state)
         return deletion
 
@@ -710,6 +716,8 @@ def account_data(path):
             "has_events": bool(state["events"]),
             "benchmark_name": account_benchmarks.benchmark_name("etf"),
             "warnings": warnings,
+            "history_gaps": [{"date": r["date"], "issues": r["issues"] or ["流水已更正，需重算"]}
+                             for r in records if r["date"] not in valid_dates],
             "history": [{"date": r["date"], "nav": r["nav"] if r["date"] in valid_dates else None,
                          "benchmark_nav": benchmark.get(r["date"]) if r["date"] in valid_dates else None}
                         for r in records]}

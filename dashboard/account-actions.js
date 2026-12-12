@@ -1,3 +1,4 @@
+import { openHistory } from './history-editor.js';
 import { esc, finite, accountRequest } from './common.js';
 
 import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel } from './dashboard-format.js';
@@ -5,7 +6,7 @@ import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel 
 export function createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
   openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
-  openFundOrders, bindRecords, bindReconciliation,
+  openFundOrders, bindRecords, ledgerTools, bindReconciliation,
 }) {
   function closeActionMenus() {
     for (const list of document.querySelectorAll('.action-menu-list:not([hidden])')) {
@@ -48,9 +49,18 @@ export function createAccountActions({
     }
   }
 
+  let historyTimer;
   function bindAccountActions(view) {
     const account = currentAccount();
     if (!account?.can_record || (view.id!=='etf' && view.account_id!=='etf')) return;
+    clearTimeout(historyTimer);
+    if (account.history_job?.running) historyTimer=setTimeout(()=>reloadAccount().catch(error=>{
+      document.querySelector('#status').textContent=error.message;
+    }),2300);
+    const openLedger=(id,opts={})=>openHistory(account,[...currentStrategies(),account.holding_area].filter(Boolean),reloadAccount,id,ledgerTools,opts);
+    const edit=document.querySelector('#history-edit'), rebuild=document.querySelector('#history-rebuild');
+    if (edit) edit.onclick=()=>openLedger().catch(error=>{document.querySelector('#status').textContent=error.message;});
+    if (rebuild) rebuild.onclick=()=>withGuard(rebuild,()=>accountRequest('/api/etf/history/rebuild',{}));
     if (view.id === 'etf') bindReconciliation(account);
     bindActionMenus();
     const strategy = view.account_id==='etf' ? view.id : 'holding_area';
@@ -66,6 +76,11 @@ export function createAccountActions({
     async function editRecordEvent(button) {
       button.disabled=true;
       try {
+        const event=account.trades?.find(row=>row.id===button.dataset.editEvent);
+        if (event?.opening_lot || event?.linked_buy) {
+          button.disabled=false;
+          return await openLedger(event.linked_buy || event.id);
+        }
         const context=await accountRequest('/api/etf/event/context',{revision:account.revision,event_id:button.dataset.editEvent});
         const before={...account,...context};
         if (button.hasAttribute('data-undo-credit')) {
@@ -82,7 +97,7 @@ export function createAccountActions({
       finally {button.disabled=false;}
     }
     document.querySelectorAll('[data-edit-event]').forEach(button=>button.onclick=()=>editRecordEvent(button));
-    bindRecords(view, editRecordEvent);
+    bindRecords(view, editRecordEvent, openLedger);
     document.querySelectorAll('[data-position-side]').forEach(button => button.onclick = () => openEntry(account, {side:button.dataset.positionSide,code:button.dataset.code}, button.dataset.strategy));
     for (const button of document.querySelectorAll('[data-holding-transfer]')) {
       const {code, kind, strategy} = button.dataset;

@@ -57,7 +57,7 @@ const portfolio = createPortfolioView({
 const {bindAccountActions} = createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
   openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
-  openFundOrders: fundOrders.open, bindRecords: records.bindRecords, bindReconciliation: portfolio.bindReconciliation,
+  openFundOrders: fundOrders.open, bindRecords: records.bindRecords, ledgerTools: records.ledgerTools, bindReconciliation: portfolio.bindReconciliation,
 });
 const {updateQuoteControls, scheduleQuotePoll, refreshQuotes} = createQuoteRefresh({
   currentAccount, activeView, reloadAccount,

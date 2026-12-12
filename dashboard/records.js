@@ -14,26 +14,48 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     return view.id === 'etf' ? view.trades : [...(view.trades || [])].reverse();
   }
 
+  function filterFields(rows,filters={}) {
+    const account = currentAccount();
+    const options = (values, selected, label) => [...new Set(values.filter(Boolean))].sort().map(value =>
+      `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(label(value))}</option>`).join('');
+    return `
+        <label>交易日期起 <input type="date" name="start" value="${esc(filters.start || '')}"></label>
+        <label>交易日期止 <input type="date" name="end" value="${esc(filters.end || '')}"></label>
+        <label>代码或名称 <input type="search" name="code" size="12" value="${esc(filters.code || '')}"></label>
+        <label>交易账户 <select name="account"><option value="">全部</option>${options(rows.flatMap(recordAccounts).concat(filters.account || []), filters.account, id => custodyName(account,id))}</select></label>
+        <label>类型 <select name="type"><option value="">全部</option>${options(rows.map(recordType).concat(filters.type || []), filters.type, type => type === 'pending_assign' ? '在途申购归属划转' : SIDES[type] || type)}</select></label>
+        <label>策略 <select name="strategy"><option value="">全部</option>${options([...rows.flatMap(owners),filters.strategy],filters.strategy,id=>strategyName(id)||id)}</select></label>
+        <label>渠道 <select name="channel"><option value="">全部</option>${options(['listed','fund'],filters.channel,k=>k==='fund'?'场外':'场内')}</select></label>`;
+  }
+
+  function owners(row) {
+    return [row.strategy || (isFundTrade(row.side)?'core':''), row.from_strategy, ...Object.keys(row.cash_allocations || {})];
+  }
+
+  function isFund(row) {
+    return isFundTrade(row.side) || ['fund','pending'].includes(row.kind);
+  }
+
+  function productName(row) {
+    if (!row.code) return '';
+    if (isFund(row)) return fundDisplayName(row.code) || row.name || '场外基金';
+    return currentAccount().positions.find(item=>item.code===row.code)?.name || row.name || row.code;
+  }
+
   function recordSection(view) {
     const rows = recordRows(view);
     const display = recordDisplays.get(view.id);
     const filters = display?.filters || {};
-    const account = currentAccount();
-    const options = (values, selected, label) => [...new Set(values)].sort().map(value =>
-      `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(label(value))}</option>`).join('');
     return `<section id="account-records" class="section" aria-labelledby="account-records-title" tabindex="-1" ${display?.expanded ? '' : 'hidden'}>
       <div class="section-heading"><h2 id="account-records-title">${view.id === 'etf' ? '账户流水' : '策略流水'}</h2>
         <div class="allocation-actions">
+          <button type="button" id="batch-records" class="text-button">批量编辑</button>
           <button type="button" id="export-records" class="text-button">导出 CSV</button>
           <button type="button" id="close-records" class="text-button">收起流水</button>
         </div>
       </div>
       <div id="record-filters" class="allocation-actions">
-        <label>交易日期起 <input type="date" name="start" value="${esc(filters.start || '')}"></label>
-        <label>交易日期止 <input type="date" name="end" value="${esc(filters.end || '')}"></label>
-        <label>代码 <input type="search" name="code" size="8" value="${esc(filters.code || '')}"></label>
-        <label>交易账户 <select name="account"><option value="">全部</option>${options(rows.flatMap(recordAccounts), filters.account, id => custodyName(account,id))}</select></label>
-        <label>类型 <select name="type"><option value="">全部</option>${options(rows.map(recordType), filters.type, type => type === 'pending_assign' ? '在途申购归属划转' : SIDES[type] || type)}</select></label>
+        ${filterFields(rows,filters)}
         <button type="button" id="reset-record-filters" class="text-button">清除筛选</button>
       </div>
       <div class="section-heading">
@@ -50,12 +72,14 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     return [row.trading_account || 'unlocated', row.to_account].filter(Boolean);
   }
 
-  function filterRecords(rows, {start, end, code, account, type}) {
+  function filterRecords(rows, {start, end, code, account, type, strategy, channel}) {
     const query = (code || '').trim().toLowerCase();
     return rows.filter(row => {
       const day = reportDate(subscriptionDay(row) || row.date);
       return (!start || day >= start) && (!end || day <= end)
-        && (!query || String(row.code || '').toLowerCase().includes(query))
+        && (!query || [row.code,productName(row)].some(value=>String(value || '').toLowerCase().includes(query)))
+        && (!strategy || owners(row).includes(strategy))
+        && (!channel || (row.code && channel===(isFund(row)?'fund':'listed')))
         && (!account || recordAccounts(row).includes(account))
         && (!type || recordType(row) === type);
     });
@@ -116,8 +140,8 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
   function recordTable(rows, sort) {
     if (!rows.length) return '<div class="empty">暂无流水</div>';
     const body = rows.map(row => {
-      const fund = isFundTrade(row.side) || ['fund','pending'].includes(row.kind);
-      const name = fund ? fundDisplayName(row.code) || '场外基金' : row.code ? currentAccount().positions.find(item=>item.code===row.code)?.name || row.name || row.code : '';
+      const fund = isFund(row);
+      const name = productName(row);
       let detail = [name, row.code && name!==row.code ? row.code : '', strategyName(row.strategy || (isFundTrade(row.side) ? 'core' : ''))].filter(Boolean).join(' · ') || '账户资金';
       const account=currentAccount();
       if (row.side === 'assign') detail = [fund && name, row.code, `${strategyName(row.from_strategy)} → ${strategyName(row.strategy)}`].filter(Boolean).join(' · ');
@@ -146,7 +170,12 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       return `<div class="table-wrap"><table><thead><tr>${sortTh('交易日期','date',sort)}<th scope="col">类型 / 明细</th>${sortTh('份额','qty',sort,true)}${sortTh('价格或金额 / 元','amount',sort,true)}${sortTh('手续费 / 元','fee',sort,true)}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
-  function bindRecords(view, editRecordEvent) {
+  function sorted(rows,filters,sort) {
+    return sortRows(filterRecords(rows,filters),sort,(row,key)=>key==='date' ? (subscriptionDay(row)||row.date)
+      : key==='qty' ? row.qty : key==='amount' ? recordAmount(row) : recordFee(row));
+  }
+
+  function bindRecords(view, editRecordEvent, openLedger) {
     const viewId = view.id;
     if (!recordDisplays.has(viewId)) recordDisplays.set(viewId, {expanded:false, all:false, sort:{key:'date', dir:-1}});
     const display = recordDisplays.get(viewId);
@@ -175,8 +204,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     let filtered;
     function updateResults() {
       display.filters = Object.fromEntries(fields.map(field => [field.name, field.value]));
-      filtered = sortRows(filterRecords(rows, display.filters), display.sort, (row, key) => key === 'date' ? (subscriptionDay(row) || row.date)
-        : key === 'qty' ? row.qty : key === 'amount' ? recordAmount(row) : recordFee(row));
+      filtered = sorted(rows,display.filters,display.sort);
       allRecords.hidden = filtered.length <= 20;
       allRecords.textContent = display.all ? '只看最近 20 笔' : `查看全部 ${filtered.length} 笔`;
       exportButton.disabled = !filtered.length;
@@ -184,6 +212,17 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       results.innerHTML = recordTable(display.all ? filtered : filtered.slice(0,20), display.sort);
     }
     controls.oninput = updateResults;
+    section.querySelector('#batch-records').onclick=()=>openLedger(null,{
+      filters:{...display.filters,...(viewId==='etf'?{}:{strategy:viewId})}, sort:display.sort
+    }).catch(error=>{document.querySelector('#status').textContent=error.message;});
+    document.querySelectorAll('[data-record-code]').forEach(button=>button.onclick=()=>{
+      const lookup={code:button.dataset.recordCode,channel:button.dataset.recordChannel};
+      for (const field of fields) field.value=lookup[field.name] || '';
+      display.sort={key:'date',dir:-1};
+      display.all=false;
+      updateResults();
+      setExpanded(true);
+    });
     section.querySelector('#reset-record-filters').onclick = () => {
       for (const field of fields) field.value = '';
       updateResults();
@@ -252,5 +291,5 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     entryReceipt = '';
   }
 
-  return { recordSection, bindRecords, recordsExpanded, receiptText, clearReceipt, showEntryReceipt };
+  return { ledgerTools:{filterFields,sorted,productName}, recordSection, bindRecords, recordsExpanded, receiptText, clearReceipt, showEntryReceipt };
 }
