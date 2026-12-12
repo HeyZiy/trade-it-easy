@@ -12,17 +12,6 @@ from typing import List
 
 import markdown2
 
-TRUNCATION_SUFFIX = "\n\n...(本段内容过长已截断)"
-PAGE_MARKER_PREFIX = f"\n\n📄"
-PAGE_MARKER_SAFE_BYTES = 16 # "\n\n📄 9999/9999"
-PAGE_MARKER_SAFE_LEN = 13   # "\n\n📄 9999/9999"
-MIN_MAX_WORDS = 10
-MIN_MAX_BYTES = 40
-
-# Unicode code point ranges for special characters.
-_SPECIAL_CHAR_RANGE = (0x10000, 0xFFFFF)
-_SPECIAL_CHAR_REGEX = re.compile(r'[\U00010000-\U000FFFFF]')
-
 # <br> 换行标签（飞书纯文本不渲染 HTML，统一转 " / "）
 _BR_TAG_RE = re.compile(r"\s*<br\s*/?>\s*")
 

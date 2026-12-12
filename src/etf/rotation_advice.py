@@ -6,7 +6,6 @@ import math
 from dataclasses import asdict
 
 from data_provider.security_names import security_name
-from src.advice_identity import short_digest
 from src.etf.rotation import ACCOUNT, TARGET_COUNT, RotationRow, plan_rotation, top_targets
 
 RULESET = "four-window-top2"
@@ -84,9 +83,9 @@ def advice(signal, strategy, today, *, account_revision, dismissed) -> tuple[lis
     has_sells = bool(plan["sells"])
     result = []
     for order in plan["orders"]:
-        identity = short_digest(
-            f"rotation:{key}:{account_revision}:{order.code}:{order.action}:{order.shares}"
-        )
+        identity = hashlib.sha256(
+            f"rotation:{key}:{account_revision}:{order.code}:{order.action}:{order.shares}".encode()
+        ).hexdigest()[:24]
         current_shares = positions.get(order.code, {}).get("count", 0)
         change = order.shares if order.action == "buy" else -order.shares
         amount = round(order.amount, 2)

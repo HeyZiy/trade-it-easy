@@ -1,35 +1,44 @@
-"""账户与策略基准，按估值交易日固定权重合成。"""
+"""Composite daily-weight benchmark calculation for PortfolioLedger."""
+
+from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
 import math
+from typing import Any
 
-from src.account_replay import positive
-from src.account_store import revision
-from src.account_valuation import valid_records
-from src.trading_calendar import TRADING_DAY_LOOKBACK_DAYS, get_trading_dates
+from src.portfolio_ledger._ports import BenchmarkFeed, TradingCalendar
+from src.portfolio_ledger._replay import positive
+from src.portfolio_ledger._store import ledger_revision
+from src.portfolio_ledger._valuation import valid_records
+from src.trading_calendar import TRADING_DAY_LOOKBACK_DAYS
 
 CSI_300 = "H00300"
 CSI_BOND = "H11001"
-DEFINITIONS = {
-    "etf": ("沪深300全收益60% + 中证全债40%", {CSI_300: .60, CSI_BOND: .40}),
-    "core": ("沪深300全收益30% + 标普500 ETF净值35% + 黄金ETF净值5% + 货币30%",
-             {CSI_300: .30, "513500": .35, "159934": .05, "001821": .30}),
+DEFINITIONS: dict[str, tuple[str, dict[str, float]]] = {
+    "etf": ("沪深300全收益60% + 中证全债40%", {CSI_300: 0.60, CSI_BOND: 0.40}),
+    "core": (
+        "沪深300全收益30% + 标普500 ETF净值35% + 黄金ETF净值5% + 货币30%",
+        {CSI_300: 0.30, "513500": 0.35, "159934": 0.05, "001821": 0.30},
+    ),
     "rotation": ("沪深300全收益", {CSI_300: 1.0}),
     "quality": ("中证800全收益", {"H00906": 1.0}),
 }
 METHOD = "cn-close-daily-weights-v1"
 
 
-def benchmark_name(key):
+def benchmark_name(key: str) -> str:
     return DEFINITIONS[key][0]
 
 
-def benchmark_navs(state, key, anchor):
+def benchmark_navs(state: dict[str, Any], key: str, anchor: str) -> dict[str, float]:
     saved = state.get("benchmark_series", {}).get(key, {})
-    if (saved.get("anchor") == anchor and saved.get("method") == METHOD
-            and saved.get("weights") == DEFINITIONS[key][1]):
+    if (
+        saved.get("anchor") == anchor
+        and saved.get("method") == METHOD
+        and saved.get("weights") == DEFINITIONS[key][1]
+    ):
         return saved["navs"]
     return {}
 
@@ -43,19 +52,19 @@ class PendingBenchmark:
     start: str
 
 
-def pending_benchmarks(state, through):
-    """各组合从自身首个有效净值日开始，续算从第一个缺口之前的基准净值起步。"""
+def pending_benchmarks(state: dict[str, Any], through: str) -> list[PendingBenchmark]:
+    """Identify per-Sleeve benchmark intervals needing calculation up to through."""
     _, valid = valid_records(state, through)
-    dates = {key: [] for key in DEFINITIONS}
+    dates: dict[str, list[str]] = {key: [] for key in DEFINITIONS}
     for row in valid:
         day = row["date"]
         dates["etf"].append(day)
-        if row.get("strategy_revision") == revision(state, day, include_transfers=True):
+        if row.get("strategy_revision") == ledger_revision(state, asof=day, include_transfers=True):
             for key, nav in row.get("strategy_navs", {}).items():
                 if key in dates and positive(nav):
                     dates[key].append(day)
 
-    plans = []
+    plans: list[PendingBenchmark] = []
     for key, days in dates.items():
         if not days:
             continue
@@ -68,24 +77,30 @@ def pending_benchmarks(state, through):
     return plans
 
 
-def collect_benchmarks(plans, load_returns):
+def collect_benchmarks(
+    plans: list[PendingBenchmark],
+    calendar: TradingCalendar,
+    feed: BenchmarkFeed,
+) -> dict[str, dict[str, Any]]:
+    """Fetch benchmark returns via BenchmarkFeed outside lock and compound missing NAVs."""
     if not plans:
         return {}
     first = min(date.fromisoformat(plan.start) for plan in plans)
     through = max(date.fromisoformat(plan.missing[-1]) for plan in plans)
-    sessions = [day.isoformat() for day in get_trading_dates(
-        first - timedelta(days=TRADING_DAY_LOOKBACK_DAYS), through)]
-    # 至少包含起点对应的上一收盘，作为第一段收益的分母。
+    sessions = [
+        day.isoformat()
+        for day in calendar.trading_dates(first - timedelta(days=TRADING_DAY_LOOKBACK_DAYS), through)
+    ]
     start_index = bisect_right(sessions, first.isoformat()) - 1
     sessions = sessions[start_index:] if start_index >= 0 else []
     symbols = {symbol for plan in plans if plan.missing[-1] > plan.start for symbol in DEFINITIONS[plan.key][1]}
-    returns = load_returns(sorted(symbols), sessions) if symbols and len(sessions) > 1 else {}
+    returns = feed.daily_returns(sorted(symbols), sessions) if symbols and len(sessions) > 1 else {}
 
-    results = {}
+    results: dict[str, dict[str, Any]] = {}
     for plan in plans:
         weights = DEFINITIONS[plan.key][1]
-        navs = {**plan.known, plan.anchor: 1.0}
-        level = navs[plan.start]
+        navs: dict[str, float] = {**plan.known, plan.anchor: 1.0}
+        level: float | None = navs[plan.start]
         missing = set(plan.missing)
         for day in sessions[bisect_right(sessions, plan.start):]:
             if day > plan.missing[-1]:

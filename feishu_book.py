@@ -7,9 +7,10 @@ import re
 from uuid import NAMESPACE_URL, uuid5
 
 from data_provider.security_names import is_listed_code
-from src import etf_account, portfolio_config, trading_accounts
+from src import portfolio_config
 from src.config import setup_env
-from src.trading_calendar import SHANGHAI, shanghai_today
+from src.portfolio_ledger import DEFAULT_PATH, PortfolioLedger, RecordEvent, StaleRevisionError
+from src.trading_calendar import SHANGHAI
 
 
 logger = logging.getLogger(__name__)
@@ -40,18 +41,8 @@ def _trade_fields(content):
     return dict(side=side, strategy=strategy, code=code, qty=int(qty), price=float(price)), account
 
 
-def _trading_account(config, name):
-    if name == "待归属":
-        return trading_accounts.UNKNOWN
-    accounts = (config.get("trading_accounts") or {}).get("accounts", {})
-    matches = [key for key, row in accounts.items() if row["channel"] == "listed" and row["name"].strip() == name]
-    if not matches:
-        raise ValueError("请填写看板中显示的场内交易账户名称。")
-    return matches[0]
-
-
-def _existing(state, request_id):
-    return next((row for row in state["events"] if row["id"] == request_id), None)
+def _existing(snap, request_id):
+    return next((row for row in snap.events if row["id"] == request_id), None)
 
 
 def _positions(path, args):
@@ -59,15 +50,12 @@ def _positions(path, args):
         return "请输入 pos 加六位代码，例如 pos 510300。"
     code = args[0]
     try:
-        state = etf_account.load(path)
+        snap = PortfolioLedger(path).snapshot()
     except FileNotFoundError:
         return "请检查投资账户和账户配置是否已初始化。"
-    view = etf_account.snapshot(state, shanghai_today().isoformat())
-    accounts = (state["_config"].get("trading_accounts") or {}).get("accounts", {})
+    accounts = (snap.config.get("trading_accounts") or {}).get("accounts", {})
     lines = []
-    for row in view["custody_positions"]:
-        if row["code"] != code:
-            continue
+    for row in snap.positions_for(code=code):
         kind = "场内" if row["kind"] == "listed" else "场外基金"
         owner = portfolio_config.OWNER_NAMES[row["strategy"]]
         account = accounts.get(row["account"], {}).get("name", "待归属")
@@ -79,22 +67,23 @@ def _positions(path, args):
 
 
 def _book(path, request_id, create_time, content):
-    state = etf_account.load(path)
-    if existing := _existing(state, request_id):
+    ledger = PortfolioLedger(path)
+    snap = ledger.snapshot()
+    if existing := _existing(snap, request_id):
         return existing
     fields, account = _trade_fields(content)
     try:
         day = datetime.fromtimestamp(int(create_time) / 1000, SHANGHAI).date().isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         raise ValueError("无法识别消息日期，请在看板记账。") from None
-    payload = dict(fields, date=day, request_id=request_id, revision=etf_account.revision(state))
+    payload = dict(fields, date=day)
     if account:
-        payload["trading_account"] = _trading_account(state["_config"], account[0])
+        payload["trading_account"] = snap.resolve_custody_account(account[0], channel="listed")
     try:
-        return etf_account.record_event(path, payload)
-    except ValueError:
-        # 同一条消息可能在读取版本后由另一个进程先写入。
-        if existing := _existing(etf_account.load(path), request_id):
+        return ledger.apply(RecordEvent(payload, request_id=request_id, revision=snap.revision))
+    except StaleRevisionError:
+        fresh = ledger.snapshot()
+        if existing := _existing(fresh, request_id):
             return existing
         raise
 
@@ -153,7 +142,7 @@ def listen(app_id, secret, allowed_open_id, identify):
     client = lark.Client.builder().app_id(app_id).app_secret(secret).timeout(3).build()
 
     def on_message(data):
-        text = handle_message(data.event, path=etf_account.ACCOUNT_PATH,
+        text = handle_message(data.event, path=DEFAULT_PATH,
                               allowed_open_id=allowed_open_id, identify=identify)
         if text is None:
             return

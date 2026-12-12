@@ -1,8 +1,8 @@
-import { esc, finite } from './common.js';
+import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { number, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
-import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 
 import { chartSection } from './performance.js';
 
@@ -102,11 +102,32 @@ export function createPortfolioView({
     return `<div class="position-actions">${button('buy')}${held ? button('sell') : ''}${held ? recordLink(code,'listed') : ''}</div>`;
   }
 
-  function fundActions(code, held, strategy='') {
+  function fundActions(code, held, strategy='', accountId='') {
     if (strategy && !ownerViews().find(row => row.id === strategy)?.accepts_funds) return '';
-    const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}">${label}</button>`;
+    const accAttr = accountId ? ` data-account="${esc(accountId)}"` : '';
+    const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>${label}</button>`;
+    const remind = held ? `<button type="button" class="text-button" data-fund-remind="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>预约卖出</button>` : '';
     const dca = strategy ? `<button type="button" class="text-button" data-fund-dca="${esc(code)}" data-strategy="${esc(strategy)}">定投</button>` : '';
-    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${dca}${recordLink(code,'fund')}</div>`;
+    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${remind}${dca}${recordLink(code,'fund')}</div>`;
+  }
+
+  function fundHoldingHint(code, strategy='', accountId='') {
+    const lots = (currentAccount().fund_lots?.lots || []).filter(item =>
+      item.code === code && (!strategy || item.strategy === strategy) && (!accountId || item.trading_account === accountId));
+    if (!lots.length) return '';
+    const minDays = Math.min(...lots.map(item => item.held_days));
+    const maxDays = Math.max(...lots.map(item => item.held_days));
+    const all7d = lots.every(item => item.ready_7d);
+    const max7dDate = lots.map(item => item.min_7d_sell_date).sort().at(-1);
+    const span = minDays === maxDays ? `持有 ${minDays} 天` : `持有 ${minDays}~${maxDays} 天`;
+    return `<small>${span}${all7d ? '' : ` · ${max7dDate} 全满7天`}</small>`;
+  }
+
+  function deferredSellReminder(products, strategyId) {
+    const codes = new Set(products.filter(p => p.kind === 'fund').map(p => p.code));
+    if (!codes.size) return null;
+    return (currentAccount().sell_reminders || [])
+      .find(item => item.strategy === strategyId && codes.has(item.code) && !item.due_next_trade_day) || null;
   }
 
   function fundMark(row) {
@@ -188,12 +209,13 @@ export function createPortfolioView({
         const ownership = holdingOwnership(product.code, owners, product.kind) + assetClassButton(product.source, product.kind);
         const moves = slices.map(row => `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${custody.indexOf(row)}">划转</button>`).join('');
         const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button>`).join('');
-        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy) : positionActions(product.code, strategy);
+        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy, id) : positionActions(product.code, strategy);
         const mark = product.kind === 'fund' ? (product.qty ? fundMark(product.source) : '—') : quotePrice(product.source);
+        const holdingHint = product.kind === 'fund' && product.qty ? fundHoldingHint(product.code, '', id) : '';
         const mobileCount = product.kind === 'fund' ? (product.qty ? ` · ${fundShares(product.qty)} 份` : '') : ` · ${number(product.qty)} 份`;
         groupOf(id).push({
           name: product.name, account: id, qty, price: product.price, amount: value, ratio: share(value),
-          html: `<tr data-holding-kind="${product.kind}" data-asset-class="${product.asset_class || 'unknown'}" data-account="${esc(id)}" data-amount="${value === null ? '' : value}" data-ratio="${share(value) === null ? '' : share(value)}"><td>${esc(product.name)}<small>${esc(product.code)}<span class="holding-mobile-count">${mobileCount}</span></small>${ownership}</td><td>${esc(custodyName(account, id))}</td><td class="num">${qty === null ? '—' : product.kind === 'fund' ? fundShares(qty) : number(qty)}</td><td class="num">${mark}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pendingAmount)}</td><td class="num">${ratio(value, account.equity)}</td><td>${actions}${moves}${links}</td></tr>`,
+          html: `<tr data-holding-kind="${product.kind}" data-asset-class="${product.asset_class || 'unknown'}" data-account="${esc(id)}" data-amount="${value === null ? '' : value}" data-ratio="${share(value) === null ? '' : share(value)}"><td>${esc(product.name)}<small>${esc(product.code)}<span class="holding-mobile-count">${mobileCount}</span></small>${holdingHint}${ownership}</td><td>${esc(custodyName(account, id))}</td><td class="num">${qty === null ? '—' : product.kind === 'fund' ? fundShares(qty) : number(qty)}</td><td class="num">${mark}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pendingAmount)}</td><td class="num">${ratio(value, account.equity)}</td><td>${actions}${moves}${links}</td></tr>`,
         });
       }
     }
@@ -389,8 +411,9 @@ export function createPortfolioView({
       ? fundActions(row.code, held, strategyId)
       : positionActions(row.code, strategyId, held);
     const mobile = held ? `<small class="allocation-product-mobile">${shares} 份${fund ? (nav ? ` · 净值 ${nav}<br>${esc(row.date)}` : ' · 待估值') : ''}</small>` : '';
-    return `<tr class="allocation-product-row">
-      <td>${esc(name)}${note ? `<small>${esc(note)}</small>` : ''}${mobile}</td>
+      const holdingHint = fund && held ? fundHoldingHint(row.code, strategyId) : '';
+      return `<tr class="allocation-product-row">
+      <td>${esc(name)}${note ? `<small>${esc(note)}</small>` : ''}${holdingHint}${mobile}</td>
       <td class="num">${shares}</td><td class="num">${fund || held ? mark : '—'}</td><td class="num">${cell}${pendingNote(pending)}</td>
       <td></td><td><span class="allocation-product-mobile">${held ? `${cell}${value === null ? '' : ' 元'}` : '—'}</span></td><td>${action}</td>
     </tr>`;
@@ -478,7 +501,8 @@ export function createPortfolioView({
       const shares = fund ? fundShares(position.qty) : number(position?.count);
       const mark = held ? (fund ? fundMark(position) : quotePrice(position)) : '—';
       const review = absReview || relReview;
-      const level = review ? 'strong' : tradeEligible ? 'attention' : '';
+      const deferred = gap > 0 && tradeEligible ? deferredSellReminder(products, strategy.id) : null;
+      const level = deferred ? '' : review ? 'strong' : tradeEligible ? 'attention' : '';
       const index = suggestions.findIndex(item=>item.code===code);
       const item = suggestions[index];
       let difference;
@@ -489,7 +513,7 @@ export function createPortfolioView({
         difference = '<span class="subtle">已配平</span>';
       } else {
         const deviationText = finite(relative) ? `相对偏离 ${pct(relative)}` : `偏离 ${(deviation*100).toFixed(2)} 个百分点`;
-        difference = `<strong class="allocation-gap">${gap>0 ? '超配' : '低配'} ${money(Math.abs(gap))} 元</strong><small>${deviationText}</small>`;
+        difference = `<strong class="allocation-gap">${gap>0 ? '超配' : '低配'} ${money(Math.abs(gap))} 元</strong><small>${deviationText}</small>${deferred ? `<small>已预约 ${esc(deferred.remind_date)} 卖出</small>` : ''}`;
       }
       const reference = item
         ? `<small>参考${item.side==='sell' ? '减持' : '增持'}约 ${number(item.qty)} 份</small>${item.cash_note ? `<small class="cash-note">${esc(item.cash_note)}</small>` : ''}`
@@ -502,7 +526,7 @@ export function createPortfolioView({
           : positionActions(position.code, strategy.id, held, item ? {...item,index} : null);
         const productName = fund ? fundDisplayName(position.code) : position.name;
         const notes = [productName !== name && productName, position.code].filter(Boolean);
-        details = `<small>${esc(notes.join(' · '))}</small>`;
+        details = `<small>${esc(notes.join(' · '))}</small>${fund && held ? fundHoldingHint(position.code, strategy.id) : ''}`;
         if (held) details += `<div class="allocation-product-mobile"><small>${shares} 份${fund ? ` · ${mark}` : ''}</small></div>`;
       } else {
         details = '<small>组内合计</small>';

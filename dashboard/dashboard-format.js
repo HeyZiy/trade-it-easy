@@ -1,4 +1,4 @@
-import { finite } from './common.js';
+import { finite } from './ui-core.js';
 
 const number = value => finite(value) ? value.toLocaleString('zh-CN', {maximumFractionDigits:0}) : '—';
 const price = value => finite(value) ? value.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:4}) : '—';

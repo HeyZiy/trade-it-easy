@@ -1,11 +1,11 @@
 import { openHistory } from './history-editor.js';
-import { esc, finite, accountRequest } from './common.js';
+import { esc, finite, accountRequest } from './ui-core.js';
 
 import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel } from './dashboard-format.js';
 
 export function createAccountActions({
   currentAccount, currentStrategies, fundDisplayName, reloadAccount, showEntryReceipt,
-  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans,
+  openEntry, openCashAdjust, openCustodyMove, openFundTrade, openFundVoid, openRedemptionSchedule, openDcaPlans, openSellReminder,
   openFundOrders, bindRecords, ledgerTools, bindReconciliation,
 }) {
   function closeActionMenus() {
@@ -123,8 +123,32 @@ export function createAccountActions({
     document.querySelectorAll('[data-redeem-void]').forEach(button=>button.onclick=()=>
       openFundVoid(account, view, account.fund_redeem_pending[button.dataset.redeemVoid], 'fund_redeem_void'));
     for (const button of document.querySelectorAll('[data-fund-side]')) {
-      button.onclick = () => openFundTrade(account, button.dataset.fundSide, button.dataset.code, button.dataset.strategy);
+      button.onclick = () => openFundTrade(
+        account, button.dataset.fundSide, button.dataset.code, button.dataset.strategy,
+        null, null, null, null, button.dataset.account || '',
+      );
     }
+    for (const button of document.querySelectorAll('[data-fund-remind]')) {
+      const acc = button.dataset.account || '';
+      const lot = acc
+        ? (account.fund_lots?.lots || []).find(item => item.code === button.dataset.fundRemind && (!button.dataset.strategy || item.strategy === button.dataset.strategy) && item.trading_account === acc)
+        : null;
+      button.onclick = () => openSellReminder(account, button.dataset.fundRemind, button.dataset.strategy, lot ? {lot} : {});
+    }
+    const findReminder = id => (account.sell_reminders || []).find(item => item.id === id);
+    document.querySelectorAll('[data-reminder-redeem]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderRedeem);
+      if (rem) openFundTrade(account, 'fund_redeem', rem.code, rem.strategy, null, null, null, rem);
+    });
+    document.querySelectorAll('[data-reminder-edit]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderEdit);
+      if (rem) openSellReminder(account, rem.code, rem.strategy, {reminder: rem});
+    });
+    document.querySelectorAll('[data-reminder-delete]').forEach(button => button.onclick = () => {
+      const rem = findReminder(button.dataset.reminderDelete);
+      if (!rem) return;
+      withGuard(button, () => accountRequest('/api/etf/sell-reminders/delete', {id: rem.id}));
+    });
     document.querySelectorAll('[data-open-cash]').forEach(button=>button.onclick=()=>openCashAllocation(account));
     document.querySelectorAll('[data-cash-rebalance]').forEach(button=>button.onclick=()=>openCashAllocation(account,{rebalance:true}));
     document.querySelectorAll('[data-fill]').forEach(button => button.onclick = () => openEntry(account, view.suggestions[Number(button.dataset.fill)], strategy));

@@ -6,15 +6,161 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import date
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional, Protocol
 
 import pandas as pd
 
 import src.trading_calendar as trading_calendar
 from data_provider.security_names import names_for
-from src.quality_pool import config, feeds, screener
+from src.quality_pool import config, execution, feeds, screener
 
 logger = logging.getLogger(__name__)
+
+
+class QualityFeed(Protocol):
+    """Market data and security reference port for the Quality Pool cycle."""
+
+    def fetch_universe(self, signal_date: str) -> set[str]: ...
+    def fetch_signal_status(self, codes: list[str], asof: str, today: str) -> pd.DataFrame: ...
+    def fetch_execution_status(self, codes: list[str], exec_date: str) -> pd.DataFrame: ...
+    def fetch_closes(self, codes: list[str], asof: str, *, rows: int = config.SCORE_CLOSES) -> pd.DataFrame: ...
+    def raw_closes_at(self, codes: list[str], asof: str) -> dict[str, float]: ...
+    def fetch_fundamentals(
+        self,
+        codes: list[str],
+        asof: str,
+        raw_closes: dict[str, float] | None = None,
+        *,
+        min_profit_yoy: float | None = None,
+    ) -> pd.DataFrame: ...
+    def fetch_industries(self, codes: list[str], asof: str) -> dict[str, str]: ...
+    def fetch_realtime_prices(self, codes: list[str]) -> dict[str, float]: ...
+    def day_limits(
+        self,
+        codes: list[str],
+        exec_date: str,
+        *,
+        status: pd.DataFrame | None = None,
+    ) -> dict[str, tuple[float, float]]: ...
+    def names_for(self, codes: Iterable[str]) -> dict[str, str]: ...
+
+
+class DefaultQualityFeed:
+    """Production adapter delegating to src.quality_pool.feeds and cached security names."""
+
+    def fetch_universe(self, signal_date: str) -> set[str]:
+        return feeds.fetch_universe(signal_date)
+
+    def fetch_signal_status(self, codes: list[str], asof: str, today: str) -> pd.DataFrame:
+        return feeds.fetch_signal_status(codes, asof, today)
+
+    def fetch_execution_status(self, codes: list[str], exec_date: str) -> pd.DataFrame:
+        return feeds.fetch_execution_status(codes, exec_date)
+
+    def fetch_closes(self, codes: list[str], asof: str, *, rows: int = config.SCORE_CLOSES) -> pd.DataFrame:
+        return feeds.fetch_closes(codes, asof, rows=rows)
+
+    def raw_closes_at(self, codes: list[str], asof: str) -> dict[str, float]:
+        return feeds.raw_closes_at(codes, asof)
+
+    def fetch_fundamentals(
+        self,
+        codes: list[str],
+        asof: str,
+        raw_closes: dict[str, float] | None = None,
+        *,
+        min_profit_yoy: float | None = None,
+    ) -> pd.DataFrame:
+        if min_profit_yoy is None:
+            return feeds.fetch_fundamentals(codes, asof, raw_closes=raw_closes)
+        return feeds.fetch_fundamentals(codes, asof, raw_closes=raw_closes, min_profit_yoy=min_profit_yoy)
+
+    def fetch_industries(self, codes: list[str], asof: str) -> dict[str, str]:
+        return feeds.fetch_industries(codes, asof)
+
+    def fetch_realtime_prices(self, codes: list[str]) -> dict[str, float]:
+        return feeds.fetch_realtime_prices(codes)
+
+    def day_limits(
+        self,
+        codes: list[str],
+        exec_date: str,
+        *,
+        status: pd.DataFrame | None = None,
+    ) -> dict[str, tuple[float, float]]:
+        return feeds.day_limits(codes, exec_date, status=status)
+
+    def names_for(self, codes: Iterable[str]) -> dict[str, str]:
+        return names_for(codes)
+
+
+def empty_state() -> dict:
+    """Initialize blank persisted Quality Pool cycle state."""
+    return restore_state({})
+
+
+def restore_state(raw: dict) -> dict:
+    """Restore persisted Quality Pool cycle state while ignoring legacy fields."""
+    restored = {
+        "pending_plan": raw.get("pending_plan"),
+        "exit_queue": dict(raw.get("exit_queue") or {}),
+        "signal_retry": raw.get("signal_retry", False),
+        "last_signal_date": raw.get("last_signal_date"),
+    }
+    if isinstance(raw.get("screening_report"), dict):
+        restored["screening_report"] = dict(raw["screening_report"])
+    return restored
+
+
+def build_snapshot(
+    exec_date: str,
+    selected: list[str],
+    *,
+    account_facts: dict,
+    feed: QualityFeed | None = None,
+) -> execution.ExecSnapshot:
+    """Assemble execution-time holdings, budget, prices, trading status, and price limits."""
+    active_feed = feed or DefaultQualityFeed()
+    positions = account_facts["positions"]
+    counts = {p["code"]: p["count"] for p in positions}
+    avail = {p["code"]: p["avail_count"] for p in positions}
+    cash, equity = account_facts["cash"], account_facts["budget"]
+    codes = sorted(counts.keys() | set(selected))
+    prices = active_feed.fetch_realtime_prices(codes)
+    status = active_feed.fetch_execution_status(codes, exec_date)
+    limits = active_feed.day_limits(codes, exec_date, status=status)
+
+    suspended: dict = {}
+    st: dict = {}
+    unavailable = set()
+    for code in codes:
+        if (
+            code in status.index
+            and all(col in status.columns and pd.notna(status.at[code, col]) for col in ("is_st", "is_suspended"))
+        ):
+            suspended[code] = bool(status.at[code, "is_suspended"])
+            st[code] = bool(status.at[code, "is_st"])
+        else:
+            unavailable.add(code)
+            suspended[code] = True
+            st[code] = True
+            logger.warning(f"[quality_pool] 状态表缺 {code}，按停牌/ST 处置")
+        if code not in limits:
+            unavailable.add(code)
+
+    return execution.ExecSnapshot(
+        trade_date=exec_date,
+        counts=counts,
+        avail=avail,
+        cash=cash,
+        equity=equity,
+        prices=prices,
+        names=active_feed.names_for(codes),
+        suspended=suspended,
+        st=st,
+        limits=limits,
+        unavailable=unavailable,
+    )
 
 
 @dataclass
@@ -67,45 +213,57 @@ class SignalPlan:
                    exit_reasons=dict(raw.get("exit_reasons", {})))
 
 
-def _fundamentals(codes: set[str], asof: str) -> pd.DataFrame:
+def _fundamentals(codes: set[str], asof: str, *, feed: QualityFeed) -> pd.DataFrame:
     if not codes:
         return pd.DataFrame()
     ordered = sorted(codes)
-    raw_close = feeds.raw_closes_at(ordered, asof)
-    return feeds.fetch_fundamentals(ordered, asof, raw_closes=raw_close)
+    raw_close = feed.raw_closes_at(ordered, asof)
+    return feed.fetch_fundamentals(ordered, asof, raw_closes=raw_close)
 
 
-def run_signal(today: date, dry_run: bool = False,
-               *, state: dict, held_codes: set[str], state_writer, observe_full_pool: bool = False) -> str:
+def run_signal(
+    today: date,
+    dry_run: bool = False,
+    *,
+    state: dict,
+    held_codes: set[str],
+    state_writer,
+    observe_full_pool: bool = False,
+    feed: QualityFeed | None = None,
+) -> str:
     """同日有效名单可复用，失败或过期的名单重新生成。"""
+    active_feed = feed or DefaultQualityFeed()
     day = today.isoformat()
-    if (state.get('last_signal_date') == day and not state.get('signal_retry')
-            and SignalPlan.from_stored(state.get('pending_plan'), day) is not None):
-        return '- 今日名单已生成，不重复本轮。'
+    if (
+        state.get("last_signal_date") == day
+        and not state.get("signal_retry")
+        and SignalPlan.from_stored(state.get("pending_plan"), day) is not None
+    ):
+        return "- 今日名单已生成，不重复本轮。"
 
     asof = trading_calendar.previous_trading_day(today).isoformat()
     lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}"]
-    state['signal_retry'] = True
-    state['pending_plan'] = None
+    state["signal_retry"] = True
+    state["pending_plan"] = None
     if not dry_run:
         state_writer(state)
     try:
         held = set(held_codes)
-        universe = feeds.fetch_universe(asof)
-        status = feeds.fetch_signal_status(sorted(universe | held), asof, day)
+        universe = active_feed.fetch_universe(asof)
+        status = active_feed.fetch_signal_status(sorted(universe | held), asof, day)
         if status.empty:
-            raise RuntimeError('状态快照为空')
+            raise RuntimeError("状态快照为空")
         audit = {c: {} for c in held}
         incumbents = held & universe
-        holdings = _fundamentals(incumbents, asof)
+        holdings = _fundamentals(incumbents, asof, feed=active_feed)
         passed = set(screener.build_pool(incumbents, holdings, status, audit=audit))
-    except Exception as exc:
+    except Exception:
         logger.exception("持仓资格检查失败")
         return "\n".join(lines + ["- 数据异常，暂停生成新名单。"])
 
-    unknown = {c for c in held if audit[c]['pool_state'] == 'unknown'}
-    exits = {c: config.EXIT_OUT_OF_POOL for c in held if audit[c]['pool_state'] == 'failed'}
-    exits.update({c: reason for c, reason in state['exit_queue'].items() if c in unknown})
+    unknown = {c for c in held if audit[c]["pool_state"] == "unknown"}
+    exits = {c: config.EXIT_OUT_OF_POOL for c in held if audit[c]["pool_state"] == "failed"}
+    exits.update({c: reason for c, reason in state["exit_queue"].items() if c in unknown})
     # 无有效补位时：目标名单 = 留存名单（entry 分支会分别重建两者）。
     kept = sorted(held - exits.keys())
     selected = list(kept)
@@ -115,24 +273,31 @@ def run_signal(today: date, dry_run: bool = False,
     has_vacancy = len(kept) < config.TOP_N
     if has_vacancy or observe_full_pool:
         try:
-            is_st = status.get('is_st', pd.Series(dtype='boolean'))
+            is_st = status.get("is_st", pd.Series(dtype="boolean"))
             non_st = is_st.index[is_st.eq(False).fillna(False)]
             candidates = (universe - held).intersection(non_st)
-            new_fundamentals = feeds.fetch_fundamentals(sorted(candidates), asof,
-                                                        min_profit_yoy=config.NP_YOY_MIN)
+            new_fundamentals = active_feed.fetch_fundamentals(
+                sorted(candidates), asof, min_profit_yoy=config.NP_YOY_MIN
+            )
             quality_pool = passed | set(screener.build_pool(candidates, new_fundamentals, status))
             fundamentals = pd.concat([holdings, new_fundamentals])
             rankable = []
             if quality_pool:
-                ranking_status = status if 'is_suspended' in status else feeds.fetch_execution_status(
-                    sorted(quality_pool), day)
-                active = ranking_status.index[ranking_status['is_suspended'].eq(False).fillna(False)]
+                ranking_status = (
+                    status
+                    if "is_suspended" in status
+                    else active_feed.fetch_execution_status(sorted(quality_pool), day)
+                )
+                active = ranking_status.index[ranking_status["is_suspended"].eq(False).fillna(False)]
                 rankable = sorted(quality_pool.intersection(active))
             if rankable:
-                closes = feeds.fetch_closes(rankable, asof, rows=config.SCORE_CLOSES)
-                if (closes.empty or len(closes) != config.SCORE_CLOSES
-                        or pd.Timestamp(closes.index[-1]).normalize() != pd.Timestamp(asof)):
-                    raise RuntimeError('收盘矩阵未完整更新至上一交易日')
+                closes = active_feed.fetch_closes(rankable, asof, rows=config.SCORE_CLOSES)
+                if (
+                    closes.empty
+                    or len(closes) != config.SCORE_CLOSES
+                    or pd.Timestamp(closes.index[-1]).normalize() != pd.Timestamp(asof)
+                ):
+                    raise RuntimeError("收盘矩阵未完整更新至上一交易日")
                 ranked, scores = screener.rank_pool(rankable, closes, fundamentals)
             eligible = quality_pool
             if ranked:
@@ -143,9 +308,10 @@ def run_signal(today: date, dry_run: bool = False,
                     candidates = [code for code in ranked if code not in blocked]
                     industry_codes = set(candidates) | held
                     if industry_codes:
-                        industries = feeds.fetch_industries(sorted(industry_codes), asof)
+                        industries = active_feed.fetch_industries(sorted(industry_codes), asof)
                     selected, kept = screener.select_candidates(
-                        candidates, held, passed, industries, unknown - exits.keys())
+                        candidates, held, passed, industries, unknown - exits.keys()
+                    )
         except Exception as exc:
             logger.exception("新仓排序失败")
             entry_error = exc
@@ -176,11 +342,11 @@ def run_signal(today: date, dry_run: bool = False,
                  f"计划退出 {len(exits)} | 暂缓判断 {len(unknown)}")
     if entry_error is not None:
         lines.append(f"- ⚠️ 补位数据异常，暂停新买入：{entry_error}")
-    names = names_for(held | set(selected) | (eligible or set()))
+    names = active_feed.names_for(held | set(selected) | (eligible or set()))
     lines += render_decision_table(decisions, names)
     if eligible is not None:
         metrics = fundamentals.loc[fundamentals.index.isin(eligible)].to_dict("index")
-        lines += render_pool_table(eligible, ranked, scores, names, held, set(selected), metrics,
+        lines += render_pool_table(eligible, ranked, scores, names, held, selected, metrics,
                                    observation_only=not has_vacancy)
     elif entry_error is None:
         lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
@@ -237,20 +403,23 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
     lines = ["", heading, "",
              f"通过质量筛选 {len(eligible)} 只，参与五因子排名 {len(ranked)} 只。"
              f"有空位时沿全榜补位，最多持有 {config.TOP_N} 只。",
-             "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"]
+             "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"
+             "综合排名只用于决定顺位；实际补位按「顺位」从小到大。"]
     if unranked:
         lines.append(f"另有 {len(unranked)} 只因停牌状态、波动率或价格历史未参与排名。")
     if eligible:
         lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 净利同比 | 采用 PE | TTM PE | PB |",
                   "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
+    # 顺位 = selected 的次序（保持排名与行业过滤后的候选顺序），已剔除 MA20 弱势与行业名额已满的候选。
+    queue = {code: i for i, code in enumerate((c for c in selected if c not in held), 1)}
     for i, code in enumerate([*ranked, *unranked], 1):
         position = str(i) if i <= len(ranked) else "—"
         score = f"{scores[code]['entry_score']:.2f}" if code in scores else "—"
         momentum = f"{scores[code]['momentum']:+.2%}" if code in scores else "—"
         if code in held:
             status = "留存"
-        elif code in selected:
-            status = "待执行检查"
+        elif code in queue:
+            status = f"补位第 {queue[code]} 顺位"
         elif code not in scores:
             status = "未参与排名"
         else:

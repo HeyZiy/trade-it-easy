@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from data_provider.security_names import names_for
-from src.quality_pool import config, feeds, signal, state
+from src.quality_pool import config, feeds, signal
 from test_quality_pool_state import env, _patch_signal_data
 
 
@@ -21,7 +21,7 @@ def test_signal_uses_today_st_for_holding_exit_and_checks_suspension_for_ranking
         return pd.DataFrame({'is_suspended': [False]}, index=codes)
 
     env.setattr(feeds, 'fetch_execution_status', execution_status)
-    current = state.empty_state()
+    current = signal.empty_state()
     signal.run_signal(dt.date(2026, 10, 5), state=current,
                       held_codes={"600001"}, state_writer=lambda _: None)
     plan = current["pending_plan"]

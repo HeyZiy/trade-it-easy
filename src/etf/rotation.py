@@ -11,9 +11,11 @@ import pandas as pd
 
 from data_provider.etf import EtfBars, etf_daily_bars
 from data_provider.security_names import security_name
-from src.etf.momentum import EtfOrder
-from src.mx.executor import floor_lot
 from src.trading_calendar import latest_trading_day_on_or_before
+
+
+def _floor_lot(shares: float) -> int:
+    return int(shares // 100) * 100
 
 
 LOOKBACK_DAYS = 20
@@ -46,6 +48,22 @@ class RotationRow:
     score: float          # 对数价格回归斜率；数据不足或非法为 nan
     eligible: bool = False
     rank: int = 0         # 合格候选内排名（1 = 最强）；不合格为 0
+
+
+@dataclass
+class EtfOrder:
+    """ETF 策略调仓指令（建议展示与记账确认共用）。"""
+    code: str
+    name: str
+    action: str           # buy / sell
+    shares: int
+    price: float
+    amount: float
+    reason: str
+
+    @property
+    def qty(self) -> int:
+        return self.shares
 
 
 # ── 判定核（零 I/O）──
@@ -222,7 +240,7 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
     for code, position in held.items():
         quantity = held_shares[code]
         if code in targets:
-            quantity = floor_lot(max(0, quantity - desired[code]))
+            quantity = _floor_lot(max(0, quantity - desired[code]))
             reason = "成员变更，等权配平"
         elif code not in pool_codes:
             reason = "已移出池子，兜底卖出"
@@ -242,7 +260,7 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
         target_quantity = desired[code]
         if math.isfinite(budget_per_target):
             target_quantity = min(target_quantity, affordable_shares(budget_per_target, row.price))
-        quantity = min(floor_lot(max(0, target_quantity - held_shares.get(code, 0))),
+        quantity = min(_floor_lot(max(0, target_quantity - held_shares.get(code, 0))),
                        affordable_shares(cash, row.price))
         if quantity <= 0:
             continue

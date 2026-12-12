@@ -4,19 +4,17 @@ import logging
 from pathlib import Path
 import threading
 
-from data_provider.benchmark_returns import benchmark_returns
 from data_provider.closing_prices import HistoryPrices
-from src import account_benchmarks, account_valuation, etf_account
-from src.account_history import backup
-from src.account_replay import daily_views, positive
-from src.account_store import load, revision, save
-from src.json_store import locked
-from src.trading_calendar import SHANGHAI, get_trading_dates
+from src.portfolio_ledger import _benchmarks, _valuation
+from src.portfolio_ledger._history import backup
+from src.portfolio_ledger._replay import daily_views, positive
+from src.portfolio_ledger._store import ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
+from src.trading_calendar import SHANGHAI
 
 logger = logging.getLogger(__name__)
 
 
-def rebuild_records(state, sessions, fetch):
+def rebuild_records(state, sessions, fetch, *, config, catalog):
     """复用原始收盘，不沿用失效的历史持仓、市值或回放时的成交价。"""
     anchor = state["initial"]["date"]
     old = {r["date"]: r for r in state["records"]}
@@ -27,7 +25,7 @@ def rebuild_records(state, sessions, fetch):
     source = {**state, "records": [old[anchor]],
               "_observed_navs": {day: row.get("fund_positions", {}) for day, row in old.items()}}
     results = [old[anchor]]
-    for day, replay in daily_views(source, days):
+    for day, replay in daily_views(source, days, config=config, catalog=catalog):
         previous = results[-1]
         if previous["issues"] and not dependency:
             missing_prices = {r["code"] for r in previous["positions"]} - previous["closing_prices"].keys()
@@ -36,7 +34,7 @@ def rebuild_records(state, sessions, fetch):
                 dependency = f'{previous["date"]} 缺收盘价，出入金份额待重算'
 
         def quotes(codes, asof):
-            known = account_valuation.closing_prices(state, asof)
+            known = _valuation.closing_prices(state, asof)
             missing = sorted(set(codes) - known.keys())
             if missing:
                 try:
@@ -46,9 +44,9 @@ def rebuild_records(state, sessions, fetch):
                     logger.exception("历史行情获取失败 %s", asof)
             return {c: known[c] for c in codes if c in known}
 
-        row = account_valuation.value_close(
-            day, quotes, lambda prices: replay.view(day, prices), revision(state, day),
-            revision(state, day, include_transfers=True))
+        row = _valuation.value_close(
+            day, quotes, lambda prices: replay.view(day, prices), ledger_revision(state, asof=day),
+            ledger_revision(state, asof=day, include_transfers=True))
         if dependency:
             row["issues"].append(dependency)
             row.update(nav=None, strategy_navs=dict.fromkeys(row["strategy_navs"]))
@@ -57,20 +55,32 @@ def rebuild_records(state, sessions, fetch):
     return results
 
 
-def rebuild(path, through, fetch, load_returns, *, calendar=None):
-    state = load(path)
+def needs_rebuild(path, *, before=None):
+    state = read_ledger_raw(path)
+    return state.get("history_pending", False) or any(
+        r["source"] == "收盘行情" and (before is None or r["date"] < before)
+        and r["revision"] != ledger_revision(state, asof=r["date"]) for r in state["records"]
+    )
+
+
+def rebuild(ledger, through, fetch=None):
+    path = ledger.path
+    config_snap = ledger.adapters.config_reader.read()
+    state = read_ledger_raw(path)
+    if fetch is None:
+        fetch = HistoryPrices(through.isoformat()).close_prices
     start = date.fromisoformat(state["initial"]["date"])
-    sessions = {d.isoformat() for d in (calendar or get_trading_dates)(start, through)}
+    sessions = {d.isoformat() for d in ledger.adapters.calendar.trading_dates(start, through)}
     existing = {r["date"] for r in state["records"] if r["date"] > start.isoformat()}
     days = sessions | existing
     if not sessions and state.get("history_edits") and start < through:
         raise ValueError("交易日历不可用，无法确认新增日期，请稍后重试")
     if not days and start < through:
         raise ValueError("交易日历不可用，未覆盖原记录")
-    records = rebuild_records(state, days, fetch)
-    with locked(path):
-        current = load(path)
-        if (revision(current) != revision(state) or
+    records = rebuild_records(state, days, fetch, config=config_snap.config, catalog=ledger.adapters.catalog)
+    with locked_bundle(path):
+        current = read_ledger_raw(path)
+        if (ledger_revision(current, ledger.adapters.config_reader.read()) != ledger_revision(state, config_snap) or
                 any(current.get(k) != state.get(k) for k in ("records", "fund_navs", "valuation_closes"))):
             raise ValueError("重算期间账本或行情已更新，请重试")
         pending = any(r["issues"] for r in records)
@@ -78,13 +88,14 @@ def rebuild(path, through, fetch, load_returns, *, calendar=None):
             backup(path)
             current["records"] = records
             current["history_pending"] = pending
-            save(path, current)
+            write_ledger_raw(path, current)
     notes = []
     if not sessions and start < through:
         notes.append("交易日历不可用，仅重算已有日期")
     try:
-        updated = etf_account.backfill_benchmarks(path, load_returns, through=through.isoformat())
-        navs = account_benchmarks.benchmark_navs(updated, "etf", start.isoformat())
+        ledger.reconcile({"benchmarks"}, asof=through)
+        updated = read_ledger_raw(path)
+        navs = _benchmarks.benchmark_navs(updated, "etf", start.isoformat())
         if any(r["date"] not in navs for r in records if not r["issues"]):
             notes.append("基准行情未齐")
     except Exception:
@@ -119,8 +130,9 @@ class HistoryJobs:
         while True:
             try:
                 now = datetime.now(SHANGHAI)
-                through = now.date() if now.time() >= account_valuation.VALUATION_CUTOFF else now.date() - timedelta(days=1)
-                message = rebuild(path, through, HistoryPrices(through.isoformat()).close_prices, benchmark_returns)
+                through = now.date() if now.time() >= _valuation.VALUATION_CUTOFF else now.date() - timedelta(days=1)
+                from src.portfolio_ledger._ledger import PortfolioLedger
+                message = PortfolioLedger(path).rebuild_history(through)
             except ValueError as error:
                 message = f"重算未完成：{error}"
             except Exception:

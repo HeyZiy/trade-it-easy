@@ -26,3 +26,29 @@ def test_source_failure_is_suppressed_but_strategy_impact_is_queued(monkeypatch)
         assert handler._queue.empty()
     finally:
         handler.close()
+
+
+def test_injected_notifier_receives_formatted_alert_and_honors_busy_guard(monkeypatch):
+    monkeypatch.setattr(LogAlertHandler, "_run", lambda self: None)
+    sent = []
+
+    class _FakeNotifier:
+        def is_available(self):
+            return True
+
+        def send(self, content):
+            sent.append(content)
+            return True
+
+    handler = LogAlertHandler(notifier=_FakeNotifier())
+    try:
+        handler._busy = True
+        handler._send("ERROR", "should skip")
+        assert sent == []
+
+        handler._busy = False
+        handler._send("ERROR", "boom happened")
+        assert len(sent) == 1
+        assert "[ERROR]" in sent[0] and "boom happened" in sent[0]
+    finally:
+        handler.close()

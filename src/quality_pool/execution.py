@@ -6,11 +6,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from src.mx.executor import floor_lot  # 整手收敛单点（勿在他处重写）
 from src.quality_pool.config import (
     LIMIT_PAD, MIN_COMMISSION, FEE_COMMISSION, SLIPPAGE_SPREAD, TOP_N,
 )
 from src.quality_pool.screener import industry_buy_block_reason
+
+
+def _floor_lot(shares: float) -> int:
+    return int(shares // 100) * 100
 
 @dataclass
 class ExecSnapshot:
@@ -93,8 +96,22 @@ def _buy_block(code: str, snap: ExecSnapshot) -> Optional[str]:
     return None
 
 
+def closeable_qty(count: int, avail: int) -> int:
+    """可卖股数：整笔清仓时允许零股，否则按整手。
+
+    买入路径已强制整手，零股来自期初迁移的真实持仓（送股/转增后券商份额）。A 股零股
+    只能一次性卖出，一律向下取整会让这部分残仓永远不足一手，退出意图因此永久驻留、
+    占住额度与行业名额。
+    """
+    count, avail = int(count), int(avail)
+    usable = min(count, avail)
+    if usable <= 0:
+        return 0
+    return usable if usable == count else _floor_lot(usable)
+
+
 def _sellable_qty(code: str, snap: ExecSnapshot) -> int:
-    return floor_lot(min(snap.counts.get(code, 0), snap.avail.get(code, 0)))
+    return closeable_qty(snap.counts.get(code, 0), snap.avail.get(code, 0))
 
 
 def industry_buy_block(code: str, held, industries: Optional[dict]) -> Optional[str]:
@@ -167,7 +184,7 @@ def plan_round(selected: List[str], exit_reasons: Dict[str, str],
         if blocked:
             result.blocked.append(BlockedEvent(code, 'buy', 'entry', blocked))
             continue
-        qty = floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
+        qty = _floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
         if qty < 100:
             result.blocked.append(BlockedEvent(code, "buy", "entry", "cash/lot"))
             continue

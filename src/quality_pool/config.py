@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""质量动量策略参数，规则见 strategy/quality_pool.md。"""
+"""质量动量策略参数。"""
 
-# ── 池与轮转（规则见 strategy/quality_pool.md：策略概述、持有资格） ──
+# ── 池与轮转（策略概述、持有资格） ──
 TOP_N = 6
 INDUSTRY_CAP = 2      # 申万一级行业，新仓最多补到同业2只
 
@@ -30,5 +30,6 @@ REPORT_PREFIX = "quality_pool_advice"
 EXIT_OUT_OF_POOL = "out_of_pool"          # 附 pool_reason：全部已确认失败条件
 
 # 财务可见性：报告期有效且披露日不晚于截止日（T−1）
-FINANCIAL_STATEMENT_TYPE_SINGLE = 2   # 合并报表(单季度)
-FINANCIAL_STATEMENT_TYPE_CONSOL = 1   # 合并报表
+FINANCIAL_STATEMENT_TYPE_SINGLE = 2           # 合并报表(单季度)
+FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED = 3  # 合并报表(单季度调整)
+FINANCIAL_STATEMENT_TYPE_CONSOL = 1           # 合并报表

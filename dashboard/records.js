@@ -1,10 +1,10 @@
-import { esc, finite } from './common.js';
+import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { number, price, money, reportDate, SIDES, isFundTrade, fundShares, shanghaiToday, dcaSourceLabel } from './dashboard-format.js';
 
 import { custodyName } from './trading-accounts.js';
 
-import { sortTh, nextSort, sortRows } from './table-sort.js';
+
 
 export function createRecords({currentAccount, strategyName, fundDisplayName}) {
   const recordDisplays = new Map();

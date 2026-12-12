@@ -6,7 +6,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from src.quality_pool import config, feeds, signal, state
+from src.quality_pool import config, feeds, signal
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def _patch_execute_data(monkeypatch, prices, names=None,
          "low_limit": [prices.get(c, 10.0) * 0.9 for c in codes]},
         index=pd.Index(codes, name="code"))
     monkeypatch.setattr(feeds, "fetch_realtime_prices", lambda cs: {c: prices[c] for c in cs if c in prices})
-    monkeypatch.setattr('src.quality_pool.assembly.names_for', lambda cs: {c: names.get(c, f"股{c}") for c in cs})
+    monkeypatch.setattr("src.quality_pool.signal.names_for", lambda cs: {c: names.get(c, f"股{c}") for c in cs})
     monkeypatch.setattr(feeds, "raw_closes_at",
                         lambda cs, asof: {c: prices.get(c, 10.0) for c in cs})
     monkeypatch.setattr(feeds, "fetch_execution_status",
@@ -75,7 +75,7 @@ def _patch_execute_data(monkeypatch, prices, names=None,
 
 def test_failed_signal_can_retry_from_saved_checkpoint(env):
     checkpoints = []
-    current = state.empty_state()
+    current = signal.empty_state()
 
     def persist(value):
         checkpoints.append(deepcopy(value))
@@ -98,7 +98,7 @@ def test_full_portfolio_reviews_only_holdings_and_skips_entry_data(env):
     held = {str(600001 + i) for i in range(config.TOP_N)}
     _patch_signal_data(env, universe=held | {"600099"})
     original = feeds.fetch_fundamentals
-    current = state.empty_state()
+    current = signal.empty_state()
 
     def holdings_only(codes, asof, raw_closes=None):
         assert set(codes) == held
@@ -126,13 +126,13 @@ def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
 
     env.setattr(feeds, "fetch_industries", industries)
     env.setattr(signal, "names_for", lambda _: {codes[0]: "样例股票"})
-    current = state.empty_state()
+    current = signal.empty_state()
     report = signal.run_signal(date(2026, 10, 2), state=current,
                                held_codes=set(), state_writer=lambda _: None)
     table = report.split(signal.POOL_HEADING)[1]
     assert "通过质量筛选 9 只，参与五因子排名 8 只" in table
-    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 待执行检查 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
-    assert "| 7 | 600007 | 50.00 | +0.00% | 待执行检查 |" in table and "| — | 600009 |" in table
+    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 补位第 1 顺位 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
+    assert "| 7 | 600007 | 50.00 | +0.00% | 补位第 7 顺位 |" in table and "| — | 600009 |" in table
     assert industry_requests == [codes[:-1]]
     assert current["pending_plan"]["selected"] == codes[:-1]
 
@@ -149,7 +149,7 @@ def test_ma20_checks_every_ranked_candidate_and_preserves_old_position(env):
 
     env.setattr(feeds, 'fetch_closes', closes_with_decline)
     env.setattr(feeds, 'fetch_industries', lambda requested, asof: {c: c for c in requested})
-    current = state.empty_state()
+    current = signal.empty_state()
     report = signal.run_signal(date(2026, 10, 2), state=current,
                                held_codes={codes[0]}, state_writer=lambda _: None)
     assert current['pending_plan']['selected'] == [codes[0], *codes[2:6], codes[7]]
@@ -170,7 +170,7 @@ def test_signal_prefilters_candidate_st_and_missing_status(env):
         return original(codes, asof, raw_closes, min_profit_yoy=min_profit_yoy)
 
     env.setattr(feeds, 'fetch_fundamentals', fetch)
-    current = state.empty_state()
+    current = signal.empty_state()
     signal.run_signal(date(2026, 10, 2), state=current,
                       held_codes={'600001'}, state_writer=lambda _: None)
 
@@ -181,14 +181,14 @@ def test_signal_prefilters_candidate_st_and_missing_status(env):
 
 def test_restore_keeps_exit_queue_and_ignores_legacy_state_version():
     raw = {"version": 6, "exit_queue": {"600001": "out_of_pool"}, "last_signal_date": "2026-10-02"}
-    assert state.restore(raw) == state.empty_state() | {
+    assert signal.restore_state(raw) == signal.empty_state() | {
         "exit_queue": raw["exit_queue"], "last_signal_date": raw["last_signal_date"]}
 
 
 @pytest.mark.parametrize("current_asof", [False, True])
 def test_same_day_reuses_only_valid_plan(env, current_asof):
     day = date(2026, 10, 2)
-    current = state.empty_state()
+    current = signal.empty_state()
     _patch_signal_data(env)
     signal.run_signal(day, state=current, held_codes=set(), state_writer=lambda _: None)
     assert current['pending_plan']['selected'] == ['600001', '600002']

@@ -48,10 +48,14 @@ def test_missing_and_corrupt_accounts_are_isolated(tmp_path):
 @pytest.mark.parametrize("initialized", [False, True])
 def test_dashboard_exposes_owner_kind_and_fund_permission(tmp_path, initialized):
     if initialized:
-        from src.etf_account import initialize
+        from src.portfolio_ledger import PortfolioLedger
 
-        initialize(tmp_path / "data" / "etf_account.json", asof="2025-01-02", cash=1000,
-                   positions=[dict(code="510300", count=100, price=3, strategy="core")])
+        PortfolioLedger.initialize(
+            tmp_path / "data" / "etf_account.json",
+            asof="2025-01-02",
+            cash=1000,
+            positions=[dict(code="510300", count=100, price=3, strategy="core")],
+        )
 
     overview = dashboard_data(tmp_path)
     area = overview["accounts"][0]["holding_area"]
@@ -72,10 +76,15 @@ def basic(user, password):
 
 
 def test_old_simulation_files_stay_out_of_the_dashboard(tmp_path):
-    from src.etf_account import initialize
+    from src.portfolio_ledger import PortfolioLedger
+
     data = tmp_path / "data"
-    initialize(data / "etf_account.json", asof="2025-01-02", cash=1000,
-               positions=[dict(code="510300", name="核心ETF", count=100, price=3, strategy="core")])
+    PortfolioLedger.initialize(
+        data / "etf_account.json",
+        asof="2025-01-02",
+        cash=1000,
+        positions=[dict(code="510300", name="核心ETF", count=100, price=3, strategy="core")],
+    )
     # 旧模拟账本的行契约（append-only JSONL），验证其内容不再回流看板。
     (data / "trade_ledger_etf_rotation.jsonl").write_text(
         json.dumps({"date": "2025-01-03", "code": "512500", "name": "轮动ETF",
@@ -95,13 +104,23 @@ def test_old_simulation_files_stay_out_of_the_dashboard(tmp_path):
 
 def test_strategy_positions_carry_t1_close(tmp_path, monkeypatch):
     from datetime import date
-    from src.etf_account import initialize, collect_close
+    from src.portfolio_ledger import FixedClock, PortfolioLedger, build_production_adapters
 
-    monkeypatch.setattr("src.etf_account._today", lambda: date(2025, 1, 3))
+    class _CloseFeed:
+        def close_prices(self, codes, day):
+            return {codes[0]: 3.3}
+
+    monkeypatch.setattr("src.portfolio_ledger._ports.ShanghaiClock.today", lambda self: date(2025, 1, 3))
     path = tmp_path / "data" / "etf_account.json"
-    initialize(path, asof="2025-01-01", cash=1000,
-               positions=[dict(code="510300", name="核心ETF", count=100, price=3, strategy="core")])
-    collect_close(path, "2025-01-02", lambda codes, day: {codes[0]: 3.3})
+    adapters = build_production_adapters(path, clock=FixedClock(date(2025, 1, 3)), close_prices=_CloseFeed())
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-01",
+        cash=1000,
+        positions=[dict(code="510300", name="核心ETF", count=100, price=3, strategy="core")],
+        adapters=adapters,
+    )
+    ledger.reconcile({"close"}, asof="2025-01-02")
     (path.with_name("trade_ledger_etf_rotation.jsonl")).write_text(
         json.dumps({"date": "2025-01-02", "code": "512500", "name": "轮动ETF",
                     "side": "buy", "qty": 200, "price": 2.0, "account": "etf_rotation"}),
@@ -136,31 +155,52 @@ def test_portfolio_export_download_uses_current_config_and_reconciles_holdings(t
 
     from data_provider import fund_names
     from src import portfolio_config
-    from src.etf_account import collect_close, initialize, load, record_event, revision
+    from src.portfolio_ledger import PortfolioLedger, RecordEvent, build_production_adapters
 
     class ExportTime(datetime):
         @classmethod
         def now(cls, tz):
             return cls(2025, 1, 7, 20, tzinfo=tz)
 
+    class _CloseFeed:
+        def close_prices(self, codes, _day):
+            return {code: 3.5 for code in codes}
+
     path = tmp_path / "data" / "etf_account.json"
-    initialize(path, asof="2025-01-02", cash=400, targets={"510300": 0.5},
-               budgets={"core": 0.6, "rotation": 0.2}, cash_allocations={"core": 250, "rotation": 50},
-               positions=[dict(code="510300", count=100, price=3, strategy="core"),
-                          dict(code="510300", count=200, price=3, strategy="rotation")])
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-02",
+        cash=400,
+        targets={"510300": 0.5},
+        budgets={"core": 0.6, "rotation": 0.2},
+        cash_allocations={"core": 250, "rotation": 50},
+        positions=[
+            dict(code="510300", count=100, price=3, strategy="core"),
+            dict(code="510300", count=200, price=3, strategy="rotation"),
+        ],
+        adapters=build_production_adapters(path, close_prices=_CloseFeed()),
+    )
     config_path = portfolio_config.path_for(path)
     config = portfolio_config.load(config_path)
     target = next(row for row in config["core"] if row["code"] == "510300")
     old_revision = portfolio_config.revision(config)
     target.update(weight=0.7, fund_codes=["000001", "000002"], label="=组合标签")
     portfolio_config.save_config(config_path, config, old_revision)
-    record_event(path, {"request_id": "fund-buy", "revision": revision(load(path)),
-                        "date": "2025-01-06", "side": "fund_buy", "code": "000001",
-                        "qty": 80.123456, "amount": 100, "nav": 1.25, "nav_date": "2025-01-06"})
-    record_event(path, {"request_id": "fund-pending", "revision": revision(load(path)),
-                        "date": "2025-01-07", "side": "fund_pending", "code": "000002",
-                        "amount": 25, "nav_date": "2025-01-07", "subscription_fee": {"kind": "none", "value": 0}})
-    collect_close(path, "2025-01-07", lambda codes, _: {code: 3.5 for code in codes})
+    ledger.apply(
+        RecordEvent(
+            {"date": "2025-01-06", "side": "fund_buy", "code": "000001", "qty": 80.123456, "amount": 100, "nav": 1.25, "nav_date": "2025-01-06"},
+            request_id="fund-buy",
+            revision=ledger.snapshot().revision,
+        )
+    )
+    ledger.apply(
+        RecordEvent(
+            {"date": "2025-01-07", "side": "fund_pending", "code": "000002", "amount": 25, "nav_date": "2025-01-07", "subscription_fee": {"kind": "none", "value": 0}},
+            request_id="fund-pending",
+            revision=ledger.snapshot().revision,
+        )
+    )
+    ledger.reconcile({"close"}, asof="2025-01-07")
     before = path.read_bytes(), config_path.read_bytes()
     monkeypatch.setattr(fund_names, "names_for", lambda codes: {code: f"基金{code}" for code in codes})
     monkeypatch.setattr(dashboard, "ROOT", tmp_path)
@@ -199,13 +239,17 @@ def test_portfolio_export_download_uses_current_config_and_reconciles_holdings(t
 def test_portfolio_export_leaves_missing_valuations_blank(tmp_path):
     from openpyxl import load_workbook
 
-    from src.etf_account import initialize
+    from src.portfolio_ledger import PortfolioLedger
     from src.portfolio_export import export_workbook
     from src.trading_calendar import SHANGHAI
 
     path = tmp_path / "etf_account.json"
-    initialize(path, asof="2025-01-02", cash=100,
-               positions=[dict(code="510300", count=100, price=3, strategy="core")])
+    PortfolioLedger.initialize(
+        path,
+        asof="2025-01-02",
+        cash=100,
+        positions=[dict(code="510300", count=100, price=3, strategy="core")],
+    )
     book = load_workbook(BytesIO(export_workbook(path, now=datetime(2025, 1, 7, 10, tzinfo=SHANGHAI))))
     summary = dict(book["账户摘要"].values)
     assert summary["总资产 / 元"] is None and summary["账面现金 / 元"] == 100
@@ -216,16 +260,23 @@ def test_portfolio_export_leaves_missing_valuations_blank(tmp_path):
 def test_dashboard_bulk_fills_missing_listed_names(tmp_path, monkeypatch):
     from data_provider import bars, security_names
     from data_provider.fetchers.amazingdata import basics
-    from src.etf_account import initialize, record_event, revision, load
+    from src.portfolio_ledger import PortfolioLedger, RecordEvent
 
     path = tmp_path / "data" / "etf_account.json"
-    initialize(path, asof="2025-01-02", cash=1000,
-               positions=[dict(code=code, count=100, price=3, strategy="core")
-                          for code in ("513260", "159957", "159561", "600519")],
-               cash_allocations={"core": 1000})
-    record_event(path, {"request_id": "fund-name", "revision": revision(load(path)),
-                        "date": "2025-01-06", "side": "fund_buy", "code": "000001",
-                        "qty": 10, "amount": 10, "nav": 1, "nav_date": "2025-01-06"})
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-02",
+        cash=1000,
+        positions=[dict(code=code, count=100, price=3, strategy="core") for code in ("513260", "159957", "159561", "600519")],
+        cash_allocations={"core": 1000},
+    )
+    ledger.apply(
+        RecordEvent(
+            {"date": "2025-01-06", "side": "fund_buy", "code": "000001", "qty": 10, "amount": 10, "nav": 1, "nav_date": "2025-01-06"},
+            request_id="fund-name",
+            revision=ledger.snapshot().revision,
+        )
+    )
     before = path.read_bytes()
     security_names.remember({"159561": "德国ETF嘉实"})
     calls = []
@@ -461,6 +512,39 @@ def test_handler_fails_closed_without_configured_password(monkeypatch):
         with pytest.raises(urllib.error.HTTPError) as denied:
             urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/api/overview")
         assert denied.value.code == 503
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_dashboard_app_isolates_state_without_module_globals(tmp_path, monkeypatch):
+    from src.portfolio_ledger import PortfolioLedger
+
+    PortfolioLedger.initialize(
+        tmp_path / "data" / "etf_account.json",
+        asof="2025-01-02",
+        cash=1000,
+        positions=[dict(code="510300", count=100, price=3, strategy="core")],
+    )
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "etf_rotation_advice_20250102.md").write_text("# 动量日报", encoding="utf-8")
+
+    monkeypatch.setenv("TRADE_DASHBOARD_PASSWORD", "app-secret")
+    monkeypatch.delenv("TRADE_DASHBOARD_TAILSCALE_LOGIN", raising=False)
+    app = dashboard.DashboardApp(root=tmp_path, auth_delay=0)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        headers = {"Authorization": basic("trader", "app-secret")}
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=headers)) as resp:
+            overview = json.load(resp)
+        assert overview["accounts"][0]["cash"] == 1000
+        with urllib.request.urlopen(urllib.request.Request(base + "/assets/ui-core.js", headers=headers)) as resp:
+            assert b"sortRows" in resp.read()
+        with urllib.request.urlopen(urllib.request.Request(base + "/report/etf_rotation_advice_20250102.md", headers=headers)) as resp:
+            assert "动量日报" in resp.read().decode("utf-8")
     finally:
         server.shutdown()
         server.server_close()

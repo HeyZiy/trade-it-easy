@@ -9,7 +9,45 @@ from pathlib import Path
 import re
 
 from src.json_store import locked, save
-from src import trading_accounts
+
+CUSTODY_TEMPLATE = {
+    "accounts": {
+        "broker": {"name": "券商", "channel": "listed"},
+        "platform1": {"name": "基金平台一", "channel": "fund"},
+        "platform2": {"name": "基金平台二", "channel": "fund"},
+    },
+    "defaults": {"listed": "broker", "fund": "platform1"},
+    "products": {},
+}
+
+
+def validate_custody_config(settings):
+    if not isinstance(settings, dict) or set(settings) != {"accounts", "defaults", "products"}:
+        raise ValueError("交易账户配置无效")
+    accounts, defaults, products = (settings[key] for key in ("accounts", "defaults", "products"))
+    if not isinstance(accounts, dict) or not 2 <= len(accounts) <= 50:
+        raise ValueError("请设置场内与场外交易账户")
+    names = set()
+    for key, row in accounts.items():
+        if (
+            key == "unlocated"
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key)
+            or not isinstance(row, dict)
+            or set(row) != {"name", "channel"}
+            or row["channel"] not in ("listed", "fund")
+            or not isinstance(row["name"], str)
+            or not 1 <= len(row["name"].strip()) <= 40
+            or row["name"].strip() in names
+        ):
+            raise ValueError("交易账户名称须唯一，渠道须为场内或场外")
+        names.add(row["name"].strip())
+    if not isinstance(defaults, dict) or set(defaults) != {"listed", "fund"} or not isinstance(products, dict):
+        raise ValueError("请选择默认交易账户")
+    for product, account in [*defaults.items(), *products.items()]:
+        if product in products and not re.fullmatch(r"(?:listed|fund):[0-9]{6}", product):
+            raise ValueError("产品默认账户须指定渠道和六位代码")
+        if not isinstance(account, str) or accounts.get(account, {}).get("channel") != product.split(":")[0]:
+            raise ValueError("默认交易账户与产品渠道不匹配")
 
 @dataclass(frozen=True, slots=True)
 class PortfolioOwner:
@@ -126,7 +164,7 @@ def _validate_config(config, allocations, strategies):
     if "rotation" in config:
         _validate_rotation(config["rotation"])
     if "trading_accounts" in config:
-        trading_accounts.validate(config["trading_accounts"])
+        validate_custody_config(config["trading_accounts"])
     if "fund_subscription_fee" in config:
         validate_subscription_fee(config["fund_subscription_fee"])
     if "trade_fees" in config:
@@ -310,8 +348,26 @@ def migrate(account):
         return config
 
 
+@dataclass
+class AssetAllocation:
+    """Configured asset line item for an allocation Sleeve."""
+
+    code: str
+    asset_type: str
+    neutral_weight: float
+    volatility_rank: int
+    tracked_index: str | None = None
+    valuation_kind: str = "none"
+    dividend_style: bool = False
+
+    @property
+    def name(self) -> str:
+        from data_provider.security_names import security_name
+
+        return security_name(self.code)
+
+
 def allocations(config, key="core"):
-    from src.etf.config import AssetAllocation
     return [AssetAllocation(
         code=r["code"], asset_type=r["asset_type"], neutral_weight=r["weight"],
         volatility_rank=r["volatility_rank"], tracked_index=r["tracked_index"],
@@ -331,12 +387,30 @@ def data(account):
         value = validate(archived)
         history.append({"revision": version.stem, "saved_at": datetime.fromtimestamp(version.stat().st_mtime, timezone.utc).isoformat(), "config": value})
     return {"config": config, "revision": revision(config), "history": history,
-            "trading_accounts_template": trading_accounts.TEMPLATE}
+            "trading_accounts_template": CUSTODY_TEMPLATE}
 
 
 def update(account, payload):
-    with locked(account):
-        save_config(path_for(account), payload["config"], payload.get("revision"))
+    save_config(path_for(account), payload["config"], payload.get("revision"))
+
+
+def set_budgets(account, budgets):
+    if (
+        not isinstance(budgets, dict)
+        or set(budgets) - STRATEGY_NAMES.keys()
+        or any(type(w) not in (int, float) or not math.isfinite(w) or not 0 <= w <= 1 for w in budgets.values())
+        or sum(budgets.values()) > 1
+    ):
+        raise ValueError("预算合计不能超过100%" if isinstance(budgets, dict) and not (set(budgets) - STRATEGY_NAMES.keys()) else "预算配置无效")
+    path = path_for(account)
+    with locked(path):
+        old = _read(path)
+        updated = {**old, "budgets": budgets}
+        validate(updated)
+        previous = old.get("trading_accounts", {}).get("accounts", {})
+        _archive(path, old)
+        _archive(path, updated)
+        save(path, updated)
 
 
 def classify_asset(account, payload):
@@ -345,8 +419,13 @@ def classify_asset(account, payload):
         raise ValueError("请选择有效的持仓产品")
     if not isinstance(category, str) or category not in ASSET_CLASSES:
         raise ValueError("请选择有效的资产类别")
-    with locked(account):
-        path = path_for(account)
-        config = load(path)
+    path = path_for(account)
+    with locked(path):
+        config = _read(path)
         config.setdefault("asset_classes", {})[f"{kind}:{code}"] = category
-        save_config(path, config, payload.get("revision"))
+        old = _read(path)
+        if revision(old) != payload.get("revision"):
+            raise ValueError("配置已被其他页面或手工修改，请刷新后重试")
+        _archive(path, old)
+        _archive(path, config)
+        save(path, config)

@@ -11,6 +11,7 @@
 - 财务可见性：报告期 ≤ 截止日 且 披露日 ≤ 截止日；同报告期多行取最晚披露；
 - ROE_TTM(%) = 四个连续已披露单季度归母净利之和 / 最新期末归母权益 ×100；
 - 净利同比(%) = (本期单季归母净利 − 去年同季归母净利) / 去年同季绝对值 ×100；
+  去年同季优先取截至截止日已披露的同合并范围单季调整数（STATEMENT_TYPE=3），
   与聚宽 inc_net_profit_to_shareholders_year_on_year 对应，基数为0或缺失则未知；
 - 常态 PE = 总市值 / (TTM 营业总收入 × 最近三份连续年报的归母净利率中位数)；
   常态利润不可计算时沿用 PE(TTM)；
@@ -39,7 +40,7 @@ import pandas as pd
 
 from src.quality_pool.config import (
     FINANCIAL_STATEMENT_TYPE_CONSOL, FINANCIAL_STATEMENT_TYPE_SINGLE,
-    SCORE_CLOSES,
+    FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, SCORE_CLOSES,
 )
 
 logger = logging.getLogger(__name__)
@@ -433,10 +434,12 @@ def _profit_batch(codes: List[str], begin: str, asof: str,
         raw = income.get(code)
         quarters = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE, asof_ts,
                             value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
+        adjusted_quarters = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, asof_ts,
+                                     value_fields=(PARENT_PROFIT_FIELD,))
         parent = _income_series(quarters, PARENT_PROFIT_FIELD)
         revenue = _ttm_total(_income_series(quarters, REVENUE_FIELD))
         normal_profit = _normalized_profit(raw, asof_ts, revenue)
-        profits[code] = (_ttm_total(parent), _profit_yoy(parent), normal_profit)
+        profits[code] = (_ttm_total(parent), _profit_yoy(quarters, adjusted_quarters), normal_profit)
     return profits
 
 
@@ -526,24 +529,39 @@ def _income_series(df: Optional[pd.DataFrame], field: str) -> Optional[pd.Series
     return np_series
 
 
-def _profit_yoy(quarters: Optional[pd.Series]) -> float:
-    if quarters is None or quarters.empty:
-        return np.nan
-    latest = quarters.iloc[-1]
-    prior = _same_quarter_last_year(quarters, quarters.index[-1])
-    if (prior is None or prior == 0 or not math.isfinite(prior)
-            or not math.isfinite(latest)):
-        return np.nan
-    return float((latest - prior) / abs(prior) * 100.0)
+def _prior_quarter_profit(quarters: Optional[pd.DataFrame],
+                          adjusted: Optional[pd.DataFrame],
+                          target: pd.Timestamp) -> Optional[float]:
+    """去年同季归母净利：同报告期取截至截止日最晚披露，同日冲突时单季调整(3)优先。"""
+    candidates = []
+    for priority, frame in ((1, adjusted), (0, quarters)):
+        if frame is None or PARENT_PROFIT_FIELD not in frame.columns:
+            continue
+        matched = frame.loc[frame["period"] == target]
+        if matched.empty:
+            continue
+        row = matched.iloc[-1]
+        value = pd.to_numeric(row[PARENT_PROFIT_FIELD], errors="coerce")
+        candidates.append((pd.Timestamp(row["ann"]), priority, None if pd.isna(value) else float(value)))
+    if not candidates:
+        return None
+    _, _, chosen = max(candidates, key=lambda item: (item[0], item[1]))
+    return chosen
 
 
-def _same_quarter_last_year(np_quarters: pd.Series,
-                            last_period: pd.Timestamp) -> Optional[float]:
-    target = last_period - pd.DateOffset(years=1)
-    for period, value in np_quarters.items():
-        if period == target:
-            return float(value)
-    return None
+def _profit_yoy(quarters: Optional[pd.DataFrame],
+                adjusted: Optional[pd.DataFrame] = None) -> float:
+    if quarters is None or quarters.empty or PARENT_PROFIT_FIELD not in quarters.columns:
+        return np.nan
+    latest_row = quarters.iloc[-1]
+    latest = pd.to_numeric(latest_row[PARENT_PROFIT_FIELD], errors="coerce")
+    if pd.isna(latest) or not math.isfinite(float(latest)):
+        return np.nan
+    target = pd.Timestamp(latest_row["period"]) - pd.DateOffset(years=1)
+    prior = _prior_quarter_profit(quarters, adjusted, target)
+    if prior is None or prior == 0 or not math.isfinite(prior):
+        return np.nan
+    return float((float(latest) - prior) / abs(prior) * 100.0)
 
 
 def _ttm_total(quarters: Optional[pd.Series]) -> Optional[float]:

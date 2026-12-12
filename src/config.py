@@ -12,11 +12,10 @@ A股自选股智能分析系统 - 配置管理模块
 
 import logging
 import os
-import re
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import List, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +82,9 @@ class Config:
 
     # === 邮件通知 ===
     email_sender: Optional[str] = None
-    email_sender_name: str = "daily_stock_analysis股票分析助手"
+    email_sender_name: str = "投资账户助手"
     email_password: Optional[str] = None
     email_receivers: List[str] = field(default_factory=list)
-    stock_email_groups: List[Tuple[List[str], List[str]]] = field(default_factory=list)
 
     # === 飞书 Webhook ===
     feishu_webhook_url: Optional[str] = None
@@ -120,39 +118,12 @@ class Config:
             realtime_source_priority=(os.getenv('REALTIME_SOURCE_PRIORITY')
                                       or DEFAULT_REALTIME_PRIORITY),
             email_sender=os.getenv('EMAIL_SENDER'),
-            email_sender_name=os.getenv('EMAIL_SENDER_NAME', 'daily_stock_analysis股票分析助手'),
+            email_sender_name=os.getenv('EMAIL_SENDER_NAME', '投资账户助手'),
             email_password=os.getenv('EMAIL_PASSWORD'),
             email_receivers=[r.strip() for r in os.getenv('EMAIL_RECEIVERS', '').split(',') if r.strip()],
-            stock_email_groups=cls._parse_stock_email_groups(),
             feishu_webhook_url=os.getenv('FEISHU_WEBHOOK_URL'),
             feishu_max_bytes=int(os.getenv('FEISHU_MAX_BYTES', '20000')),
         )
-    @classmethod
-    def _parse_stock_email_groups(cls) -> List[Tuple[List[str], List[str]]]:
-        """
-        Parse STOCK_GROUP_N and EMAIL_GROUP_N from environment.
-        Returns [(stocks, emails), ...] ordered by group index.
-        """
-        groups: dict = {}
-        stock_re = re.compile(r'^STOCK_GROUP_(\d+)$', re.IGNORECASE)
-        email_re = re.compile(r'^EMAIL_GROUP_(\d+)$', re.IGNORECASE)
-        for key in os.environ:
-            m = stock_re.match(key)
-            if m:
-                idx = int(m.group(1))
-                val = os.environ[key].strip()
-                groups.setdefault(idx, {})['stocks'] = [c.strip() for c in val.split(',') if c.strip()]
-            m = email_re.match(key)
-            if m:
-                idx = int(m.group(1))
-                val = os.environ[key].strip()
-                groups.setdefault(idx, {})['emails'] = [e.strip() for e in val.split(',') if e.strip()]
-        result = []
-        for idx in sorted(groups.keys()):
-            g = groups[idx]
-            if 'stocks' in g and 'emails' in g and g['stocks'] and g['emails']:
-                result.append((g['stocks'], g['emails']))
-        return result
 
 # === 便捷的配置访问函数 ===
 def get_config() -> Config:

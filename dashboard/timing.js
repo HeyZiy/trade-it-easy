@@ -1,4 +1,4 @@
-"use strict";
+import { finite, requestJson, nextSort, sortRows } from './ui-core.js';
 
 const page = "/research/timing";
 const api = "/api" + page;
@@ -36,7 +36,7 @@ function svg(tag, attributes, label) {
 }
 
 function number(value) {
-  return Number.isFinite(value) ? formatter.format(value) : "—";
+  return finite(value) ? formatter.format(value) : "—";
 }
 
 function showError(message) {
@@ -44,12 +44,7 @@ function showError(message) {
   sections.error.textContent = message || "";
 }
 
-async function request(path, options) {
-  const response = await fetch(path, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "暂时无法读取报告，请稍后重试。");
-  return data;
-}
+const request = (path, options) => requestJson(path, options);
 
 function table(rows, columns) {
   const result = element("table");
@@ -79,22 +74,17 @@ function metricTable(rows) {
     cell.setAttribute("aria-sort", sortState.column === title
       ? (sortState.dir > 0 ? "ascending" : "descending") : "none");
     cell.addEventListener("click", () => {
-      sortState = { column: title, dir: sortState.column === title ? -sortState.dir : 1 };
+      const updated = nextSort({ key: sortState.column, dir: sortState.dir }, title, false);
+      sortState = { column: updated.key, dir: updated.dir };
       renderMetrics();
     });
     heading.append(cell);
   }
-  const sorted = [...rows];
-  if (sortState.column) {
-    const key = sortState.column === "规则" ? "strategy" : sortState.column;
-    sorted.sort((a, b) => {
-      const av = a[key], bv = b[key];
-      if (typeof av === "string" || typeof bv === "string") {
-        return sortState.dir * String(av ?? "").localeCompare(String(bv ?? ""), "zh");
-      }
-      return sortState.dir * ((av ?? -Infinity) - (bv ?? -Infinity));
-    });
-  }
+  const sorted = sortRows(
+    rows,
+    { key: sortState.column === "规则" ? "strategy" : sortState.column, dir: sortState.dir },
+    (row, key) => row[key],
+  );
   const body = result.createTBody();
   for (const row of sorted) {
     const line = body.insertRow();

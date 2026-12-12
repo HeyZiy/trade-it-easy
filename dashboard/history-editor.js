@@ -1,4 +1,4 @@
-import { accountRequest, esc } from './common.js';
+import { accountRequest, esc } from './ui-core.js';
 import { shanghaiToday } from './dashboard-format.js';
 
 const labels = {buy:'买入', sell:'卖出', deposit:'入金', withdraw:'出金'};

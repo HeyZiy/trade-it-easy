@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""飞书推送：卡片 payload 结构与分片口径（全程 stub requests，不发网络）。"""
+"""通知服务与渠道适配器：飞书卡片分片/表格/早退、邮件 SMTP 注入与多渠道故障隔离。"""
 
 import json
 import types
 
-from src.notify import service as svc
+from src.notify.email import EmailChannel
+from src.notify.service import FeishuChannel, NotificationService
 
 
 class _Resp:
@@ -12,51 +13,46 @@ class _Resp:
         return {"code": 0, "msg": "ok"}
 
 
-def _stub_send(monkeypatch, max_bytes=20000):
-    """替掉全局配置与 requests.post，返回捕获到的 payload 列表。"""
-    cfg = types.SimpleNamespace(feishu_webhook_url="https://fake/feishu",
-                                feishu_max_bytes=max_bytes)
-    monkeypatch.setattr(svc, "get_config", lambda: cfg)
+def _feishu_service(max_bytes=20000):
     sent = []
-    monkeypatch.setattr(
-        svc.requests, "post",
-        lambda url, json=None, timeout=None: (sent.append(json), _Resp())[1],
+    channel = FeishuChannel(
+        "https://fake/feishu",
+        max_bytes=max_bytes,
+        post=lambda url, json=None, timeout=None: (sent.append(json), _Resp())[1],
     )
-    return sent
+    return NotificationService(channels=[channel]), sent
 
 
-def test_send_feishu_keeps_multibyte_chars_whole_when_splitting(monkeypatch):
-    sent = _stub_send(monkeypatch, max_bytes=700)
+def test_send_feishu_keeps_multibyte_chars_whole_when_splitting():
+    service, sent = _feishu_service(max_bytes=700)
     text = "\n".join(["汉字" * 20] * 5)
-    assert svc.NotificationService._send_feishu(object(), text) is True
+    assert service.send(text) is True
     assert len(sent) > 1
     assert "\n".join(p["card"]["elements"][0]["text"]["content"] for p in sent) == text
     assert all(len(json.dumps(p).encode("utf-8")) <= 700 for p in sent)
 
 
-def test_send_feishu_keeps_oversized_single_line(monkeypatch):
-    sent = _stub_send(monkeypatch, max_bytes=100)
+def test_send_feishu_keeps_oversized_single_line():
+    service, sent = _feishu_service(max_bytes=100)
     text = "x" * 500
-    assert svc.NotificationService._send_feishu(object(), text) is True
+    assert service.send(text) is True
     assert len(sent) == 1
     assert sent[0]["card"]["elements"][0]["text"]["content"] == text
 
 
-def test_send_feishu_uses_interactive_lark_md_card(monkeypatch):
-    sent = _stub_send(monkeypatch)
-    ok = svc.NotificationService._send_feishu(object(), "# ETF 周报\n\n**总资产**: 1 元")
-
-    assert ok is True
+def test_send_feishu_uses_interactive_lark_md_card():
+    service, sent = _feishu_service()
+    assert service.send("# ETF 周报\n\n**总资产**: 1 元") is True
     assert sent[0]["msg_type"] == "interactive"
     content = sent[0]["card"]["elements"][0]["text"]
     assert content["tag"] == "lark_md"
-    assert "**ETF 周报**" in content["content"]   # 标题降级为加粗，卡片里真渲染
+    assert "**ETF 周报**" in content["content"]
     assert "**总资产**: 1 元" in content["content"]
 
 
-def test_send_feishu_splits_into_multiple_cards(monkeypatch):
-    sent = _stub_send(monkeypatch, max_bytes=120)
-    assert svc.NotificationService._send_feishu(object(), "\n".join(["abc"] * 60)) is True
+def test_send_feishu_splits_into_multiple_cards():
+    service, sent = _feishu_service(max_bytes=120)
+    assert service.send("\n".join(["abc"] * 60)) is True
     assert len(sent) > 1
     assert all(p["msg_type"] == "interactive" for p in sent)
 
@@ -93,11 +89,11 @@ def _table_values(tables):
             for table in tables for row in table["rows"]]
 
 
-def test_rotation_report_sends_native_table_between_text_sections(monkeypatch):
-    sent = _stub_send(monkeypatch)
+def test_rotation_report_sends_native_table_between_text_sections():
+    service, sent = _feishu_service()
     report, rows = _rotation_report()
 
-    assert svc.NotificationService._send_feishu(object(), report) is True
+    assert service.send(report) is True
 
     assert len(sent) == 1
     before, table, after = sent[0]["card"]["elements"]
@@ -111,12 +107,12 @@ def test_rotation_report_sends_native_table_between_text_sections(monkeypatch):
     assert "继续持有第一名" in after["text"]["content"]
 
 
-def test_long_table_splits_with_headers_and_no_missing_rows(monkeypatch):
+def test_long_table_splits_with_headers_and_no_missing_rows():
     budget = 1800
-    sent = _stub_send(monkeypatch, max_bytes=budget)
+    service, sent = _feishu_service(max_bytes=budget)
     report, rows = _rotation_report()
 
-    assert svc.NotificationService._send_feishu(object(), report) is True
+    assert service.send(report) is True
 
     assert len(sent) > 1
     tables = [e for p in sent for e in p["card"]["elements"] if e["tag"] == "table"]
@@ -126,11 +122,11 @@ def test_long_table_splits_with_headers_and_no_missing_rows(monkeypatch):
     assert all(len(json.dumps(p).encode("utf-8")) <= budget for p in sent)
 
 
-def test_many_tables_respect_card_limit(monkeypatch):
-    sent = _stub_send(monkeypatch)
+def test_many_tables_respect_card_limit():
+    service, sent = _feishu_service()
     report = "\n\n".join(f"| 标的 |\n| --- |\n| ETF{i} |" for i in range(7))
 
-    assert svc.NotificationService._send_feishu(object(), report) is True
+    assert service.send(report) is True
 
     tables_by_card = [[e for e in p["card"]["elements"] if e["tag"] == "table"] for p in sent]
     assert len(sent) == 2
@@ -139,12 +135,12 @@ def test_many_tables_respect_card_limit(monkeypatch):
         (f"ETF{i}",) for i in range(7)]
 
 
-def test_table_preserves_empty_cells_escaped_pipes_and_formatting(monkeypatch):
-    sent = _stub_send(monkeypatch)
+def test_table_preserves_empty_cells_escaped_pipes_and_formatting():
+    service, sent = _feishu_service()
     report = ("| 标的 | 说明 | 状态 |\n| --- | :---: | --- |\n"
               "| **ETF** | | ✅ |\n| A\\|B | 一<br>二 | |")
 
-    assert svc.NotificationService._send_feishu(object(), report) is True
+    assert service.send(report) is True
 
     table = sent[0]["card"]["elements"][0]
     assert table["tag"] == "table"
@@ -152,12 +148,64 @@ def test_table_preserves_empty_cells_escaped_pipes_and_formatting(monkeypatch):
     assert table["columns"][1]["horizontal_align"] == "center"
 
 
-def test_pipe_text_without_table_separator_is_not_lost(monkeypatch):
-    sent = _stub_send(monkeypatch)
+def test_pipe_text_without_table_separator_is_not_lost():
+    service, sent = _feishu_service()
     report = "| 这只是普通文字 |\n\n```text\n| 示例 |\n| --- |\n| 原样保留 |\n```"
 
-    assert svc.NotificationService._send_feishu(object(), report) is True
+    assert service.send(report) is True
 
     elements = sent[0]["card"]["elements"]
     assert all(e["tag"] == "div" for e in elements)
     assert report in "\n".join(e["text"]["content"] for e in elements)
+
+
+def test_empty_feishu_webhook_aborts_before_posting():
+    calls = []
+    channel = FeishuChannel("", post=lambda *a, **kw: calls.append((a, kw)))
+    assert channel.send("# 测试") is False
+    assert calls == []
+
+
+def test_notification_service_detects_from_injected_config_and_isolates_failures():
+    cfg = types.SimpleNamespace(
+        email_sender="bot@qq.com",
+        email_sender_name="投资账户助手",
+        email_password="secret",
+        email_receivers=["user@qq.com"],
+        feishu_webhook_url="https://fake/feishu",
+        feishu_max_bytes=20000,
+    )
+    from_cfg = NotificationService(config=cfg)
+    assert from_cfg.is_available() is True
+
+    empty_cfg = types.SimpleNamespace(email_sender=None, email_password=None, feishu_webhook_url="")
+    assert NotificationService(config=empty_cfg).is_available() is False
+    assert NotificationService(config=empty_cfg).send("hello") is False
+
+    smtp_messages = []
+
+    class _FakeSmtp:
+        def login(self, user, pwd):
+            smtp_messages.append(("login", user))
+
+        def send_message(self, msg):
+            smtp_messages.append(("send", msg["To"]))
+
+        def quit(self):
+            smtp_messages.append(("quit",))
+
+    class _FailingChannel:
+        name = "故障通道"
+
+        def send(self, content):
+            raise RuntimeError("boom")
+
+    email_channel = EmailChannel(
+        "bot@qq.com",
+        "secret",
+        ["user@qq.com"],
+        smtp_factory=lambda host, port, ssl: _FakeSmtp(),
+    )
+    combined = NotificationService(channels=[_FailingChannel(), email_channel])
+    assert combined.send("## 测试报告") is True
+    assert smtp_messages == [("login", "bot@qq.com"), ("send", "user@qq.com"), ("quit",)]
