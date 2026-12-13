@@ -2,8 +2,8 @@
 # 口径：T 日收盘价出信号并成交；hfq_close；单边万二最低 5 元，零滑点。
 # 501018 为新浪源、无分红无拆分故 hfq=原始价。
 # 用法（项目根目录，.conda 环境）：
-#   .conda/python.exe research/studies/rotation/local_attribution.py            # 17只基线详细报告
-#   .conda/python.exe research/studies/rotation/local_attribution.py --compare  # 剔能化/切换缓冲 变体对比
+#   .conda/python.exe -m research.studies.rotation.legacy.local_attribution            # 17只基线详细报告
+#   .conda/python.exe -m research.studies.rotation.legacy.local_attribution --compare  # 剔能化/切换缓冲 变体对比
 import math
 import sys
 from pathlib import Path
@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-DATA = Path(r"D:\Documents\PythonProject\trade-it-easy\research\data\etf_daily_ad\etf_daily")
+DATA = Path(__file__).resolve().parents[3] / "data/etf_daily_ad/etf_daily"
 POOL = [  # 17 只研究基线，实验可选子集
     '510300', '159915', '515180', '512100', '588000',
     '513500', '513100', '159920', '513520', '513030',

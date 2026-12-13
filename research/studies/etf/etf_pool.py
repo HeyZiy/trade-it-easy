@@ -26,10 +26,14 @@ import re
 import pandas as pd
 
 def _info(text):
-    """回测环境用平台注入的 log;本地以桩导入且未设置 log 时退回 print。"""
+    """回测使用平台日志。研究环境的 log 可能是 NumPy 对数函数。"""
     try:
-        log.info(text)
+        info = getattr(log, "info", None)
     except NameError:
+        info = None
+    if callable(info):
+        info(text)
+    else:
         print(text)
 
 # run_query 单次返回行数有上限,且每只基金可能有多条公告记录,一次全查可能
@@ -74,14 +78,16 @@ def index_identity(row):
     return display, 'name_ambiguous' if keys else 'name_only'
 
 
-def classify_etfs(asof, batch_size=BATCH_SIZE):
+def classify_etfs(asof, batch_size=BATCH_SIZE, *, securities=None):
     """点时全量分类快照:全市场ETF带 index_key / pool_key / mapping_source /
     cash_like。未映射的 index_key、pool_key 为 NaN;这里不做政策剔除,
     也不做流动性与上市期过滤,供策略参数与人工盘点使用。
+    securities 可传入同一 asof 的完整基金名单，方便与 LOF 共用一次查询。
     """
     date = pd.Timestamp(asof).normalize()
     date_str = str(date.date())
-    securities = get_all_securities(['fund'], date=date_str)
+    if securities is None:
+        securities = get_all_securities(['fund'], date=date_str)
     if securities is None or securities.empty:
         raise ValueError('历史基金名单为空')
     etfs = securities[securities['type'].astype(str).str.lower() == 'etf'].copy()

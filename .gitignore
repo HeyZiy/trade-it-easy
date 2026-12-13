@@ -59,7 +59,8 @@ Thumbs.db
 .coverage
 htmlcov/
 
-local/
+/research/studies/rotation/results/
+/research/data/announcements/
 
 run.sh
 

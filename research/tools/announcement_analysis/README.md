@@ -15,8 +15,8 @@ selected = search_announcements(
     asset_type='stock', tag_ids=['10301'],
 )
 pdfs = download_pdfs(selected, 20260101, 20261030, asset_type='stock')
-markdown = PdfConverter(output_dir='local/announcements/md').convert_batch(pdfs)
-selected.to_pickle('local/announcements/results.pkl')  # 需要保存时显式执行
+markdown = PdfConverter(output_dir='research/data/announcements/md').convert_batch(pdfs)
+selected.to_pickle('research/data/announcements/results.pkl')  # 需要保存时显式执行
 ```
 
 - `filter_announcements`：日期包含起止两端；TAG 以 `|` 分隔，多个字面前缀取并集。缺少筛选字段时报错，空输入返回空表。

@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 V1_SCRIPT = ROOT / 'research/studies/etf/v1.py'
 MEDIUM_SCRIPT = ROOT / 'research/studies/etf/medium_correlation_jq.py'
 BREADTH_SCRIPT = ROOT / 'research/studies/etf/study_breadth_jq.py'
-ROTATION_SCRIPT = ROOT / 'research/studies/rotation/unified.py'
+ROTATION_SCRIPT = ROOT / 'research/studies/rotation/legacy/fixed_pool/unified.py'
 
 DATES = pd.bdate_range('2025-01-01', periods=260)
 SCORE_EXIT_CONFIRM_CALLS = 3              # 与脚本 SCORE_EXIT_CONFIRM 一致

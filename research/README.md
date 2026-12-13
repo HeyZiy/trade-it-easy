@@ -21,7 +21,7 @@ factor\_analysis 提供可调用函数和聚宽代码生成器；具体股票池
 | [value\_revenue](studies/value_revenue/README.md) | 价值因子EP × 营收同比加速      | 第一轮独立研究；EP有收益关联，营收加速增量偏弱，交互缺乏充分支持                                                                                                          |
 | [expectations](studies/expectations/README.md)    | 低预期 × 已披露盈利维持        | 低预期＋历史盈利维持全期核查完成，未显示稳定增量；60日控制系数HAC t=−0.37                                                                                                |
 | [etf](studies/etf/README.md)                      | 全 ETF 跨资产动量轮动（3 只等权） | 独立新研究，IM\_v1 首轮修订                                                                                                                          |
-| [rotation](studies/rotation/README.md)            | ETF跨资产趋势与相对强弱轮动      | 独立维护15只基线与17只能源扩充；行业规则见strategy/industry\_momentum.md                                                                                      |
+| [rotation](studies/rotation/README.md)            | ETF 跨资产趋势轮动 | 动态池 E1（0.5%）· [Issue 台账](studies/rotation/STATUS.md) · [固定池归档](studies/rotation/legacy/README.md) |
 | [timing](studies/timing/README.md)                | ETF长期配置的持有体验与择时      | 工作台逐标的报告与离线回测复现                                                                                                                            |
 | [market_breadth](studies/market_breadth/README.md) | A 股市场观察 · 行业广度 | 单周与滚动四周图表、上涨参与面偏窄后的风险对比 |
 

@@ -19,6 +19,14 @@ def load():
     return module
 
 
+def test_info_uses_platform_logger_when_available():
+    module = load()
+    messages = []
+    module.log = NS(info=messages.append)
+    module._info("classification")
+    assert messages == ["classification"]
+
+
 def world(m, secs, maps, money):
     """桩替平台接口;代码与公告日过滤下推到 finance.run_query,由桩模拟。"""
     calls = []

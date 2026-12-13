@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'research/studies/rotation/unified.py'
+SCRIPT = Path(__file__).resolve().parents[1] / 'research/studies/rotation/legacy/fixed_pool/unified.py'
 
 
 @pytest.fixture
