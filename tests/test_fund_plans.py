@@ -237,6 +237,21 @@ def test_record_is_silent_noop_without_plans_file(account, monkeypatch):
     assert _load_plans(account)["plans"] == []
 
 
+def test_dca_confirmation_waits_two_trading_days_for_configured_fund(account, weekend_calendar, monkeypatch):
+    save_backdated(account, anchor=5)
+    fee_event(account)
+    cfg_path = portfolio_config.path_for(account)
+    cfg = portfolio_config.load(cfg_path)
+    portfolio_config.save_config(cfg_path, {**cfg, "fund_confirm_lags": {"000051": 2}}, portfolio_config.revision(cfg))
+    pending = _record_due(account, run_day=date(2025, 1, 6))[0]
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
+    ledger = _ledger(account, today=date(2025, 1, 8))
+    assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
+    assert ledger.reconcile({"funds"}, asof="2025-01-08").funds["confirmed"] == [pending["id"]]
+    assert ledger.snapshot().events[-1]["qty"] == 50
+    assert ledger.snapshot().cash == 890
+
+
 def test_record_due_subscription_with_fee_and_postponement(account, weekend_calendar):
     save_backdated(account, anchor=5)
     fee_event(account, subscription_fee={"kind": "rate", "value": 0.5})
@@ -304,9 +319,10 @@ def test_record_is_idempotent_across_reruns(account, weekend_calendar):
     assert pendings[0]["id"].startswith("dca-")
 
 
-def test_missed_day_is_listed_and_can_be_recorded_manually(account, weekend_calendar):
+@pytest.mark.parametrize("dated", [False, True])
+def test_missed_day_is_listed_and_can_be_recorded_manually(account, weekend_calendar, dated):
     plan = save_backdated(account, anchor=6)
-    fee_event(account)
+    fee_event(account, date="2025-01-07" if dated else "2025-01-06")
     ledger = PortfolioLedger(account)
     before = ledger.snapshot()
     assert _record_due(account) == []
@@ -327,8 +343,13 @@ def test_missed_day_is_listed_and_can_be_recorded_manually(account, weekend_cale
     )
     with pytest.raises(ValueError, match="不在当前计划内"):
         ledger.apply(RecordDcaInstallment(payload | {"due_date": "2025-01-05"}))
+    if dated:
+        payload["date"] = payload["due_date"]
     recorded = ledger.apply(RecordDcaInstallment(payload))
-    assert recorded["date"] == "2025-01-07" and recorded["nav_date"] == "2025-01-06"
+    assert recorded["date"] == ("2025-01-06" if dated else "2025-01-07")
+    assert recorded["nav_date"] == "2025-01-06"
+    if dated:
+        assert ledger.snapshot("2025-01-06").cash == 905
     assert ledger.apply(RecordDcaInstallment(payload)) == recorded
     with pytest.raises(ValueError, match="同一补记标识的内容不一致"):
         ledger.apply(RecordDcaInstallment(payload | {"amount": 96}))

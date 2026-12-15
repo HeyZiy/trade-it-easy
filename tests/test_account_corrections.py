@@ -473,8 +473,12 @@ def test_correction_api_context_and_edit_are_authenticated_and_idempotent(path, 
     import threading
     import urllib.error
     import urllib.request
+    from unittest.mock import Mock
     import dashboard
 
+    # Verify dispatch without leaving a market-data worker running beyond the fixture.
+    rebuild = Mock()
+    monkeypatch.setattr(dashboard.HISTORY, "start", rebuild)
     original = _record(path, "deposit", amount=100)
     monkeypatch.setattr(dashboard, "ROOT", path.parent)
     data = path.parent / "data"
@@ -509,6 +513,7 @@ def test_correction_api_context_and_edit_are_authenticated_and_idempotent(path, 
         assert plan["cash_allocations"]["core"] == 1100
         change = {"event_id": original["id"], "request_id": str(uuid4()), "revision": api_ledger.snapshot().revision, **edit_payload(original, amount=200)}
         assert post("/api/etf/event/edit", change) == {"ok": True}
+        rebuild.assert_called_with(api_path, changed=True)
         assert post("/api/etf/event/edit", change) == {"ok": True}
         assert _view(api_path)["cash"] == 1200
         subscription = _record(api_path, "fund_buy", code="019736", qty=7.62, amount=10, nav=1.312, nav_date="2025-01-06")

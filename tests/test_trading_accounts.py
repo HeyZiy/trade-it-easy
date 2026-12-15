@@ -66,7 +66,7 @@ def test_two_platforms_reconcile_through_confirmation_and_refund(ledger_obj):
     move(ledger_obj, 300, "platform1")
     move(ledger_obj, 500, "platform2")
     fee = {"kind": "none", "value": 0}
-    pending = post(ledger_obj, "fund_pending", code="000001", nav_date=DAY, amount=100, subscription_fee=fee)
+    pending = post(ledger_obj, "fund_pending", code="000001", nav_date="2025-01-03", amount=100, subscription_fee=fee)
     order = post(ledger_obj, "fund_pending", code="000001", nav_date=DAY, amount=150, subscription_fee=fee, trading_account="platform2")
     void = post(ledger_obj, "fund_void", voided_pending_id=order["id"])
     assert void["trading_account"] == "platform2"

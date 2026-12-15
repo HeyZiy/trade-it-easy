@@ -180,6 +180,7 @@ def compute_fund_lots(
     *,
     calendar: TradingCalendar,
     today: date,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Derive remaining off-exchange fund lots (FIFO) and per-slice holding summaries from ledger events."""
     today_iso = today.isoformat()
@@ -216,8 +217,7 @@ def compute_fund_lots(
         elif side in {"fund_buy", "fund_confirm"}:
             if side == "fund_confirm":
                 pending_orders.pop(event["pending_id"], None)
-            buy_date_str = event.get("nav_date") or event["date"]
-            confirm_dt = confirm_date_for(date.fromisoformat(buy_date_str), 1, calendar)
+            buy_date_str = event.get("original_buy_date") or event.get("nav_date") or event["date"]
             qty = Decimal(str(event["qty"]))
             queues.setdefault((strategy, code, account), []).append(
                 {
@@ -228,7 +228,6 @@ def compute_fund_lots(
                     "strategy": strategy,
                     "trading_account": account,
                     "buy_date": buy_date_str,
-                    "confirm_date": confirm_dt.isoformat(),
                     "original_qty": qty,
                     "qty": qty,
                 }
@@ -264,11 +263,12 @@ def compute_fund_lots(
             continue
         reserved = redeem_reserved.get((strategy, code, account), Decimal(0))
         slice_lots: list[dict[str, Any]] = []
+        lag = portfolio_config.fund_confirm_lag(config or {}, code)
         for row in active:
             lot_reserved = min(row["qty"], reserved)
             reserved -= lot_reserved
             available = row["qty"] - lot_reserved
-            proj7 = project_sell_date(row["buy_date"], 7, today=today, calendar=calendar)
+            proj7 = project_sell_date(row["buy_date"], 7, confirm_lag=lag, today=today, calendar=calendar)
             formatted = {
                 "lot_id": row["lot_id"],
                 "event_id": row["event_id"],
@@ -277,7 +277,8 @@ def compute_fund_lots(
                 "strategy": strategy,
                 "trading_account": account,
                 "buy_date": row["buy_date"],
-                "confirm_date": row["confirm_date"],
+                "confirm_date": proj7["confirm_date"],
+                "confirm_lag": lag,
                 "original_qty": float(row["original_qty"]),
                 "qty": float(row["qty"]),
                 "available_qty": float(available),
@@ -338,7 +339,7 @@ def _validate_reminder_payload(
     if buy_dt > today:
         raise ValueError("买入日期不能晚于今天")
 
-    confirm_lag = payload.get("confirm_lag", 1)
+    confirm_lag = payload.get("confirm_lag", portfolio_config.fund_confirm_lag(config, code))
     if type(confirm_lag) is not int or confirm_lag not in _CONFIRM_LAGS:
         raise ValueError("申购确认周期仅支持 T+1 或 T+2")
 

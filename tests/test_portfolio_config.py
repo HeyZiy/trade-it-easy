@@ -45,6 +45,18 @@ def _valuation(path):
     return PortfolioLedger(path, adapters=adapters).valuation().to_dict()
 
 
+def test_fund_confirmation_rules_are_optional_and_validate_per_code(account):
+    path = config.path_for(account)
+    cfg = config.load(path)
+    assert config.fund_confirm_lag(cfg, "096001") == 1
+    for invalid in [None, [], {"123": 2}, {"００００５１": 1}, {"096001": True}, {"096001": 3}, {"096001": "2"}]:
+        with pytest.raises(ValueError, match="基金确认周期"):
+            config.validate({**cfg, "fund_confirm_lags": invalid})
+    config.save_config(path, {**cfg, "fund_confirm_lags": {"096001": 2}}, config.revision(cfg))
+    assert config.fund_confirm_lag(config.load(path), "096001") == 2
+    assert config.fund_confirm_lag(config.load(path), "110020") == 1
+
+
 def test_only_config_file_stores_current_weights_and_budget(account):
     raw=json.loads(account.read_text(encoding='utf-8'))
     assert 'targets' not in raw and 'budgets' not in raw

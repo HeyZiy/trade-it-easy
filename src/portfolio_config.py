@@ -150,13 +150,17 @@ def _validate_rotation(rotation):
             raise ValueError("资产类别须为1至8个字符")
 
 
+def fund_confirm_lag(config, code):
+    return config.get("fund_confirm_lags", {}).get(code, 1)
+
+
 def validate(config):
     return _validate_config(config, ALLOCATION_NAMES, STRATEGY_NAMES)
 
 
 def _validate_config(config, allocations, strategies):
     required = {"schema_version", "budgets", "core"}
-    optional = {*allocations, "fund_subscription_fee", "trade_fees", "rotation", "asset_classes", "trading_accounts"}
+    optional = {*allocations, "fund_confirm_lags", "fund_subscription_fee", "trade_fees", "rotation", "asset_classes", "trading_accounts"}
     if not isinstance(config, dict) or not required <= config.keys() <= required | optional:
         raise ValueError("配置须包含 schema_version、budgets、core")
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
@@ -167,6 +171,13 @@ def _validate_config(config, allocations, strategies):
         validate_custody_config(config["trading_accounts"])
     if "fund_subscription_fee" in config:
         validate_subscription_fee(config["fund_subscription_fee"])
+    lags = config.get("fund_confirm_lags", {})
+    if not isinstance(lags, dict) or any(
+        not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code)
+        or type(lag) is not int or lag not in (1, 2)
+        for code, lag in lags.items()
+    ):
+        raise ValueError("基金确认周期须按六位基金代码设置为 T+1 或 T+2")
     if "trade_fees" in config:
         _validate_trade_fees(config["trade_fees"])
     classes = config.get("asset_classes", {})

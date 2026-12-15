@@ -86,7 +86,7 @@ def prepare_custody(
     else:
         debit = 0
     if debit > cash:
-        raise ValueError("所选交易账户现金不足，请先登记入金或账户间划转")
+        raise ValueError(f"{event['date']} 所选交易账户现金不足，还差 {debit - cash:.2f} 元")
     if account != UNKNOWN or settings or "trading_account" in payload:
         event["trading_account"] = account
 

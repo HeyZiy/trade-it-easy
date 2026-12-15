@@ -423,7 +423,7 @@ def test_money_market_nav_respects_quote_kind(monkeypatch, code, feature, income
 
 
 def test_quote_refresh_checks_fund_with_only_a_pending_subscription(account, monkeypatch):
-    day = TODAY.isoformat()
+    day = "2025-01-06"
     ledger = PortfolioLedger(account)
     order = ledger.apply(
         RecordEvent(

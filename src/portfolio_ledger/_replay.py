@@ -21,12 +21,11 @@ from src.portfolio_ledger._custody import (
 from src.portfolio_ledger._ports import Catalog
 from src.portfolio_ledger._store import REDEMPTION_ORDERS
 
+SUBSCRIPTION_EVENTS = frozenset({"fund_buy", "fund_pending", "fund_confirm"})
 FUND_TRADES = frozenset({
-    "fund_buy",
+    *SUBSCRIPTION_EVENTS,
     "fund_redeem",
     "fund_redeem_confirm",
-    "fund_pending",
-    "fund_confirm",
     "fund_void",
     *REDEMPTION_ORDERS,
 })
@@ -273,8 +272,14 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
     if not positive(amount) or round(amount, 2) != amount:
         raise ValueError("实际金额须为正数，最多两位小数")
     if side in {"fund_buy", "fund_pending"} and amount > view["cash_by_strategy"][strategy]:
-        raise ValueError(f"{portfolio_config.OWNER_NAMES[strategy]}现金不足，请先分配现金")
+        shortfall = amount - view["cash_by_strategy"][strategy]
+        raise ValueError(f"{day} {portfolio_config.OWNER_NAMES[strategy]}现金不足，还差 {shortfall:.2f} 元")
     result: dict[str, Any] = {"code": code, "amount": amount, "strategy": strategy}
+    if side == "fund_buy" and payload.get("original_buy_date"):
+        original = validate_day(payload["original_buy_date"], today=today)
+        if original > day:
+            raise ValueError("原始买入日不能晚于纳入账户日")
+        result["original_buy_date"] = original
     if receipt_only and redemption:
         result.update(
             pending_id=redemption["id"],
@@ -288,7 +293,7 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
             result["scheduled"] = True
         return result
     if side == "fund_pending":
-        nav_date = validate_day(payload.get("nav_date", ""), today=today)
+        nav_date = validate_day(payload.get("nav_date", ""), today=today, allow_future=True)
         fee = _subscription_fee(payload.get("subscription_fee"), amount)
         if net_subscription(amount, fee) <= 0:
             raise ValueError("扣除申购费后的金额不足一分")
@@ -406,7 +411,8 @@ def make_event(
     if side in FUND_TRADES:
         fund_payload = normalized
         fund_subscription_fee = (config or {}).get("fund_subscription_fee")
-        if side in {"fund_pending", "fund_buy"} and fund_subscription_fee is not None:
+        subscription = side == "fund_pending" or (side == "fund_buy" and not normalized.get("original_buy_date"))
+        if subscription and fund_subscription_fee is not None:
             fund_payload = {**normalized, "subscription_fee": fund_subscription_fee}
         event.update(_fund_event(fund_payload, view, day, today=today))
     elif side == "custody_transfer":
@@ -475,7 +481,8 @@ def make_event(
         if strategy not in portfolio_config.OWNER_NAMES:
             raise ValueError("策略标记无效")
         if side == "buy" and round(qty * price + fee, 2) > view["cash_by_strategy"][strategy]:
-            raise ValueError("该策略现金不足，请先分配现金")
+            shortfall = round(qty * price + fee, 2) - view["cash_by_strategy"][strategy]
+            raise ValueError(f"该策略现金不足，还差 {shortfall:.2f} 元")
         if side == "sell" and round(view["cash_by_strategy"][strategy] + qty * price - fee, 2) < 0:
             raise ValueError("该策略现金不足以扣除费用")
         event.update(code=code, qty=qty, price=price, fee=float(fee), strategy=strategy)
@@ -484,8 +491,10 @@ def make_event(
         if strategy not in portfolio_config.OWNER_NAMES:
             raise ValueError("策略标记无效")
         amount = round(money(normalized.get("amount")), 2)
-        if amount <= 0 or (side == "withdraw" and amount > view["cash_by_strategy"][strategy]):
+        if amount <= 0:
             raise ValueError("金额无效或超过实际现金")
+        if side == "withdraw" and amount > view["cash_by_strategy"][strategy]:
+            raise ValueError(f"超过实际现金，还差 {amount - view['cash_by_strategy'][strategy]:.2f} 元")
         if side == "withdraw" and amount >= view["equity"]:
             raise ValueError("暂不支持全额清户，请保留正的账户资产")
         event["amount"] = amount
@@ -970,10 +979,11 @@ def replay_edit(
     old = state["events"][index]
     if old["side"] in FUND_TRADES and payload.get("side") in FUND_TRADES:
         payload = {"strategy": old.get("strategy", "core"), **payload}
-    if old["side"] in {"fund_pending", "fund_confirm"} or payload.get("side") in {"fund_pending", "fund_confirm"}:
+    if old["side"] in SUBSCRIPTION_EVENTS or payload.get("side") in SUBSCRIPTION_EVENTS:
         if old["side"] != payload.get("side"):
             raise ValueError("不能更改场外申购流水的类型")
-    sync_pending: tuple[str, str] | None = None
+    day = validate_day(payload.get("date", ""), today=today)
+    events = list(state["events"])
     if old["side"] == "fund_confirm":
         if any(payload.get(key) != old.get(key) for key in ("date", "code", "amount")):
             raise ValueError("已确认申购仅可更正份额、净值与买入日")
@@ -982,8 +992,23 @@ def replay_edit(
         payload = {**payload, "pending_id": old["pending_id"]}
         if "subscription_fee" not in payload and "subscription_fee" in old:
             payload["subscription_fee"] = old["subscription_fee"]
-        if payload.get("nav_date") and payload["nav_date"] != old.get("nav_date"):
-            sync_pending = (old["pending_id"], payload["nav_date"])
+        pending_index = next(i for i, row in enumerate(events) if row["id"] == old["pending_id"])
+        pending = events[pending_index]
+        debit_day = validate_day(payload.get("subscription_date", pending["date"]), today=today)
+        if debit_day > day:
+            raise ValueError("申购日期不能晚于份额确认日")
+        events[pending_index] = {**pending, "date": debit_day, "nav_date": payload.get("nav_date")}
+    elif old["side"] in {"fund_pending", "fund_buy"}:
+        events[index] = {**old, "date": day}
+        if "original_buy_date" in old and "original_buy_date" not in payload:
+            payload = {**payload, "original_buy_date": old["original_buy_date"]}
+    elif not min_day <= day <= max_day:
+        raise ValueError("更正日期须在相邻流水日期之间")
+    if old["side"] in SUBSCRIPTION_EVENTS:
+        events.sort(key=lambda row: row["date"])
+        if events[0]["side"] != "deposit":
+            raise ValueError("申购日期不能早于首笔入金")
+        index = next(i for i, row in enumerate(events) if row["id"] == old["id"])
     if old.get("receipt_only"):
         if payload.get("pending_id", old["pending_id"]) != old["pending_id"]:
             raise ValueError("更正到账须沿用原赎回登记")
@@ -991,15 +1016,11 @@ def replay_edit(
     dca_meta = old.get("dca")
     if not dca_meta and old.get("request", {}).get("dca_manual"):
         payload = {**payload, "dca_manual": old["request"]["dca_manual"]}
-    day = validate_day(payload.get("date", ""), today=today)
-    if not min_day <= day <= max_day:
-        raise ValueError("更正日期须在相邻流水日期之间")
     return _replay_correction(
-        state,
+        {**state, "events": events},
         edit_index=index,
         replacement=payload,
         dca_meta=dca_meta,
-        sync_pending=sync_pending,
         today=today,
         config=config,
         catalog=catalog,
@@ -1030,7 +1051,6 @@ def _replay_correction(
     edit_index: int | None = None,
     replacement: dict[str, Any] | None = None,
     dca_meta: dict[str, Any] | None = None,
-    sync_pending: tuple[str, str] | None = None,
     removed_ids: set[str] | frozenset[str] = frozenset(),
     today: date,
     config: dict[str, Any] | None,
@@ -1038,13 +1058,13 @@ def _replay_correction(
 ) -> list[dict[str, Any]]:
     replay = _Replay(state, config=config, catalog=catalog)
     events: list[dict[str, Any]] = []
+    # Historical orders keep their agreed fees even if the account default has changed.
+    replay_config = {k: v for k, v in (config or {}).items() if k != "fund_subscription_fee"}
     changed = validate_all
     for i, stored in enumerate(state["events"]):
         if stored["id"] in removed_ids:
             changed = True
             continue
-        if sync_pending is not None and stored["id"] == sync_pending[0]:
-            stored = {**stored, "nav_date": validate_day(sync_pending[1], today=today)}
         editing = i == edit_index
         if edit_index is None and not changed:
             replay.apply(stored)
@@ -1079,7 +1099,7 @@ def _replay_correction(
                 event_day,
                 replay.view(event_day),
                 today=today,
-                config=config,
+                config=replay_config,
                 allow_book_value=stored.get("transfer_basis") == "book",
                 historical=not editing or stored.get("trading_account", UNKNOWN) == UNKNOWN,
                 dca=dca_meta if editing else stored.get("dca"),
@@ -1093,6 +1113,10 @@ def _replay_correction(
             checked.update(flags)
             event = checked if editing else stored
             replay.apply(event)
+            if event["side"] == "cash_adjust":
+                for owner, balance in replay.cash_by_strategy.items():
+                    if round(balance, 2) < 0:
+                        raise ValueError(f"{portfolio_config.OWNER_NAMES[owner]}现金不足，还差 {-balance:.2f} 元")
         except (ValueError, KeyError, ZeroDivisionError) as error:
             action = "更正" if edit_index is not None or validate_all else "删除申购"
             raise ValueError(f"{action}会使第{i + 1}笔流水（{candidate['date']}）无效：{error}") from error

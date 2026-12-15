@@ -721,12 +721,14 @@ def test_money_market_subscription_and_valuation_use_unit_nav(account, monkeypat
     )
 
     result = ledger.reconcile({"funds"}, asof="2025-01-07", now=_now_for("2025-01-07")).funds
-    assert result["confirmed"] == [pending["id"]]
-    assert load(account)["events"][-1]["qty"] == 100
+    assert not result.get("confirmed")
     mark = ledger.preview(FundNavQuoteQuery(code="001821", day="2025-01-07"))
     assert mark == {"date": "2025-01-07", "nav": 1.0}
 
-    assert ledger.reconcile({"funds"}, asof="2025-01-08", now=_now_for("2025-01-08")).funds["updated"] == ["001821"]
+    result = ledger.reconcile({"funds"}, asof="2025-01-08", now=_now_for("2025-01-08")).funds
+    assert result["confirmed"] == [pending["id"]]
+    assert load(account)["events"][-1]["qty"] == 100
+    assert result["updated"] == ["001821"]
     close = collect_close(account, "2025-01-08", lambda *_: {"588000": 2})["records"][-1]
     position = close["fund_positions"]["001821"]
     assert position["nav"] == 1.0

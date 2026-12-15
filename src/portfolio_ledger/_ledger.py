@@ -35,13 +35,16 @@ from src.portfolio_ledger._reminders import (
     active_reminders_view,
     collect_due_reminders,
     compute_fund_lots,
+    confirm_date_for,
     delete_reminder_in_state,
+    effective_trade_day,
     mark_reminder_executed,
     project_sell_date,
     save_reminder_in_state,
 )
 from src.portfolio_ledger._replay import (
     FUND_TRADES,
+    SUBSCRIPTION_EVENTS,
     _subscription_fee,
     _trade_fee,
     cash_allocation,
@@ -55,6 +58,7 @@ from src.portfolio_ledger._replay import (
     replay_edit,
     replay_snapshot,
     replay_without_subscription,
+    validate_history,
     validate_day,
     money,
     net_subscription,
@@ -435,9 +439,30 @@ def _edit_location(
             raise ValidationError("申购已撤销，流水不可更正")
     if old["side"] == "fund_void" or payload.get("side") == "fund_void":
         raise ValidationError("撤销流水不可更正")
+    if old["side"] in SUBSCRIPTION_EVENTS:
+        latest = old["date"] if old["side"] == "fund_confirm" else today.isoformat()
+        return index, first_date(state), latest
     min_day = events[index - 1]["date"] if index else "1990-12-19"
     max_day = events[index + 1]["date"] if index + 1 < len(events) else today.isoformat()
     return index, min_day, max_day
+
+
+def _subscription_order(events, event):
+    if event["side"] == "fund_confirm":
+        return next(row for row in events if row["id"] == event["pending_id"])
+    return event
+
+
+def _subscription_nav_date(payload, today, calendar):
+    if payload.get("nav_date"):
+        nav_day = validate_day(payload["nav_date"], today=today, allow_future=True)
+        # Leave room for the trading calendar lookup beyond the NAV day.
+        if date.fromisoformat(nav_day).year == date.max.year:
+            raise ValueError("净值日期超出可计算确认日的范围")
+        return nav_day
+    day = payload.get("subscription_date") if payload.get("side") == "fund_confirm" else payload.get("date")
+    day = validate_day(day, today=today)
+    return effective_trade_day(date.fromisoformat(day), calendar).isoformat()
 
 
 def _subscription_deletion(
@@ -452,7 +477,7 @@ def _subscription_deletion(
     selected = next((row for row in events if row["id"] == event_id), None)
     if selected is None:
         raise ValidationError("申购流水不存在，请刷新后核对")
-    if selected["side"] not in {"fund_buy", "fund_pending", "fund_confirm"}:
+    if selected["side"] not in SUBSCRIPTION_EVENTS:
         raise ValidationError("请选择一笔申购流水")
     order_id = selected["pending_id"] if selected["side"] == "fund_confirm" else selected["id"]
     removed = [
@@ -677,6 +702,7 @@ class PortfolioLedger:
             "net_contributed": net_contributed,
             "fund_subscription_fee": cfg.get("fund_subscription_fee"),
             "fund_subscription_fees": fund_subscription_fees,
+            "fund_confirm_lags": cfg.get("fund_confirm_lags", {}),
             "deleted_subscriptions": [
                 {
                     "date": deletion["date"],
@@ -709,6 +735,11 @@ class PortfolioLedger:
                 for r in records
             ],
         }
+        for order in payload["fund_pending"].values():
+            lag = portfolio_config.fund_confirm_lag(cfg, order["code"])
+            order["estimated_confirm_date"] = confirm_date_for(
+                date.fromisoformat(order["nav_date"]), lag, self.adapters.calendar
+            ).isoformat()
         if include_dca:
             plans_path = plans_path_for(self.path)
             try:
@@ -727,6 +758,7 @@ class PortfolioLedger:
         if load_reminders:
             payload["fund_lots"] = compute_fund_lots(
                 state,
+                config=cfg,
                 calendar=self.adapters.calendar,
                 today=day,
             )
@@ -789,6 +821,8 @@ class PortfolioLedger:
             state = _load_raw(self.path)
             index, min_day, max_day = _edit_location(state, {"event_id": query.event_id, "revision": query.revision}, config_snap, today)
             event = display_event(state["events"][index])
+            if event["side"] == "fund_confirm":
+                event = {**event, "subscription_date": _subscription_order(state["events"], event)["date"]}
             before = {**state, "events": state["events"][:index]}
             snap = replay_snapshot(before, event["date"], config=cfg, catalog=self.adapters.catalog)
             return {
@@ -934,28 +968,40 @@ class PortfolioLedger:
                 if old["side"] == "fund_pending" and is_dca_subscription(old):
                     if payload.get("code") != old["code"]:
                         raise ValidationError("定投申购的基金不可更改，请核对原期次")
+                replacement = payload
+                order = _subscription_order(state["events"], old)
+                if old["side"] in {"fund_pending", "fund_confirm"}:
+                    replacement = dict(payload)
+                    replacement.setdefault("subscription_fee", old["subscription_fee"])
+                    if old["side"] == "fund_confirm":
+                        replacement.setdefault("subscription_date", order["date"])
+                    replacement["nav_date"] = _subscription_nav_date(replacement, today, self.adapters.calendar)
                 state["events"] = replay_edit(
                     state,
                     index,
-                    payload,
+                    replacement,
                     min_day,
                     max_day,
                     today=today,
                     config=cfg,
                     catalog=self.adapters.catalog,
                 )
+                after = next(row for row in state["events"] if row["id"] == old["id"])
+                after_order = _subscription_order(state["events"], after)
+                if order["side"] in {"fund_pending", "fund_buy"} and order["date"] != after_order["date"]:
+                    state["history_pending"] = True
                 if index == 0 or not state["records"] or state["records"][0]["date"] != nav_anchor(state) or (
-                    min(old["date"], state["events"][index]["date"]) <= nav_anchor(state)
+                    min(order["date"], after_order["date"]) <= nav_anchor(state)
                 ):
                     _history.refresh_base(state, config=cfg, catalog=self.adapters.catalog)
                 state.setdefault("event_edits", []).append(
-                    {"id": request_id, "event_id": old["id"], "request": payload, "before": old, "after": state["events"][index]}
+                    {"id": request_id, "event_id": old["id"], "request": payload, "before": old, "after": after}
                 )
-                if old["side"] != "custody_transfer" or state["events"][index]["side"] != "custody_transfer":
+                if old["side"] != "custody_transfer" or after["side"] != "custody_transfer":
                     state.update(self.adapters.signal_lifecycle.invalidate_after_edit(state, today.isoformat()))
                 _history.backup(self.path)
                 write_ledger_raw(self.path, state)
-                return state["events"][index]
+                return after
 
         if isinstance(command, DeleteSubscription):
             payload = {"event_id": command.event_id, "request_id": command.request_id, "revision": command.revision}
@@ -1176,16 +1222,30 @@ class PortfolioLedger:
         day = validate_day(payload.get("date", ""), today=today)
         if not state["events"] and payload.get("side") != "deposit":
             raise ValidationError("请先登记入金")
-        if state["events"] and day < state["events"][-1]["date"]:
-            raise ValidationError("记账日期不能早于上笔流水")
+        backdated = bool(state["events"] and day < state["events"][-1]["date"])
+        if backdated:
+            if payload.get("side") not in {"fund_pending", "fund_buy"}:
+                raise ValidationError("发生日期不能早于上笔流水")
+            if day < first_date(state):
+                raise ValidationError("申购日期不能早于首笔入金")
         cfg = config_snap.config
         view = replay_snapshot(state, day, config=cfg, catalog=self.adapters.catalog)
-        event = make_event(payload, request_id, day, view, today=today, config=cfg, dca=dca)
-        if event["side"] != "custody_transfer":
+        candidate = payload
+        if payload.get("side") == "fund_pending":
+            candidate = {**payload, "nav_date": _subscription_nav_date(payload, today, self.adapters.calendar)}
+        event = make_event(candidate, request_id, day, view, today=today, config=cfg, dca=dca)
+        event["request"] = payload
+        if not backdated and event["side"] != "custody_transfer":
             patch = self.adapters.signal_lifecycle.on_event(state, view, event, today, config=cfg, ledger_revision=rev)
             if patch:
                 state.update(patch)
         state["events"].append(event)
+        if backdated:
+            state["events"].sort(key=lambda row: row["date"])
+            validate_history(state, today=today, config=cfg, catalog=self.adapters.catalog)
+            state["history_pending"] = True
+            state.update(self.adapters.signal_lifecycle.invalidate_after_edit(state, today.isoformat()))
+            _history.backup(self.path)
         if len(state["events"]) == 1 or day == nav_anchor(state):
             _history.refresh_base(state, config=cfg, catalog=self.adapters.catalog)
         write_ledger_raw(self.path, state)
@@ -1230,7 +1290,7 @@ class PortfolioLedger:
         overdue_reminders: list[dict[str, Any]] = []
 
         if "funds" in requested and not dry_run:
-            funds_result = self._reconcile_funds(through, today=today, config_snap=config_snap)
+            funds_result = self._reconcile_funds(through, today=today, config_snap=config_snap, check_revision=config is None)
 
         if "dca" in requested and not dry_run:
             run_day = date.fromisoformat(through) if asof is not None else today
@@ -1299,16 +1359,22 @@ class PortfolioLedger:
             persisted=not dry_run,
         )
 
-    def _reconcile_funds(self, through: str, *, today: date, config_snap: ConfigSnapshot) -> dict[str, Any]:
+    def _reconcile_funds(
+        self, through: str, *, today: date, config_snap: ConfigSnapshot, check_revision: bool
+    ) -> dict[str, Any]:
         cfg = config_snap.config
         result: dict[str, Any] = {"updated": [], "unchanged": [], "failed": []}
 
+        validate_day(through, today=today)
         # 1. Confirm pending fund subscriptions (fetch outside lock, commit inside lock)
         state = _load_raw(self.path)
         pending = replay_snapshot(state, through, config=cfg, catalog=self.adapters.catalog)["fund_pending"]
         sub_marks: dict[tuple[str, str], float] = {}
         for code, buy_day in sorted({(row["code"], row["nav_date"]) for row in pending.values()}):
+            lag = portfolio_config.fund_confirm_lag(cfg, code)
             if buy_day > through:
+                continue
+            if confirm_date_for(date.fromisoformat(buy_day), lag, self.adapters.calendar).isoformat() > through:
                 continue
             try:
                 mark = self.adapters.fund_navs.latest_nav(code, buy_day)
@@ -1320,6 +1386,9 @@ class PortfolioLedger:
         if sub_marks:
             with locked_bundle(self.path):
                 state = _load_raw(self.path)
+                # A settings change while fetching NAVs can postpone a confirmation.
+                if check_revision and self.adapters.config_reader.read().revision != config_snap.revision:
+                    sub_marks.clear()
                 if state["events"] and state["events"][-1]["date"] <= through:
                     view = replay_snapshot(state, through, config=cfg, catalog=self.adapters.catalog)
                     confirmed: list[str] = []
@@ -1342,7 +1411,6 @@ class PortfolioLedger:
                         result["confirmed"] = confirmed
 
         # 2. Advance Redemption Orders (confirm NAV + credit scheduled proceeds)
-        validate_day(through, today=today)
         eligible = lambda order: order.get("auto_confirm") and "redemption_rate" in order and order["nav_date"] <= through
         view = replay_snapshot(_load_raw(self.path), through, config=cfg, catalog=self.adapters.catalog)
         redeem_marks: dict[tuple[str, str], float] = {}
@@ -1567,7 +1635,11 @@ class PortfolioLedger:
         state = _load_raw(self.path)
         if query.revision:
             _check_revision(query.revision, ledger_revision(state, config_snap))
+        draft = current_owners(dict(query.payload))
+        side = str(draft.get("side") or "buy")
         old_event: dict[str, Any] | None = None
+        index = len(state["events"])
+        asof = today.isoformat()
         if query.event_id:
             index, _, _ = _edit_location(
                 state,
@@ -1576,14 +1648,24 @@ class PortfolioLedger:
                 today,
             )
             old_event = display_event(state["events"][index])
-            preview_state = {**state, "events": state["events"][:index]}
-            view = replay_snapshot(preview_state, old_event["date"], config=cfg, catalog=self.adapters.catalog)
+            asof = old_event["date"]
+        nav_date = None
+        if side in {"fund_pending", "fund_confirm"} and draft.get("date"):
+            if side == "fund_confirm" and old_event:
+                draft.setdefault("subscription_date", _subscription_order(state["events"], old_event)["date"])
+            nav_date = _subscription_nav_date(draft, today, self.adapters.calendar)
+        if side in {"fund_pending", "fund_buy"} and draft.get("date"):
+            asof = validate_day(draft["date"], today=today)
+            # Stable date sorting keeps earlier same-day entries before the edited order.
+            before = [
+                row for i, row in enumerate(state["events"])
+                if i != index and (row["date"], i) < (asof, index)
+            ]
         else:
-            preview_state = state
-            view = replay_snapshot(state, today.isoformat(), config=cfg, catalog=self.adapters.catalog)
+            before = state["events"][:index]
+        preview_state = {**state, "events": before}
+        view = replay_snapshot(preview_state, asof, config=cfg, catalog=self.adapters.catalog)
 
-        draft = current_owners(dict(query.payload))
-        side = str(draft.get("side") or "buy")
         trade = side in {"buy", "sell"}
         assign = side == "assign"
         cash_transfer = side == "cash_transfer"
@@ -1726,6 +1808,11 @@ class PortfolioLedger:
             else None
         )
 
+        lag = portfolio_config.fund_confirm_lag(cfg, code)
+        expected_confirmation = (
+            confirm_date_for(date.fromisoformat(nav_date), lag, self.adapters.calendar).isoformat()
+            if nav_date and len(code) == 6 else None
+        )
         # Fund net share estimation & fee summary
         account_fee = cfg.get("fund_subscription_fee") if side in {"fund_pending", "fund_buy"} and not old_event else None
         default_fee = (
@@ -1805,12 +1892,12 @@ class PortfolioLedger:
         elif internal and owner and owner == strategy:
             validation_error, validation_field = "请选择不同的划转来源和目标。", "strategy"
         elif not assign and cash_delta is not None and custody["visible"] and custody["selected"] and round(custody["selected_cash"] + cash_delta, 2) < 0:
-            validation_error = "所选交易账户现金不足。"
+            validation_error = f"{asof} 所选交易账户现金不足，还差 {-(custody['selected_cash'] + cash_delta):.2f} 元。"
             validation_field = "price" if trade else "amount"
         elif not assign and cash_delta is not None and owner_cash_after is not None and owner_cash_after < 0:
             owner_label = portfolio_config.OWNER_NAMES.get(owner, "所选策略")
             suffix = "，可先通过“划转现金”补充" if side in {"buy", "fund_buy", "fund_pending"} else ""
-            validation_error = f"{owner_label}现金不足{suffix}。"
+            validation_error = f"{asof} {owner_label}现金不足，还差 {-owner_cash_after:.2f} 元{suffix}。"
             validation_field = "price" if trade else "amount"
         elif _preview_submittable(side, draft, custody["visible"]):
             try:
@@ -1876,6 +1963,9 @@ class PortfolioLedger:
                 "code_label": code_label,
             },
             "fund": {
+                "nav_date": nav_date,
+                "confirm_lag": lag,
+                "estimated_confirm_date": expected_confirmation,
                 "estimated_qty": estimated_qty,
                 "account_fee": account_fee,
                 "default_fee": default_fee,

@@ -13,8 +13,10 @@ from data_provider import fund_names
 from data_provider.closing_prices import ClosingPrices
 from src import allocation_report, portfolio_config
 from src.portfolio_ledger import (
+    BenchmarkAdapter,
     CUSTODY_TEMPLATE,
     DeleteSellReminder,
+    EditContextQuery,
     EditEvent,
     EventPreviewQuery,
     FixedClock,
@@ -255,6 +257,147 @@ def test_edit_fund_confirm_and_legacy_fund_buy_and_dca_nav_date(path, monkeypatc
     assert edited_dca["nav_date"] == "2025-01-09"
     # Running DCA reconcile again on 2025-01-10 does not double-record
     assert ledger.reconcile({"dca"}, asof="2025-01-10", now=run_now).dca_recorded == ()
+
+
+def test_t2_waits_for_calendar_and_exact_nav_then_counts_from_expected_day(path, monkeypatch):
+    calendar = _HolidayCalendar({date(2025, 1, 6)})
+    ledger = PortfolioLedger(path, adapters=build_production_adapters(path, calendar=calendar, clock=FixedClock(date(2025, 1, 10))))
+    cfg_path = portfolio_config.path_for(path)
+    cfg = portfolio_config.load(cfg_path)
+    portfolio_config.save_config(cfg_path, {**cfg, "fund_confirm_lags": {"096001": 2}}, portfolio_config.revision(cfg))
+    draft = dict(side="fund_pending", date="2025-01-03", code="096001", amount=100,
+                 subscription_fee={"kind": "none", "value": 0})
+    preview = ledger.preview(EventPreviewQuery(payload=draft))["fund"]
+    assert (preview["nav_date"], preview["confirm_lag"], preview["estimated_confirm_date"]) == ("2025-01-03", 2, "2025-01-08")
+    order = ledger.apply(RecordEvent(draft, request_id=str(uuid4()), revision=ledger.snapshot().revision))
+    assert ledger.valuation().to_dict()["fund_pending"][order["id"]]["estimated_confirm_date"] == "2025-01-08"
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
+    assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-02", 1.0))
+    assert not ledger.reconcile({"funds"}, asof="2025-01-08").funds.get("confirmed")
+    assert ledger.snapshot().cash == 4900
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
+    assert ledger.reconcile({"funds"}, asof="2025-01-09").funds["confirmed"] == [order["id"]]
+    event = ledger.snapshot().events[-1]
+    assert (event["date"], event["nav_date"], event["qty"]) == ("2025-01-09", "2025-01-03", 50)
+    lot = ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]
+    assert (lot["confirm_lag"], lot["confirm_date"], lot["held_days"]) == (2, "2025-01-08", 2)
+    reminder = ledger.apply(SaveSellReminder({"code": "096001", "buy_date": "2025-01-03", "planned_scope": "all"}))
+    assert reminder["confirm_lag"] == 2 and reminder["confirm_date"] == lot["confirm_date"]
+    assert reminder["remind_date"] == lot["min_7d_sell_date"] == "2025-01-13"
+
+
+def test_confirmation_rechecks_settings_if_lag_changes_during_nav_fetch(path, monkeypatch):
+    ledger = PortfolioLedger(path)
+    order = _record(path, "fund_pending", code="096001", amount=100, subscription_fee={"kind": "none", "value": 0})
+
+    def fetch(code, day):
+        cfg_path = portfolio_config.path_for(path)
+        cfg = portfolio_config.load(cfg_path)
+        portfolio_config.save_config(cfg_path, {**cfg, "fund_confirm_lags": {code: 2}}, portfolio_config.revision(cfg))
+        return day, 2.0
+
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", fetch)
+    assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
+    assert order["id"] in ledger.snapshot().fund_pending
+    assert ledger.reconcile({"funds"}, asof="2025-01-08", now=datetime(2025, 1, 8, 18, tzinfo=SH)).funds["confirmed"] == [order["id"]]
+
+
+def test_changing_lag_reprojects_existing_lots_without_rewriting_ledger(path):
+    _record(path, "fund_buy", code="096001", qty=50, amount=100, original_buy_date="2025-01-03")
+    ledger = PortfolioLedger(path)
+    before = path.read_bytes()
+    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["confirm_date"] == "2025-01-06"
+    cfg_path = portfolio_config.path_for(path)
+    cfg = portfolio_config.load(cfg_path)
+    portfolio_config.save_config(cfg_path, {**cfg, "fund_confirm_lags": {"096001": 2}}, portfolio_config.revision(cfg))
+    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["confirm_date"] == "2025-01-07"
+    assert path.read_bytes() == before
+
+
+def test_backdated_subscription_uses_calendar_and_moves_cash_with_order(path, monkeypatch):
+    ledger = PortfolioLedger(path)
+    _record(path, "dividend", amount=10, date="2025-01-07")
+    draft = dict(side="fund_pending", strategy="core", date="2025-01-04", code="000051",
+                 amount=100, subscription_fee={"kind": "none", "value": 0})
+    preview = ledger.preview(EventPreviewQuery(payload=draft))
+    assert preview["fund"]["nav_date"] == "2025-01-06"
+    assert preview["owner_cash_after"] == 4900
+    add = RecordEvent(draft, request_id=str(uuid4()), revision=ledger.snapshot().revision)
+    order = ledger.apply(add)
+    assert ledger.apply(add) == order
+    assert ledger.snapshot("2025-01-04").cash == 4900
+    edit = EditEvent(order["id"], {**draft, "date": "2025-01-08"},
+                     request_id=str(uuid4()), revision=ledger.snapshot().revision)
+    moved = ledger.apply(edit)
+    assert moved == ledger.apply(edit) == ledger.snapshot().events[-1]
+    assert moved["id"] == order["id"]
+    assert moved["date"] == moved["nav_date"] == "2025-01-08"
+    assert ledger.snapshot("2025-01-07").cash == 5010
+    assert ledger.snapshot().cash == 4910
+    assert ledger.needs_history_rebuild()
+    monkeypatch.setattr(BenchmarkAdapter, "daily_returns", lambda *args: {})
+    ledger.rebuild_history(date(2025, 1, 8), fetch=lambda codes, day: {"588000": 2})
+    closes = {row["date"]: row for row in ledger.snapshot().records}
+    assert closes["2025-01-06"]["cash"] == 5000
+    assert closes["2025-01-08"]["cash"] == 4910
+    assert closes["2025-01-08"]["nav"] == pytest.approx(closes["2025-01-07"]["nav"])
+    assert not ledger.needs_history_rebuild()
+
+
+def test_subscription_waits_for_next_session_or_explicit_nav_date(path, monkeypatch):
+    calendar = _HolidayCalendar({date(2025, 1, 10)})
+    ledger = PortfolioLedger(path, adapters=build_production_adapters(path, calendar=calendar))
+    draft = dict(side="fund_pending", date="2025-01-10", code="000051", amount=100,
+                 subscription_fee={"kind": "none", "value": 0})
+    for override, expected in [({}, "2025-01-13"), ({"nav_date": "2025-01-14"}, "2025-01-14")]:
+        entry = ledger.apply(RecordEvent({**draft, **override}, request_id=str(uuid4()), revision=ledger.snapshot().revision))
+        assert entry["nav_date"] == expected
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: pytest.fail("提前查净值"))
+    ledger.reconcile({"funds"}, asof="2025-01-10", now=datetime(2025, 1, 10, tzinfo=SH))
+    assert ledger.snapshot().pending_fund_value == 200
+
+
+def test_confirmed_subscription_moves_debit_across_entries_and_checks_later_cash(path, monkeypatch):
+    ledger = PortfolioLedger(path)
+    _record(path, "withdraw", amount=4950, date="2025-01-06")
+    _record(path, "deposit", amount=200, date="2025-01-07")
+    order = _record(path, "fund_pending", date="2025-01-08", code="000051", amount=100,
+                    subscription_fee={"kind": "none", "value": 0})
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
+    ledger.reconcile({"funds"}, asof="2025-01-09", now=datetime(2025, 1, 10, tzinfo=SH))
+    confirm = ledger.snapshot().events[-1]
+    revision = ledger.snapshot().revision
+    context = ledger.preview(EditContextQuery(event_id=confirm["id"], revision=revision))
+    assert context["event"]["subscription_date"] == "2025-01-08"
+    assert context["min_date"] == "2025-01-02"
+    draft = dict(side="fund_confirm", date=confirm["date"], code="000051", amount=100, nav=2, qty=50)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="2025-01-06.*50.00"):
+        ledger.apply(EditEvent(confirm["id"], {**draft, "subscription_date": "2025-01-03"},
+                               request_id=str(uuid4()), revision=revision))
+    assert path.read_bytes() == before
+    updated = ledger.apply(EditEvent(confirm["id"], {**draft, "subscription_date": "2025-01-07"},
+                                     request_id=str(uuid4()), revision=revision))
+    assert updated["date"] == "2025-01-09"
+    assert updated["nav_date"] == "2025-01-07"
+    early = ledger.snapshot("2025-01-07")
+    assert early.cash == 150
+    assert early.fund_pending[order["id"]]["nav_date"] == "2025-01-07"
+    assert not early.fund_positions
+    assert ledger.snapshot().fund_positions["000051"]["qty"] == 50
+
+
+def test_original_purchase_date_preserves_legacy_valuation_and_cash(path):
+    ledger = PortfolioLedger(path)
+    old = _record(path, "fund_buy", code="110020", amount=100, qty=50, nav=2, nav_date="2025-01-03")
+    before = ledger.snapshot()
+    edited = ledger.apply(EditEvent(old["id"], {**old["request"], "original_buy_date": "2024-02-06"},
+                                    request_id=str(uuid4()), revision=before.revision))
+    assert (edited["date"], edited["nav_date"], edited["nav"]) == ("2025-01-06", "2025-01-03", 2)
+    assert ledger.snapshot().cash == before.cash
+    assert ledger.snapshot().fund_positions == before.fund_positions
+    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["buy_date"] == "2024-02-06"
 
 
 def test_fifo_lots_preserve_buy_dates_across_redeem_assign_and_pending_redemption(path):

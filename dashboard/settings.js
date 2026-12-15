@@ -311,6 +311,24 @@ function editSection(result) {
     budgetTotal();
     form.oninput=budgetTotal;
   } else if (key==='fees') {
+    const lagRows=document.querySelector('#config-lags');
+    lagRows.replaceChildren();
+    function addLag(code='') {
+      const row=lagRows.insertRow();
+      row.innerHTML='<td><input aria-label="T+2 基金代码" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required></td><td></td><td><button type="button" class="text-button">改回 T+1</button></td>';
+      const input=row.querySelector('input');
+      input.value=code;
+      input.readOnly=Boolean(code);
+      const showName=()=>{ row.cells[1].textContent=result.fund_names[input.value] || '—'; };
+      showName();
+      input.oninput=showName;
+      row.querySelector('button').onclick=()=>row.remove();
+      return input;
+    }
+    for (const code of Object.keys(draft.fund_confirm_lags || {}).sort()) {
+      if (draft.fund_confirm_lags[code]===2) addLag(code);
+    }
+    document.querySelector('#config-lag-add').onclick=()=>{ const input=addLag(); lagRows.prepend(input.closest('tr')); input.focus(); };
     feeKind.value=draft.fund_subscription_fee?.kind ?? '';
     feeValue.value=draft.fund_subscription_fee?.value ?? '';
     for (const [kind,{rate,minimum}] of Object.entries(commissions)) {
@@ -366,6 +384,10 @@ function editSection(result) {
     return assets;
   }
   function applyFees(config) {
+    const codes=Array.from(document.querySelectorAll('#config-lags input'),input=>input.value);
+    if (new Set(codes).size!==codes.length) throw Error('T+2 基金代码不能重复');
+    if (codes.length) config.fund_confirm_lags=Object.fromEntries(codes.map(code=>[code,2]));
+    else delete config.fund_confirm_lags;
     delete config.fund_subscription_fee;
     delete config.trade_fees;
     if(feeKind.value) config.fund_subscription_fee={kind:feeKind.value,value:feeKind.value==='none'?0:Number(feeValue.value)};

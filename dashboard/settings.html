@@ -18,7 +18,7 @@
       <h2>账户</h2>
       <a href="/settings/budgets" data-settings="budgets">策略目标占比</a>
       <a href="/settings/accounts" data-settings="accounts">交易账户</a>
-      <a href="/settings/fees" data-settings="fees">交易费用</a>
+      <a href="/settings/fees" data-settings="fees">交易费用与确认周期</a>
       <h2>策略</h2>
       <a href="/settings/core" data-settings="core">长期配置配比</a>
       <a href="/settings/rotation" data-settings="rotation">跨资产动量标的池</a>
@@ -58,6 +58,10 @@
               <label id="config-fund-fee-field" hidden><span id="config-fund-fee-label">实际费率 / %</span><input name="fund_fee_value" type="number" min="0" step="any"></label>
             </div>
             <p class="subtle">统一申购费适用于本账户新记的场外申购和定投。</p>
+            <h3>场外基金确认周期</h3>
+            <p class="subtle">默认 T+1。下列基金按净值日后第 2 个交易日确认。修改会更新待确认申购、持有天数和新建卖出提醒，已保存的提醒保持原设置。</p>
+            <button id="config-lag-add" type="button" class="text-button">＋ 添加 T+2 基金</button>
+            <div class="table-wrap"><table class="config-table"><thead><tr><th>基金代码</th><th>名称</th><th>确认周期</th></tr></thead><tbody id="config-lags"></tbody></table></div>
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="allocation" hidden disabled>
             <button id="config-add" type="button" class="text-button">＋ 添加配置项</button>
@@ -73,7 +77,7 @@
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="history" hidden disabled>
             <div class="entry-grid"><label>选择版本<select id="config-history" required></select></label></div>
-            <p class="subtle">恢复会同时替换策略占比、组合配比、标的池、交易费用和产品分类。持仓与交易记录保留。</p>
+            <p class="subtle">恢复会同时替换策略占比、组合配比、标的池、交易费用、确认周期和产品分类。持仓与交易记录保留。</p>
           </fieldset>
         </fieldset>
         <p id="config-status" role="status" class="subtle">正在读取配置…</p>

@@ -433,7 +433,10 @@ def build_installment_request(
     ):
         raise ValueError("该期不在当前计划内，请刷新后核对")
     next_attempt = attempt + 1 if existing else 0
-    entry = _subscription_payload(terms, due, today)
+    # Older callers omitted date and recorded the debit on the day of entry.
+    if "date" in payload and payload["date"] != date_text:
+        raise ValueError("补记日期须与定投扣款日一致")
+    entry = _subscription_payload(terms, due, due if "date" in payload else today)
     if existing:
         entry["request_id"] = f"{base_id}-r{next_attempt}"
     entry.update(amount=payload.get("amount"), dca_manual=request_id)

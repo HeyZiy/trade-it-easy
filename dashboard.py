@@ -232,6 +232,7 @@ class DashboardApp:
 
         result = data(self.ledger_path())
         funds = {code for row in allocation_rows(result["config"]) for code in row.get("fund_codes", [])}
+        funds.update(result["config"].get("fund_confirm_lags", {}))
         result.update(names=names(), fund_names=fund_names.names_for(funds), strategy_names=STRATEGY_NAMES)
         return result
 
@@ -355,7 +356,7 @@ class DashboardApp:
     def dispatch_write(self, path: str, payload: dict) -> dict:
         result = self._write_handlers[path](self.ledger_path(), payload)
         if path == "/api/etf/history/save" or (
-            path in {"/api/etf/event", "/api/etf/event/edit", "/api/etf/event/delete-subscription"}
+            path in {"/api/etf/event", "/api/etf/event/edit", "/api/etf/event/delete-subscription", "/api/etf/dca/record"}
             and PortfolioLedger(self.ledger_path()).needs_history_rebuild()
         ):
             HISTORY.start(self.ledger_path(), changed=True)

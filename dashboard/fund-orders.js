@@ -8,7 +8,7 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
   const filters = {code:'', status:'active', sort:{key:'date', dir:-1}};
   let selectedId;
   const statuses = {active:'有效申购', deleted:'已删除', voided:'已撤销登记', all:'全部'};
-  const day = order => order.row.nav_date || order.row.date;
+  const day = order => order.row.date;
   const state = order => order.deleted ? 'deleted' : order.voided ? 'voided' : 'active';
 
   function ordersFor(account) {
@@ -52,14 +52,16 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
         const lot = active && (confirmation || row.side==='fund_buy')
           ? (account.fund_lots?.lots || []).find(item => item.lot_id === row.id)
           : null;
-        const status = active ? (confirmation || row.side==='fund_buy' ? (lot ? `已确认 · 持有 ${lot.held_days} 天` : '已确认') : '待确认份额') : statuses[state(order)];
+        const pendingStatus = target.estimated_confirm_date ? `待确认份额<small>预计 ${esc(target.estimated_confirm_date)}</small>` : '待确认份额';
+        const status = active ? (confirmation || row.side==='fund_buy' ? (lot ? `已确认 · 持有 ${lot.held_days} 天` : '已确认') : pendingStatus) : statuses[state(order)];
         const source = dcaSourceLabel(account.dca?.sources?.[row.id]);
         const platform = account.trading_accounts ? custodyName(account,target.trading_account) : '';
+        const originalDay = row.side === 'fund_buy' ? row.original_buy_date || row.nav_date || row.date : '';
         const detail = [...events].sort((a,b)=>a.date.localeCompare(b.date)).map(event => {
-          const label = event.kind==='pending' ? '在途归属划转' : event.side==='fund_confirm' ? '确认份额' : event.side==='fund_void' ? '撤销登记' : '登记申购';
+          const label = event.side==='fund_buy' ? '纳入账户' : event.kind==='pending' ? '在途归属划转' : event.side==='fund_confirm' ? '份额入账' : event.side==='fund_void' ? '撤销登记' : '登记申购';
           return `<li>${esc(event.date)} · ${label}${event.nav == null ? '' : ` · 单位净值 ${esc(event.nav)}`}</li>`;
         }).join('');
-        return `<tr><td>${esc(day(order))}</td><td>${esc(fundDisplayName(row.code) || row.code)}<small>${esc([row.code,platform].filter(Boolean).join(' · '))}</small></td><td class="num">${money(row.amount)}</td><td class="num">${fundShares(confirmation?.qty ?? row.qty)}</td><td>${status}</td><td>${active ? `<button type="button" class="text-button" data-order-edit="${esc(row.id)}">${confirmation?'改买入日/份额':'修改申购'}</button>${lot ? ` <button type="button" class="text-button" data-order-remind="${esc(row.id)}">预约卖出</button>` : ''} <button type="button" class="text-button fund-void-action" data-order-delete="${esc(row.id)}">删除申购</button>` : ''}<details ${selectedId===row.id?'open':''}><summary>流水详情</summary><ul>${source?`<li>${esc(source)}</li>`:''}${detail}${deleted?`<li>${esc(deleted)} · 删除申购</li>`:''}</ul></details></td></tr>`;
+        return `<tr><td>${esc(day(order))}</td><td>${esc(fundDisplayName(row.code) || row.code)}<small>${esc([row.code,platform].filter(Boolean).join(' · '))}</small></td><td class="num">${money(row.amount)}</td><td class="num">${fundShares(confirmation?.qty ?? row.qty)}</td><td>${status}</td><td>${active ? `<button type="button" class="text-button" data-order-edit="${esc(row.id)}">${row.side==='fund_buy'?'修改持仓':'修改申购'}</button>${lot ? ` <button type="button" class="text-button" data-order-remind="${esc(row.id)}">预约卖出</button>` : ''} <button type="button" class="text-button fund-void-action" data-order-delete="${esc(row.id)}">删除申购</button>` : ''}<details ${selectedId===row.id?'open':''}><summary>流水详情</summary><ul>${source?`<li>${esc(source)}</li>`:''}${originalDay?`<li>原始买入日 ${esc(originalDay)}</li>`:''}${row.nav_date?`<li>净值日 ${esc(row.nav_date)}</li>`:''}${lot ? `<li>持有期起算日 ${esc(lot.confirm_date)} · T+${esc(lot.confirm_lag)}</li>` : ''}${detail}${deleted?`<li>${esc(deleted)} · 删除申购</li>`:''}</ul></details></td></tr>`;
       }).join('')}</tbody></table>` : '<p class="empty">暂无符合条件的申购</p>';
     }
     content.querySelector('#fund-orders-code').oninput = event => {filters.code=event.target.value.trim();update();};
@@ -92,7 +94,7 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
         if (edit) {
           const context=await accountRequest('/api/etf/event/context',{revision:account.revision,event_id:target.id});
           openFundTrade({...account,...context},context.event.side,context.event.code,context.event.strategy || 'core',context.event);
-        } else openFundVoid(account,account,target,'delete-subscription');
+        } else openFundVoid(account,account,{...target,subscription_date:order.row.date},'delete-subscription');
       } catch (failure) {
         error.textContent=failure.message;
         error.hidden=false;
