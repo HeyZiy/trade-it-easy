@@ -8,17 +8,12 @@ from src.notify.email import EmailChannel
 from src.notify.service import FeishuChannel, NotificationService
 
 
-class _Resp:
-    def json(self):
-        return {"code": 0, "msg": "ok"}
-
-
 def _feishu_service(max_bytes=20000):
     sent = []
     channel = FeishuChannel(
-        "https://fake/feishu",
+        "cli_test", "secret", "ou_test",
         max_bytes=max_bytes,
-        post=lambda url, json=None, timeout=None: (sent.append(json), _Resp())[1],
+        sender=sent.append,
     )
     return NotificationService(channels=[channel]), sent
 
@@ -159,9 +154,9 @@ def test_pipe_text_without_table_separator_is_not_lost():
     assert report in "\n".join(e["text"]["content"] for e in elements)
 
 
-def test_empty_feishu_webhook_aborts_before_posting():
+def test_missing_feishu_bot_credentials_abort_before_sending():
     calls = []
-    channel = FeishuChannel("", post=lambda *a, **kw: calls.append((a, kw)))
+    channel = FeishuChannel("", "secret", "ou_test", sender=calls.append)
     assert channel.send("# 测试") is False
     assert calls == []
 
@@ -172,13 +167,15 @@ def test_notification_service_detects_from_injected_config_and_isolates_failures
         email_sender_name="投资账户助手",
         email_password="secret",
         email_receivers=["user@qq.com"],
-        feishu_webhook_url="https://fake/feishu",
+        feishu_app_id="cli_test",
+        feishu_app_secret="secret",
+        feishu_open_id="ou_test",
         feishu_max_bytes=20000,
     )
     from_cfg = NotificationService(config=cfg)
     assert from_cfg.is_available() is True
 
-    empty_cfg = types.SimpleNamespace(email_sender=None, email_password=None, feishu_webhook_url="")
+    empty_cfg = types.SimpleNamespace(email_sender=None, email_password=None)
     assert NotificationService(config=empty_cfg).is_available() is False
     assert NotificationService(config=empty_cfg).send("hello") is False
 

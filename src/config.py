@@ -86,8 +86,10 @@ class Config:
     email_password: Optional[str] = None
     email_receivers: List[str] = field(default_factory=list)
 
-    # === 飞书 Webhook ===
-    feishu_webhook_url: Optional[str] = None
+    # === 飞书自建应用机器人（单聊推送通知 + 私聊记账）===
+    feishu_app_id: Optional[str] = None
+    feishu_app_secret: Optional[str] = None
+    feishu_open_id: Optional[str] = None
     feishu_max_bytes: int = 20000
 
     # 单例实例存储
@@ -121,7 +123,9 @@ class Config:
             email_sender_name=os.getenv('EMAIL_SENDER_NAME', '投资账户助手'),
             email_password=os.getenv('EMAIL_PASSWORD'),
             email_receivers=[r.strip() for r in os.getenv('EMAIL_RECEIVERS', '').split(',') if r.strip()],
-            feishu_webhook_url=os.getenv('FEISHU_WEBHOOK_URL'),
+            feishu_app_id=(os.getenv('FEISHU_APP_ID') or '').strip() or None,
+            feishu_app_secret=(os.getenv('FEISHU_APP_SECRET') or '').strip() or None,
+            feishu_open_id=(os.getenv('FEISHU_OPEN_ID') or '').strip() or None,
             feishu_max_bytes=int(os.getenv('FEISHU_MAX_BYTES', '20000')),
         )
 

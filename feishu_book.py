@@ -169,13 +169,13 @@ def main():
     setup_env()
     keys = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]
     if not args.identify:
-        keys.append("FEISHU_BOOK_OPEN_ID")
+        keys.append("FEISHU_OPEN_ID")
     env = {key: os.getenv(key, "").strip() for key in keys}
     missing = [key for key in keys if not env[key]]
     if missing:
         parser.error("请先在 .env 设置 " + "、".join(missing))
     logging.basicConfig(level=logging.WARNING)
-    listen(env["FEISHU_APP_ID"], env["FEISHU_APP_SECRET"], env.get("FEISHU_BOOK_OPEN_ID"), args.identify)
+    listen(env["FEISHU_APP_ID"], env["FEISHU_APP_SECRET"], env.get("FEISHU_OPEN_ID"), args.identify)
 
 
 if __name__ == "__main__":

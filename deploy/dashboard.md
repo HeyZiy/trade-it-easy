@@ -31,13 +31,16 @@
 - 历史更正和重算覆盖前在账本同级的 `account_backups/` 目录保存原始 JSON。更正时 `history_edits` 记录对应备份文件名。恢复整份备份会同时回退之后的新流水，恢复前需核对差异并暂停写入。备份包含账户数据，不要提交。
 - 后台任务会重新计算账户和策略净值并补基准。缺价日期在图上断开，可展开查看原因。不指定 `--date` 执行 `portfolio_report.py` 时会重试未完成的历史任务及五日窗口外已过期的记录。
 
-## 飞书私聊记账
+## 飞书机器人
 
-在项目的 `.env` 设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。启用自建应用的机器人能力，开通 `im:message.p2p_msg:readonly` 和 `im:message:send_as_bot`。
+同一个自建应用机器人承担两件事：通知推送（`src/notify/service.py` 用 `im/v1/messages` 单聊发交互卡片）和私聊记账（`feishu_book.py` 长连接收消息）。不需要另外建群、也不需要群机器人 Webhook。
+
+在项目的 `.env` 设置 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和 `FEISHU_OPEN_ID`。启用自建应用的机器人能力，开通 `im:message.p2p_msg:readonly` 和 `im:message:send_as_bot`。
 
 1. 在仓库根目录运行 `python feishu_book.py --identify`。程序连接后，在飞书开放平台的「事件与回调」选择长连接，添加「接收消息」（`im.message.receive_v1`）并发布应用。
-2. 私聊机器人发「身份」，把回执里的 Open ID 填入 `.env` 的 `FEISHU_BOOK_OPEN_ID`。退出身份模式，使用项目环境从仓库根目录常驻运行 `python feishu_book.py`。
+2. 私聊机器人发「身份」，把回执里的 Open ID 填入 `.env` 的 `FEISHU_OPEN_ID`。退出身份模式，使用项目环境从仓库根目录常驻运行 `python feishu_book.py`。
 3. 私聊发 `help` 可查看格式。`pos 510300` 按策略和交易账户查账面份额。`buy r 510300 100 4.200` 登记已成交的场内买入，卖出用 `sell`。策略简称为 `c` 长期配置、`r` 跨资产动量、`q` 质量动量、`h` 待定组合，也可用中文全称。交易账户沿用看板规则，也可在成交价后加上看板中的交易账户名称。日期取消息发送时的北京时间，手续费按账户配置计算。
+4. 推送和记账落在同一个会话：日报、再平衡提醒和日志告警直接发在这个私聊里，不需要看群。`FEISHU_OPEN_ID` 既是记账的鉴权白名单，也是推送的收件人。
 
 ## 访问与排障
 

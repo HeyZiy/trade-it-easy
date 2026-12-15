@@ -7,8 +7,6 @@ import json
 import logging
 from typing import Any, Callable, List, Optional, Protocol, Sequence
 
-import requests
-
 from src.config import get_config
 from src.notify.email import EmailChannel
 from src.notify.formatters import format_feishu_elements
@@ -54,7 +52,7 @@ def _feishu_cards(content: str, max_bytes: int) -> List[dict]:
         # 空表也需要保留列定义。
         for end in range(1, max(1, len(lines)) + 1):
             candidate = _feishu_fragment(element, lines[start:end])
-            # requests 默认转义非 ASCII，按整个 JSON 的序列化大小计费。
+            # 卡片体积按整个 JSON 序列化后计，默认转义非 ASCII 得到的是保守上限。
             size = len(json.dumps(_feishu_card([*pending_elements, candidate])).encode("utf-8"))
             if (pending_elements or fragment is not None) and (size > max_bytes or table_count > 5):
                 if fragment is not None:
@@ -74,37 +72,62 @@ def _feishu_cards(content: str, max_bytes: int) -> List[dict]:
     return cards
 
 
+class _FeishuSender:
+    """自建应用机器人的单聊出口：与私聊记账共用同一套应用凭证。"""
+
+    def __init__(self, app_id: str, app_secret: str, open_id: str, timeout: float = 15) -> None:
+        import lark_oapi as lark
+        self._client = (lark.Client.builder()
+                        .app_id(app_id).app_secret(app_secret).timeout(timeout).build())
+        self._open_id = open_id
+
+    def __call__(self, payload: dict) -> None:
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
+        body = (CreateMessageRequestBody.builder()
+                .receive_id(self._open_id)
+                .msg_type(payload["msg_type"])
+                .content(json.dumps(payload["card"], ensure_ascii=False))
+                .build())
+        response = self._client.im.v1.message.create(
+            CreateMessageRequest.builder().receive_id_type("open_id").request_body(body).build())
+        if not response.success():
+            raise RuntimeError(f"错误码 {response.code}：{response.msg}")
+
+
 class FeishuChannel:
-    """飞书群机器人 Webhook 交互卡片通道适配器。"""
+    """飞书自建应用机器人：单聊推送交互卡片，与私聊记账共用同一个机器人。"""
 
     name = "飞书"
 
     def __init__(
         self,
-        webhook_url: Optional[str],
+        app_id: Optional[str],
+        app_secret: Optional[str],
+        open_id: Optional[str],
         *,
         max_bytes: int = 20000,
-        post: Optional[Callable[..., Any]] = None,
+        sender: Optional[Callable[[dict], Any]] = None,
         timeout: float = 15,
     ) -> None:
-        self._webhook_url = (webhook_url or "").strip()
+        credentials = tuple((value or "").strip() for value in (app_id, app_secret, open_id))
+        self._configured = all(credentials)
         self._max_bytes = max(1, int(max_bytes or 20000))
-        self._post = post or requests.post
-        self._timeout = timeout
+        self._sender = sender or _FeishuSender(*credentials, timeout)
 
     @classmethod
     def from_config(cls, config) -> Optional["FeishuChannel"]:
-        """若已配置飞书 Webhook 则构造适配器，否则返回 None。"""
-        url = (getattr(config, "feishu_webhook_url", None) or "").strip()
-        if not url:
+        """应用凭证与接收人 Open ID 齐备才构造适配器，否则返回 None。"""
+        values = [(getattr(config, key, None) or "").strip()
+                  for key in ("feishu_app_id", "feishu_app_secret", "feishu_open_id")]
+        if not all(values):
             return None
-        max_bytes = int(getattr(config, "feishu_max_bytes", 20000) or 20000)
-        return cls(url, max_bytes=max_bytes)
+        return cls(*values, max_bytes=int(getattr(config, "feishu_max_bytes", 20000) or 20000))
 
     def send(self, content: str) -> bool:
-        """按分片预算推送交互卡片；Webhook 为空时立即失败返回。"""
-        if not self._webhook_url:
-            logger.error("飞书 Webhook 未配置（FEISHU_WEBHOOK_URL 为空），无法推送")
+        """按分片预算推送交互卡片；凭证不全时立即失败返回。"""
+        if not self._configured:
+            logger.error("飞书机器人未配置（FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_OPEN_ID 有空值），无法推送")
             return False
 
         try:
@@ -113,21 +136,16 @@ class FeishuChannel:
             logger.error(f"飞书推送异常: {e}")
             return False
 
-        ok = True
+        delivered = 0
         for idx, payload in enumerate(cards, 1):
             try:
-                resp = self._post(self._webhook_url, json=payload, timeout=self._timeout)
-                data = resp.json()
+                self._sender(payload)
             except Exception as e:
-                logger.error(f"飞书推送请求失败({idx}/{len(cards)}): {e}")
-                ok = False
-                continue
-            if data.get("code", 0) != 0:
-                logger.error(f"飞书推送失败({idx}/{len(cards)}): {data}")
-                ok = False
+                logger.error(f"飞书推送失败({idx}/{len(cards)}): {e}")
             else:
+                delivered += 1
                 logger.info(f"飞书推送成功({idx}/{len(cards)})")
-        return ok
+        return delivered == len(cards)
 
 
 def _build_channels(config) -> List[NotificationChannel]:
