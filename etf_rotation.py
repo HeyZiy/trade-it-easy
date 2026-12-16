@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import List, Optional
 
 from src.config import setup_env
-from src.cron_entry import add_standard_flags, hard_exit, resolve_run_gate
+from src.cron_entry import (
+    add_result_file_flag,
+    add_standard_flags,
+    hard_exit,
+    resolve_run_gate,
+    write_result_file,
+)
 from src.logging_config import setup_logging
 
 setup_env()
@@ -124,6 +130,7 @@ def parse_arguments() -> argparse.Namespace:
         description='跨资产动量 — 账户建议与报告',
     )
     add_standard_flags(parser)
+    add_result_file_flag(parser)
     return parser.parse_args()
 
 
@@ -139,6 +146,7 @@ def main() -> int:
     skip, dry_run = resolve_run_gate(force=args.force, dry_run=args.dry_run)
     if skip:
         logger.info("今天不是 A 股交易日，跳过执行")
+        write_result_file(args.result_file, status="skipped", message="今天不是 A 股交易日，跳过执行")
         return 0
     if dry_run and not args.dry_run:
         logger.info("非交易日 --force：本次只读，不保存建议")
@@ -147,11 +155,19 @@ def main() -> int:
         report = run(dry_run=dry_run)
     except Exception as e:
         logger.exception(f"运行失败: {e}")
+        write_result_file(args.result_file, status="failed", message=str(e))
         return 1
 
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
     print("\n" + report)
-    save_report(report, "etf_rotation_advice_dry_run" if dry_run else "etf_rotation_advice")
+    report_path = save_report(report, "etf_rotation_advice_dry_run" if dry_run else "etf_rotation_advice")
+    if dry_run:
+        status, message = "dry_run", "只读试运行完成"
+    elif "本次暂停建议" in report:
+        status, message = "paused", "行情数据不完整，本次暂停建议"
+    else:
+        status, message = "success", "报告已生成"
+    write_result_file(args.result_file, status=status, message=message, report=report_path)
 
     if not args.no_notify:
         notify(report)

@@ -9,7 +9,8 @@ import { createEntryDialog } from './entry-dialog.js';
 import { createFundDialogs } from './fund-dialogs.js';
 import { createFundOrders } from './fund-orders.js';
 
-import { bindPerformance, toggleReport } from './performance.js';
+import { bindPerformance, clearReportCache, toggleReport } from './performance.js';
+import { createStrategyJobs } from './strategy-jobs.js';
 
 import { createPortfolioView } from './portfolio-view.js';
 
@@ -61,6 +62,12 @@ const {bindAccountActions} = createAccountActions({
 });
 const {updateQuoteControls, scheduleQuotePoll, refreshQuotes} = createQuoteRefresh({
   currentAccount, activeView, reloadAccount,
+});
+const strategyJobs = createStrategyJobs({
+  onCompleted: async () => {
+    clearReportCache();
+    try { await reloadAccount(); } catch {}
+  },
 });
 
 function render() {
@@ -195,3 +202,4 @@ document.querySelector('#quote-refresh').onclick = refreshQuotes;
 document.querySelector('#report-expand').onclick = toggleReport;
 document.querySelector('#overview-retry').onclick = loadOverview;
 loadOverview();
+strategyJobs.refresh();

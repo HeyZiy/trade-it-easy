@@ -32,6 +32,11 @@ main { max-width: 1200px; margin: auto; padding: 22px 30px 52px; }
 .intro:has(#overview-retry:not([hidden])) { display: block; }
 .intro-status:has(#overview-retry:not([hidden])) { width: fit-content; flex-wrap: wrap; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: #fdf3e1; color: #704e1d; }
 #status { font-variant-numeric: tabular-nums; }
+.strategy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: -8px 0 18px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.72); font-size: 12px; }
+.strategy-job { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.strategy-job-status { color: var(--muted); line-height: 1.5; }
+.strategy-job-status[data-status="failed"] { color: var(--gain); }
+.strategy-job-notice { color: #896833; }
 .tabs { display: flex; gap: 30px; border-bottom: 1px solid #d6dfd8; margin-bottom: 24px; }
 .status-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: stretch; gap: 6px; margin-bottom: 16px; padding: 10px 18px; border: 1px solid rgba(213,224,216,.9); border-radius: 12px; background: rgba(255,255,255,.92); backdrop-filter: blur(10px); box-shadow: 0 2px 3px rgba(20,60,49,.025), 0 10px 26px rgba(20,60,49,.05); }
 .status-bar-item { display: flex; align-items: baseline; gap: 9px; min-width: 0; padding: 2px 16px; border-left: 1px solid #e2eae3; }

@@ -24,9 +24,11 @@ cron 入口装具 — 交易日政策与硬退出的单点
 from __future__ import annotations
 
 import argparse
+import json
 import os
+from pathlib import Path
 import sys
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from src.trading_calendar import is_trading_day
 
@@ -53,6 +55,22 @@ def resolve_run_gate(*, force: bool, dry_run: bool = False,
     if not force and not trading:
         return True, dry_run
     return False, dry_run or not trading
+
+
+def add_result_file_flag(parser: argparse.ArgumentParser) -> None:
+    """隐藏的结果文件旗标，供看板/飞书任务启动器读取明确运行结果。"""
+    parser.add_argument("--result-file", help=argparse.SUPPRESS)
+
+
+def write_result_file(path: Optional[str], *, status: str, message: str = "",
+                      report: Optional[str] = None) -> None:
+    """写入单次运行结果 JSON；定时任务未传旗标时忽略。"""
+    if not path:
+        return
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {"status": status, "message": message, "report": report}
+    target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def hard_exit(code: int = 0) -> None:

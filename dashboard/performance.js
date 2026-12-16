@@ -211,6 +211,10 @@ async function selectReport(report) {
   }
 }
 
+export function clearReportCache() {
+  reportCache.clear();
+}
+
 export function toggleReport() {
   const expanded=document.querySelector('#report-reader').classList.toggle('expanded');
   document.querySelector('#report-expand').textContent=expanded ? '收起报告 ↑' : '展开全文 ↓';

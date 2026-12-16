@@ -4,12 +4,14 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from data_provider.security_names import is_listed_code
 from src import portfolio_config
 from src.config import setup_env
 from src.portfolio_ledger import DEFAULT_PATH, PortfolioLedger, RecordEvent, StaleRevisionError
+from src.strategy_jobs import LABELS as JOB_LABELS, ScheduleConflict, StrategyBusy, StrategyJobs
 from src.trading_calendar import SHANGHAI
 
 
@@ -17,11 +19,22 @@ logger = logging.getLogger(__name__)
 TRADE_COMMANDS = {"buy", "sell"}
 OWNER_SHORTCUTS = {"c": "core", "r": "rotation", "q": "quality", "h": portfolio_config.HOLDING_AREA}
 OWNERS = {name: key for key, name in portfolio_config.OWNER_NAMES.items()}
+RUN_TARGETS = {
+    "q": "quality", "quality": "quality", "质量": "quality", "质量动量": "quality",
+    "r": "rotation", "rotation": "rotation", "轮动": "rotation",
+    "跨资产": "rotation", "跨资产动量": "rotation",
+}
+STATUS_LABELS = {
+    "idle": "未启动", "running": "运行中", "success": "成功", "failed": "失败",
+    "paused": "数据不完整，暂停", "skipped": "今日跳过", "dry_run": "只读试运行",
+}
 USAGE = (
     "help　查看指令\n"
     "pos 510300　查询账面持仓\n"
     "buy r 510300 100 4.200　登记已成交的场内买入\n"
     "sell r 510300 100 4.200　登记已成交的场内卖出\n"
+    "run q　启动质量动量，run r 启动跨资产动量\n"
+    "status　查看策略任务状态\n"
     "买卖参数依次为策略、证券代码、份额、成交价和可选的交易账户。\n"
     "策略简称：" + "、".join(f"{shortcut} {portfolio_config.OWNER_NAMES[key]}"
                               for shortcut, key in OWNER_SHORTCUTS.items())
@@ -66,6 +79,39 @@ def _positions(path, args):
     return "\n".join([f"{code} 账面持仓", *lines])
 
 
+def _jobs_root(path):
+    resolved = Path(path).resolve()
+    return resolved.parent.parent if resolved.parent.name == "data" else Path.cwd()
+
+
+def _format_job_status(job):
+    label = JOB_LABELS.get(job.get("key"), job.get("label") or job.get("key") or "任务")
+    status = STATUS_LABELS.get(job.get("status"), job.get("status") or "未知")
+    parts = [f"{label}：{status}"]
+    if job.get("message"):
+        parts.append(str(job["message"]))
+    if job.get("started_at") and job.get("status") == "running":
+        parts.append("开始于 " + str(job["started_at"]))
+    elif job.get("finished_at"):
+        parts.append("完成于 " + str(job["finished_at"]))
+    return "，".join(parts)
+
+
+def _start_job(jobs, key, request_id):
+    try:
+        job = jobs.start(key, trigger="feishu", trigger_id=request_id)
+    except StrategyBusy as exc:
+        return f"未启动。{exc}"
+    except ScheduleConflict as exc:
+        return f"未启动。{exc}"
+    except Exception as exc:
+        logger.exception("飞书启动策略任务失败")
+        return f"未启动。{exc}"
+    if job.get("duplicate"):
+        return "该指令已处理。" + _format_job_status(job)
+    return f"已启动{JOB_LABELS[key]}，完成后结果会推送到这里。"
+
+
 def _book(path, request_id, create_time, content):
     ledger = PortfolioLedger(path)
     snap = ledger.snapshot()
@@ -88,7 +134,7 @@ def _book(path, request_id, create_time, content):
         raise
 
 
-def handle_message(event, *, path, allowed_open_id, identify=False):
+def handle_message(event, *, path, allowed_open_id, identify=False, jobs=None):
     if event is None:
         return None
     message, sender = event.message, event.sender
@@ -113,8 +159,22 @@ def handle_message(event, *, path, allowed_open_id, identify=False):
         return USAGE
     parts = content.split(maxsplit=1)
     command = parts[0] if parts else ""
+    argument = parts[1].strip() if len(parts) > 1 else ""
     if command == "pos":
         return _positions(path, parts[1:])
+    if command in {"run", "启动"}:
+        target = RUN_TARGETS.get(argument.lower()) if argument else None
+        if not target:
+            return "请发送 run q 启动质量动量，或 run r 启动跨资产动量。"
+        if jobs is None:
+            jobs = StrategyJobs(_jobs_root(path))
+        request_id = "feishu-job-" + uuid5(
+            NAMESPACE_URL, f"feishu/job/{sender.tenant_key}/{message.message_id}").hex
+        return _start_job(jobs, target, request_id)
+    if command in {"status", "任务状态"}:
+        if jobs is None:
+            jobs = StrategyJobs(_jobs_root(path))
+        return "\n".join(_format_job_status(job) for job in jobs.statuses().values())
     if command not in TRADE_COMMANDS:
         return "未知指令，发送 help 查看用法。"
     request_id = "feishu-" + uuid5(NAMESPACE_URL, f"feishu/{sender.tenant_key}/{message.message_id}").hex

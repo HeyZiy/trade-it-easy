@@ -12,8 +12,8 @@
 
 ## 发布与验证
 
-1. 在本地和服务器的项目环境验证 `tests/test_dashboard.py`、`tests/test_dashboard_quotes.py` 和 `tests/test_etf_account.py`。
-2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。涉及 `src/account_replay.py` 等共享台账逻辑时，同时重启已安装的 `trade-feishu-book`，确保两边使用同一套流水重放代码。
+1. 在本地和服务器的项目环境验证 `tests/test_dashboard.py`、`tests/test_dashboard_quotes.py`、`tests/test_strategy_jobs.py` 和 `tests/test_etf_account.py`。
+2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。涉及 `src/account_replay.py`、`src/strategy_jobs.py` 等共享代码时，同时重启已安装的 `trade-feishu-book`，确保两侧使用同一套代码；并执行 `crontab deploy/crontab.server` 同步定时任务入口。
 3. 执行 `systemctl is-active trade-dashboard`，确认服务运行。用本机地址请求 `/api/overview`，未登录应返回 `401`。从访问入口登录后，检查账户总览、估值刷新和策略报告。
 
 ## 历史流水与收盘收益
@@ -41,9 +41,10 @@
 2. 私聊机器人发「身份」，把回执里的 Open ID 填入 `.env` 的 `FEISHU_OPEN_ID`。退出身份模式，使用项目环境从仓库根目录常驻运行 `python feishu_book.py`。
 3. 私聊发 `help` 可查看格式。`pos 510300` 按策略和交易账户查账面份额。`buy r 510300 100 4.200` 登记已成交的场内买入，卖出用 `sell`。策略简称为 `c` 长期配置、`r` 跨资产动量、`q` 质量动量、`h` 待定组合，也可用中文全称。交易账户沿用看板规则，也可在成交价后加上看板中的交易账户名称。日期取消息发送时的北京时间，手续费按账户配置计算。
 4. 推送和记账落在同一个会话：日报、再平衡提醒和日志告警直接发在这个私聊里，不需要看群。`FEISHU_OPEN_ID` 既是记账的鉴权白名单，也是推送的收件人。
+5. `run q` / `run r` 可手动启动质量动量或跨资产动量，`status` 查看任务状态；看板顶部也有同样的启动按钮。定时任务由 cron 触发，但和手动任务一样经 `src/strategy_jobs.py` 执行，共用 `data/locks/` 下的文件锁，状态写入 `data/strategy_jobs.json`。交易日 14:30–14:50 不接入手动启动，避免抢锁让 14:40 定时任务被跳过。
 
 ## 访问与排障
 
 - 对外入口由 [trade-dashboard-tunnel.service](trade-dashboard-tunnel.service) 提供。Cloudflare Quick Tunnel 重启后地址可能变化，在仓库根目录运行 `sh deploy/tunnel-url.sh` 查看当前地址。
 - 页面打不开时查 `journalctl -u trade-dashboard -n 50`。服务正常而外部地址不可用时查 `journalctl -u trade-dashboard-tunnel -n 50`。
-- 报告日期或收盘成绩停滞时，按 [crontab.server](crontab.server) 找到对应任务，再查看仓库 `logs/` 下的任务日志和 `cron_error.log`。
+- 报告日期或收盘成绩停滞时，按 [crontab.server](crontab.server) 找到对应任务，再查看仓库 `logs/` 下的任务日志、`strategy_trigger_<key>.log` 和 `cron_error.log`。

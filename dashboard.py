@@ -20,6 +20,7 @@ from src.account_advice import strategy_identity
 from src.dashboard_quotes import QuoteRefresh
 from src.dashboard_timing import QueueFull, TimingReports
 from src.portfolio_config import HOLDING_AREA, OWNER_NAMES, STRATEGY_NAMES
+from src.strategy_jobs import ScheduleConflict, StrategyBusy, StrategyJobs
 from src.portfolio_ledger import (
     CashRebalancePreviewQuery,
     DeleteDcaPlan,
@@ -146,6 +147,7 @@ class DashboardApp:
         app_root: Path | str | None = None,
         quotes: QuoteRefresh | None = None,
         timing: TimingReports | None = None,
+        strategies: StrategyJobs | None = None,
         auth_delay: float | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
@@ -153,9 +155,20 @@ class DashboardApp:
         self.app_root = Path(app_root).resolve() if app_root is not None else APP_ROOT
         self.quotes = quotes if quotes is not None else QUOTES
         self.timing = timing if timing is not None else TIMING
+        self.strategies = strategies if strategies is not None else StrategyJobs(self.root, now_fn=self._shanghai_now)
         self.auth_delay = AUTH_DELAY if auth_delay is None else auth_delay
         self.now_fn = now_fn or (lambda: datetime.now(SHANGHAI))
         self._write_handlers = self._build_write_handlers()
+
+    def _shanghai_now(self) -> datetime:
+        return datetime.now(SHANGHAI)
+
+    def strategy_statuses(self) -> dict:
+        return {"jobs": self.strategies.statuses()}
+
+    def start_strategy(self, key: str) -> dict:
+        job = self.strategies.start(key, trigger="web")
+        return {"ok": True, "job": job}
 
     def ledger_path(self) -> Path:
         return self.root / "data" / ETF_FILENAME
@@ -428,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.respond(body, "application/json; charset=utf-8", status=status)
 
+    json_response = timing_json
+
     def read_timing(self) -> None:
         timing = self.current_app().timing
         try:
@@ -478,6 +493,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == TIMING_API:
             self.start_timing()
+            return
+        strategy_match = re.fullmatch(r"/api/strategies/([a-z]+)/run", self.path)
+        if strategy_match:
+            app = self.current_app()
+            try:
+                result = app.start_strategy(strategy_match.group(1))
+            except (StrategyBusy, ScheduleConflict) as error:
+                self.json_response({"error": str(error)}, 409)
+            except ValueError as error:
+                self.json_response({"error": str(error)}, 400)
+            except Exception:
+                logging.exception("启动策略任务失败")
+                self.json_response({"error": "无法启动策略任务，请稍后重试。"}, 500)
+            else:
+                self.json_response(result, 202)
             return
         app = self.current_app()
         if self.path == "/api/etf/refresh":
@@ -585,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_asset(app.app_root / "dashboard" / "favicon.svg")
         elif self.path == "/api/overview":
             body = json.dumps(app.overview(), ensure_ascii=False, allow_nan=False).encode("utf-8")
+            self.respond(body, "application/json; charset=utf-8")
+        elif self.path == "/api/strategies/jobs":
+            body = json.dumps(app.strategy_statuses(), ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.respond(body, "application/json; charset=utf-8")
         elif self.path.startswith("/api/report/"):
             name = self.path.removeprefix("/api/report/")
