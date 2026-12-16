@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from dataclasses import dataclass
 from datetime import datetime
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,14 @@ from typing import Callable
 from src.account_advice import strategy_identity
 from src.dashboard_quotes import QuoteRefresh
 from src.dashboard_timing import QueueFull, TimingReports
-from src.portfolio_config import HOLDING_AREA, OWNER_NAMES, STRATEGY_NAMES
+from src.portfolio_config import (
+    HOLDING_AREA,
+    OWNER_NAMES,
+    STRATEGY_NAMES,
+    classify_asset,
+    set_budgets,
+    update,
+)
 from src.strategy_jobs import ScheduleConflict, StrategyBusy, StrategyJobs
 from src.portfolio_ledger import (
     CashRebalancePreviewQuery,
@@ -59,17 +67,10 @@ HISTORY = HistoryJobs()
 TIMING_URL = "/research/timing"
 TIMING_API = "/api" + TIMING_URL
 TIMING = TimingReports(ROOT / "data" / "timing_reports", APP_ROOT / "research" / "data" / "etf_daily_ad")
-
-_JSON_RESULT_ENDPOINTS = frozenset({
-    "/api/etf/history/preview", "/api/etf/history/review", "/api/etf/history/save",
-    "/api/etf/event/context",
-    "/api/etf/event/preview",
-    "/api/etf/cash/rebalance",
-    "/api/etf/fund/nav",
-    "/api/etf/fund/names",
-    "/api/etf/fund/sell-date-preview",
-    "/api/etf/security/names",
-})
+WRITE_LIMIT = 16 * 1024
+LARGE_WRITE_LIMIT = 1024 * 1024
+REBUILD_ALWAYS = "always"
+REBUILD_DIRTY = "dirty"
 
 
 class ReportHTML(HTMLParser):
@@ -158,7 +159,6 @@ class DashboardApp:
         self.strategies = strategies if strategies is not None else StrategyJobs(self.root, now_fn=self._shanghai_now)
         self.auth_delay = AUTH_DELAY if auth_delay is None else auth_delay
         self.now_fn = now_fn or (lambda: datetime.now(SHANGHAI))
-        self._write_handlers = self._build_write_handlers()
 
     def _shanghai_now(self) -> datetime:
         return datetime.now(SHANGHAI)
@@ -259,121 +259,6 @@ class DashboardApp:
         now = self.now_fn()
         body = export_workbook(self.ledger_path(), now=now)
         return body, f"portfolio-{now:%Y%m%d-%H%M%S}.xlsx"
-
-    def _build_write_handlers(self) -> dict:
-        from data_provider import fund_names
-        from data_provider.security_names import is_listed_code, lookup as lookup_security_directory
-        from src.portfolio_config import classify_asset, set_budgets, update
-
-        def _lookup_security_names(_path, body):
-            codes = body.get("codes")
-            if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
-                raise ValueError("请提供一至一百个证券代码")
-            if not all(is_listed_code(code) for code in codes):
-                raise ValueError("请输入六位股票或 ETF 代码")
-            return {"names": lookup_security_directory(set(codes))}
-
-        def _lookup_fund_names(_path, body):
-            codes = body.get("codes")
-            if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
-                raise ValueError("请提供一至一百个基金代码")
-            return {"names": fund_names.lookup({fund_code(code) for code in codes})}
-
-        def _set_budgets(account_path, body):
-            if body.get("revision") != PortfolioLedger(account_path).snapshot().revision:
-                raise ValueError("账户已更新，请刷新后重试")
-            set_budgets(account_path, body.get("budgets"))
-
-        def _sell_date_preview(account_path, body):
-            if not isinstance(body, dict):
-                raise ValueError("预约计算参数缺失")
-            raw_days = body.get("target_days", 7)
-            raw_lag = body.get("confirm_lag", 1)
-            if isinstance(raw_days, bool) or not isinstance(raw_days, int):
-                raise ValueError("目标持有天数须为整数")
-            if isinstance(raw_lag, bool) or not isinstance(raw_lag, int):
-                raise ValueError("申购确认周期须为 1 或 2")
-            return PortfolioLedger(account_path).preview(
-                SellDatePreviewQuery(
-                    buy_date=str(body.get("buy_date") or "").strip(),
-                    target_days=raw_days,
-                    confirm_lag=raw_lag,
-                    confirm_date=str(body["confirm_date"]).strip() if body.get("confirm_date") else None,
-                )
-            )
-
-        return {
-            "/api/etf/history/preview": lambda p, body: PortfolioLedger(p).history_rows(),
-            "/api/etf/history/review": lambda p, body: PortfolioLedger(p).review_history(body),
-            "/api/etf/history/save": lambda p, body: PortfolioLedger(p).correct_history(body),
-            "/api/etf/history/rebuild": lambda p, body: HISTORY.start(p),
-            "/api/etf/event": lambda p, body: PortfolioLedger(p).apply(RecordEvent(body)),
-            "/api/etf/dismiss": lambda p, body: PortfolioLedger(p).apply(
-                DismissSuggestion(body.get("id", ""), body.get("revision", ""))
-            ),
-            "/api/etf/budgets": _set_budgets,
-            "/api/etf/event/edit": lambda p, body: PortfolioLedger(p).apply(
-                EditEvent(body.get("event_id", ""), body)
-            ),
-            "/api/etf/event/delete-subscription": lambda p, body: PortfolioLedger(p).apply(
-                DeleteSubscription(
-                    body.get("event_id", ""),
-                    request_id=body.get("request_id"),
-                    revision=body.get("revision"),
-                )
-            ),
-            "/api/etf/event/preview-delete-subscription": lambda p, body: PortfolioLedger(p).preview(
-                DeleteSubscriptionPreviewQuery(body.get("event_id", ""), body.get("revision", ""))
-            ),
-            "/api/etf/event/context": lambda p, body: PortfolioLedger(p).preview(
-                EditContextQuery(body.get("event_id", ""), body.get("revision", ""))
-            ),
-            "/api/etf/event/preview": lambda p, body: PortfolioLedger(p).preview(
-                EventPreviewQuery(
-                    payload=body.get("payload") if isinstance(body.get("payload"), dict) else body,
-                    event_id=body.get("event_id"),
-                    revision=body.get("revision"),
-                    reference_price=body.get("reference_price"),
-                    actual_cash=body.get("actual_cash"),
-                )
-            ),
-            "/api/etf/fund/nav": lambda p, body: PortfolioLedger(p).preview(
-                FundNavQuoteQuery(
-                    code=body.get("code"),
-                    day=body.get("date"),
-                    redemption_id=body.get("redemption_id"),
-                )
-            ),
-            "/api/etf/cash/rebalance": lambda p, body: PortfolioLedger(p).preview(
-                CashRebalancePreviewQuery(body.get("revision", ""))
-            ),
-            "/api/etf/fund/names": _lookup_fund_names,
-            "/api/etf/security/names": _lookup_security_names,
-            "/api/etf/config": update,
-            "/api/etf/asset/classify": classify_asset,
-            "/api/etf/dca/save": lambda p, body: PortfolioLedger(p).apply(SaveDcaPlan(body)),
-            "/api/etf/dca/delete": lambda p, body: PortfolioLedger(p).apply(
-                DeleteDcaPlan(str((body or {}).get("id") or ""))
-            ),
-            "/api/etf/dca/record": lambda p, body: PortfolioLedger(p).apply(RecordDcaInstallment(body)),
-            "/api/etf/fund/sell-date-preview": _sell_date_preview,
-            "/api/etf/sell-reminders/save": lambda p, body: PortfolioLedger(p).apply(SaveSellReminder(body)),
-            "/api/etf/sell-reminders/delete": lambda p, body: PortfolioLedger(p).apply(
-                DeleteSellReminder(str((body or {}).get("id") or ""))
-            ),
-        }
-
-    def has_write_handler(self, path: str) -> bool:
-        return path in self._write_handlers
-
-    def dispatch_write(self, path: str, payload: dict) -> dict:
-        result = self._write_handlers[path](self.ledger_path(), payload)
-        if path == "/api/etf/history/save" or (
-            path in {"/api/etf/event", "/api/etf/event/edit", "/api/etf/event/delete-subscription", "/api/etf/dca/record"}
-            and PortfolioLedger(self.ledger_path()).needs_history_rebuild()
-        ):
-            HISTORY.start(self.ledger_path(), changed=True)
-        return result if path in _JSON_RESULT_ENDPOINTS else {"ok": True}
 
     def make_handler(self) -> type[BaseHTTPRequestHandler]:
         bound_app = self
@@ -491,66 +376,7 @@ class Handler(BaseHTTPRequestHandler):
         ):
             self.respond(b"{}", "application/json", status=403)
             return
-        if self.path == TIMING_API:
-            self.start_timing()
-            return
-        strategy_match = re.fullmatch(r"/api/strategies/([a-z]+)/run", self.path)
-        if strategy_match:
-            app = self.current_app()
-            try:
-                result = app.start_strategy(strategy_match.group(1))
-            except (StrategyBusy, ScheduleConflict) as error:
-                self.json_response({"error": str(error)}, 409)
-            except ValueError as error:
-                self.json_response({"error": str(error)}, 400)
-            except Exception:
-                logging.exception("启动策略任务失败")
-                self.json_response({"error": "无法启动策略任务，请稍后重试。"}, 500)
-            else:
-                self.json_response(result, 202)
-            return
-        app = self.current_app()
-        if self.path == "/api/etf/refresh":
-            try:
-                app.start_refresh()
-            except Exception:
-                logging.exception("启动网页估值刷新失败")
-                self.respond(
-                    json.dumps({"error": "无法刷新估值，请检查账户数据后重试。"}, ensure_ascii=False).encode(),
-                    "application/json; charset=utf-8",
-                    status=503,
-                )
-                return
-            self.respond(b'{"ok":true}', "application/json; charset=utf-8", status=202)
-            return
-        if not app.has_write_handler(self.path):
-            self.send_error(404)
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            limit = 1024 * 1024 if self.path in {"/api/etf/config", "/api/etf/history/review", "/api/etf/history/save"} else 16384
-            if not 0 < length <= limit:
-                raise ValueError("请求内容过长或为空")
-            payload = json.loads(self.rfile.read(length))
-            if not isinstance(payload, dict):
-                raise ValueError("记账内容须为对象")
-            result = app.dispatch_write(self.path, payload)
-        except (ValueError, TypeError, KeyError) as error:
-            self.respond(
-                json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
-                "application/json; charset=utf-8",
-                status=400,
-            )
-            return
-        except Exception:
-            logging.exception("投资账户写入失败")
-            self.respond(
-                json.dumps({"error": "保存失败，请刷新核对后重试。"}, ensure_ascii=False).encode(),
-                "application/json; charset=utf-8",
-                status=500,
-            )
-            return
-        self.respond(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        self.dispatch("POST")
 
     def download_portfolio(self) -> None:
         try:
@@ -575,67 +401,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self.check_access():
             return
-        app = self.current_app()
-        if self.path == "/api/etf/config":
-            try:
-                result = app.config_data()
-            except ValueError as error:
-                self.respond(
-                    json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
-                    "application/json; charset=utf-8",
-                    status=400,
-                )
-                return
-            self.respond(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-        elif self.path == "/api/etf/export":
-            self.download_portfolio()
-        elif self.path == "/":
-            self.respond((app.app_root / "dashboard" / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path.rstrip("/") == "/settings/bond":
-            self.send_response(302)
-            self.send_header("Location", "/settings/core")
-            self.end_headers()
-        elif re.fullmatch(r"/settings(?:/(?:budgets|fees|accounts|core|rotation|history))?/?", self.path):
-            self.respond((app.app_root / "dashboard" / "settings.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path == TIMING_URL or re.fullmatch(TIMING_URL + r"/[0-9]{6}", self.path):
-            self.respond((app.app_root / "dashboard" / "timing.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/research/rotation":
-            self.send_response(302)
-            self.send_header("Location", "/research/rotation/")
-            self.end_headers()
-        elif self.path == "/research/rotation/":
-            self.respond((app.app_root / "dashboard/rotation/index.html").read_bytes(), "text/html; charset=utf-8")
-        elif re.fullmatch(r"/research/rotation/(?:rotation\.css|(?:history|holdings|candles|time)\.js)", self.path):
-            self.serve_asset(app.app_root / "dashboard/rotation" / Path(self.path).name)
-        elif self.path == TIMING_API or self.path.startswith(TIMING_API + "/"):
-            self.read_timing()
-        elif self.path.startswith("/assets/") and Path(self.path).suffix in ASSET_TYPES:
-            self.serve_asset(app.app_root / "dashboard" / Path(self.path).name)
-        elif self.path == "/favicon.svg" or self.path == "/favicon.ico":
-            self.serve_asset(app.app_root / "dashboard" / "favicon.svg")
-        elif self.path == "/api/overview":
-            body = json.dumps(app.overview(), ensure_ascii=False, allow_nan=False).encode("utf-8")
-            self.respond(body, "application/json; charset=utf-8")
-        elif self.path == "/api/strategies/jobs":
-            body = json.dumps(app.strategy_statuses(), ensure_ascii=False, allow_nan=False).encode("utf-8")
-            self.respond(body, "application/json; charset=utf-8")
-        elif self.path.startswith("/api/report/"):
-            name = self.path.removeprefix("/api/report/")
-            try:
-                report = app.report_data(name)
-            except FileNotFoundError:
-                self.send_error(404)
-                return
-            self.respond(json.dumps(report, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
-        elif self.path.startswith("/report/"):
-            name = self.path.removeprefix("/report/")
-            allowed = {r["file"] for r in app.report_files()}
-            if name not in allowed:
-                self.send_error(404)
-                return
-            self.respond((app.root / "reports" / name).read_bytes(), "text/plain; charset=utf-8")
-        else:
+        self.dispatch("GET")
+
+    def dispatch(self, method: str) -> None:
+        route, match = resolve(method, self.path)
+        if route is None:
             self.send_error(404)
+            return
+        route.handle(self, self.current_app(), match)
 
     def serve_asset(self, path: Path) -> None:
         """静态资源带 ETag 协商缓存：内容未变时返回 304，不再整份重传。"""
@@ -678,6 +451,335 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) >= 1024 and "gzip" in accepts and content_type.split(";")[0] in COMPRESSIBLE:
             return gzip.compress(body, 6), True
         return body, False
+
+
+@dataclass(frozen=True, slots=True)
+class WriteSpec:
+    """写端点声明：处理器、请求体上限、返回形态与历史重算时机。"""
+
+    handler: Callable[[Path, dict], object]
+    limit: int = WRITE_LIMIT
+    result: bool = False
+    rebuild: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """一条端点：方法 + 路径（精确串或正则）+ 处理器；写端点由 WriteSpec 承载。"""
+
+    method: str
+    path: str | re.Pattern[str]
+    action: Callable[["Handler", DashboardApp, re.Match[str] | None], None] | None = None
+    write: WriteSpec | None = None
+
+    def handle(self, handler: "Handler", app: DashboardApp, match: re.Match[str] | None) -> None:
+        if self.write is not None:
+            _handle_write(handler, app, self.write)
+        else:
+            self.action(handler, app, match)
+
+
+def resolve(method: str, path: str) -> tuple[Route | None, re.Match[str] | None]:
+    """按声明顺序取第一条方法相符且路径命中的路由；精确路径的 match 为 None。"""
+    for route in ROUTES:
+        if route.method != method:
+            continue
+        if isinstance(route.path, str):
+            if route.path == path:
+                return route, None
+            continue
+        match = route.path.fullmatch(path)
+        if match is not None:
+            return route, match
+    return None, None
+
+
+def apply_write(app: DashboardApp, spec: WriteSpec, payload: dict) -> dict:
+    path = app.ledger_path()
+    result = spec.handler(path, payload)
+    if spec.rebuild == REBUILD_ALWAYS or (
+        spec.rebuild == REBUILD_DIRTY and PortfolioLedger(path).needs_history_rebuild()
+    ):
+        HISTORY.start(path, changed=True)
+    return result if spec.result else {"ok": True}
+
+
+def _handle_write(handler: "Handler", app: DashboardApp, spec: WriteSpec) -> None:
+    """写端点的公共外壳：体积上限、JSON 解析、错误码与响应编码。"""
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+        if not 0 < length <= spec.limit:
+            raise ValueError("请求内容过长或为空")
+        payload = json.loads(handler.rfile.read(length))
+        if not isinstance(payload, dict):
+            raise ValueError("记账内容须为对象")
+        result = apply_write(app, spec, payload)
+    except (ValueError, TypeError, KeyError) as error:
+        handler.respond(
+            json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
+            "application/json; charset=utf-8",
+            status=400,
+        )
+        return
+    except Exception:
+        logging.exception("投资账户写入失败")
+        handler.respond(
+            json.dumps({"error": "保存失败，请刷新核对后重试。"}, ensure_ascii=False).encode(),
+            "application/json; charset=utf-8",
+            status=500,
+        )
+        return
+    handler.respond(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+
+def _write(path: str, handler: Callable[[Path, dict], object], **spec) -> Route:
+    return Route("POST", path, write=WriteSpec(handler, **spec))
+
+
+def _serve_page(name: str) -> Callable:
+    def serve(handler: "Handler", app: DashboardApp, _match) -> None:
+        handler.respond((app.app_root / "dashboard" / name).read_bytes(), "text/html; charset=utf-8")
+
+    return serve
+
+
+def _redirect(location: str) -> Callable:
+    def serve(handler: "Handler", _app: DashboardApp, _match) -> None:
+        handler.send_response(302)
+        handler.send_header("Location", location)
+        handler.end_headers()
+
+    return serve
+
+
+def _serve_dashboard_asset(handler: "Handler", app: DashboardApp, _match) -> None:
+    handler.serve_asset(app.app_root / "dashboard" / Path(handler.path).name)
+
+
+def _serve_rotation_asset(handler: "Handler", app: DashboardApp, _match) -> None:
+    handler.serve_asset(app.app_root / "dashboard/rotation" / Path(handler.path).name)
+
+
+def _serve_favicon(handler: "Handler", app: DashboardApp, _match) -> None:
+    handler.serve_asset(app.app_root / "dashboard" / "favicon.svg")
+
+
+def _serve_timing(handler: "Handler", _app: DashboardApp, _match) -> None:
+    handler.read_timing()
+
+
+def _serve_config(handler: "Handler", app: DashboardApp, _match) -> None:
+    try:
+        result = app.config_data()
+    except ValueError as error:
+        handler.respond(
+            json.dumps({"error": str(error)}, ensure_ascii=False).encode(),
+            "application/json; charset=utf-8",
+            status=400,
+        )
+        return
+    handler.respond(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+
+def _download_portfolio(handler: "Handler", _app: DashboardApp, _match) -> None:
+    handler.download_portfolio()
+
+
+def _serve_overview(handler: "Handler", app: DashboardApp, _match) -> None:
+    body = json.dumps(app.overview(), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    handler.respond(body, "application/json; charset=utf-8")
+
+
+def _serve_strategy_jobs(handler: "Handler", app: DashboardApp, _match) -> None:
+    body = json.dumps(app.strategy_statuses(), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    handler.respond(body, "application/json; charset=utf-8")
+
+
+def _serve_report_json(handler: "Handler", app: DashboardApp, _match) -> None:
+    name = handler.path.removeprefix("/api/report/")
+    try:
+        report = app.report_data(name)
+    except FileNotFoundError:
+        handler.send_error(404)
+        return
+    handler.respond(json.dumps(report, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+
+def _serve_report_file(handler: "Handler", app: DashboardApp, _match) -> None:
+    name = handler.path.removeprefix("/report/")
+    if name not in {report["file"] for report in app.report_files()}:
+        handler.send_error(404)
+        return
+    handler.respond((app.root / "reports" / name).read_bytes(), "text/plain; charset=utf-8")
+
+
+def _start_timing(handler: "Handler", _app: DashboardApp, _match) -> None:
+    handler.start_timing()
+
+
+def _run_strategy(handler: "Handler", app: DashboardApp, match: re.Match[str]) -> None:
+    try:
+        result = app.start_strategy(match.group(1))
+    except (StrategyBusy, ScheduleConflict) as error:
+        handler.json_response({"error": str(error)}, 409)
+    except ValueError as error:
+        handler.json_response({"error": str(error)}, 400)
+    except Exception:
+        logging.exception("启动策略任务失败")
+        handler.json_response({"error": "无法启动策略任务，请稍后重试。"}, 500)
+    else:
+        handler.json_response(result, 202)
+
+
+def _start_refresh(handler: "Handler", app: DashboardApp, _match) -> None:
+    try:
+        app.start_refresh()
+    except Exception:
+        logging.exception("启动网页估值刷新失败")
+        handler.respond(
+            json.dumps({"error": "无法刷新估值，请检查账户数据后重试。"}, ensure_ascii=False).encode(),
+            "application/json; charset=utf-8",
+            status=503,
+        )
+        return
+    handler.respond(b'{"ok":true}', "application/json; charset=utf-8", status=202)
+
+
+def _lookup_security_names(_path, body):
+    from data_provider.security_names import is_listed_code, lookup
+
+    codes = body.get("codes")
+    if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
+        raise ValueError("请提供一至一百个证券代码")
+    if not all(is_listed_code(code) for code in codes):
+        raise ValueError("请输入六位股票或 ETF 代码")
+    return {"names": lookup(set(codes))}
+
+
+def _lookup_fund_names(_path, body):
+    from data_provider import fund_names
+
+    codes = body.get("codes")
+    if not isinstance(codes, list) or not 1 <= len(codes) <= 100:
+        raise ValueError("请提供一至一百个基金代码")
+    return {"names": fund_names.lookup({fund_code(code) for code in codes})}
+
+
+def _set_budgets(account_path, body):
+    from src import portfolio_config as config_module
+
+    config_path = config_module.path_for(account_path)
+    if body.get("revision") != config_module.current_revision(config_path):
+        raise ValueError("配置已更新，请刷新后重试")
+    set_budgets(account_path, body.get("budgets"))
+
+
+def _sell_date_preview(account_path, body):
+    if not isinstance(body, dict):
+        raise ValueError("预约计算参数缺失")
+    raw_days = body.get("target_days", 7)
+    raw_lag = body.get("confirm_lag", 1)
+    if isinstance(raw_days, bool) or not isinstance(raw_days, int):
+        raise ValueError("目标持有天数须为整数")
+    if isinstance(raw_lag, bool) or not isinstance(raw_lag, int):
+        raise ValueError("申购确认周期须为 1 或 2")
+    return PortfolioLedger(account_path).preview(
+        SellDatePreviewQuery(
+            buy_date=str(body.get("buy_date") or "").strip(),
+            target_days=raw_days,
+            confirm_lag=raw_lag,
+            confirm_date=str(body["confirm_date"]).strip() if body.get("confirm_date") else None,
+        )
+    )
+
+
+ROUTES: tuple[Route, ...] = (
+    # 页面与静态资源
+    Route("GET", "/", _serve_page("index.html")),
+    Route("GET", re.compile(r"/settings/bond/*"), _redirect("/settings/core")),
+    Route("GET", re.compile(r"/settings(?:/(?:budgets|fees|accounts|core|rotation|history))?/?"),
+          _serve_page("settings.html")),
+    Route("GET", re.compile(re.escape(TIMING_URL) + r"(?:/[0-9]{6})?"), _serve_page("timing.html")),
+    Route("GET", "/research/rotation", _redirect("/research/rotation/")),
+    Route("GET", "/research/rotation/", _serve_page("rotation/index.html")),
+    Route("GET", re.compile(r"/research/rotation/(?:rotation\.css|(?:history|holdings|candles|time)\.js)"),
+          _serve_rotation_asset),
+    Route("GET", re.compile(r"/assets/.+\.(?:js|css|svg)"), _serve_dashboard_asset),
+    Route("GET", re.compile(r"/favicon\.(?:svg|ico)"), _serve_favicon),
+    # 读端点
+    Route("GET", "/api/overview", _serve_overview),
+    Route("GET", "/api/strategies/jobs", _serve_strategy_jobs),
+    Route("GET", "/api/etf/config", _serve_config),
+    Route("GET", "/api/etf/export", _download_portfolio),
+    Route("GET", re.compile(re.escape(TIMING_API) + r"(?:/.*)?"), _serve_timing),
+    Route("GET", re.compile(r"/api/report/(.*)"), _serve_report_json),
+    Route("GET", re.compile(r"/report/(.*)"), _serve_report_file),
+    # 写端点
+    Route("POST", TIMING_API, _start_timing),
+    Route("POST", re.compile(r"/api/strategies/([a-z]+)/run"), _run_strategy),
+    Route("POST", "/api/etf/refresh", _start_refresh),
+    _write("/api/etf/history/preview", lambda p, body: PortfolioLedger(p).history_rows(), result=True),
+    _write("/api/etf/history/review", lambda p, body: PortfolioLedger(p).review_history(body),
+           limit=LARGE_WRITE_LIMIT),
+    _write("/api/etf/history/save", lambda p, body: PortfolioLedger(p).correct_history(body),
+           limit=LARGE_WRITE_LIMIT, result=True, rebuild=REBUILD_ALWAYS),
+    _write("/api/etf/history/rebuild", lambda p, body: HISTORY.start(p)),
+    _write("/api/etf/event", lambda p, body: PortfolioLedger(p).apply(RecordEvent(body)), rebuild=REBUILD_DIRTY),
+    _write("/api/etf/dismiss", lambda p, body: PortfolioLedger(p).apply(
+        DismissSuggestion(body.get("id", ""), body.get("revision", ""))
+    )),
+    _write("/api/etf/budgets", _set_budgets),
+    _write("/api/etf/event/edit", lambda p, body: PortfolioLedger(p).apply(
+        EditEvent(body.get("event_id", ""), body)
+    ), rebuild=REBUILD_DIRTY),
+    _write("/api/etf/event/delete-subscription", lambda p, body: PortfolioLedger(p).apply(
+        DeleteSubscription(
+            body.get("event_id", ""),
+            request_id=body.get("request_id"),
+            revision=body.get("revision"),
+        )
+    ), rebuild=REBUILD_DIRTY),
+    _write("/api/etf/event/preview-delete-subscription", lambda p, body: PortfolioLedger(p).preview(
+        DeleteSubscriptionPreviewQuery(body.get("event_id", ""), body.get("revision", ""))
+    ), result=True),
+    _write("/api/etf/event/context", lambda p, body: PortfolioLedger(p).preview(
+        EditContextQuery(body.get("event_id", ""), body.get("revision", ""))
+    ), result=True),
+    _write("/api/etf/event/preview", lambda p, body: PortfolioLedger(p).preview(
+        EventPreviewQuery(
+            payload=body.get("payload") if isinstance(body.get("payload"), dict) else body,
+            event_id=body.get("event_id"),
+            revision=body.get("revision"),
+            reference_price=body.get("reference_price"),
+            actual_cash=body.get("actual_cash"),
+        )
+    ), result=True),
+    _write("/api/etf/fund/nav", lambda p, body: PortfolioLedger(p).preview(
+        FundNavQuoteQuery(
+            code=body.get("code"),
+            day=body.get("date"),
+            redemption_id=body.get("redemption_id"),
+        )
+    ), result=True),
+    _write("/api/etf/cash/rebalance", lambda p, body: PortfolioLedger(p).preview(
+        CashRebalancePreviewQuery(body.get("revision", ""), body.get("config_revision"))
+    ), result=True),
+    _write("/api/etf/fund/names", _lookup_fund_names, result=True),
+    _write("/api/etf/security/names", _lookup_security_names, result=True),
+    _write("/api/etf/config", update, limit=LARGE_WRITE_LIMIT),
+    _write("/api/etf/asset/classify", classify_asset),
+    _write("/api/etf/dca/save", lambda p, body: PortfolioLedger(p).apply(SaveDcaPlan(body))),
+    _write("/api/etf/dca/delete", lambda p, body: PortfolioLedger(p).apply(
+        DeleteDcaPlan(str((body or {}).get("id") or ""))
+    )),
+    _write("/api/etf/dca/record", lambda p, body: PortfolioLedger(p).apply(RecordDcaInstallment(body)),
+           rebuild=REBUILD_DIRTY),
+    _write("/api/etf/fund/sell-date-preview", _sell_date_preview, result=True),
+    _write("/api/etf/sell-reminders/save", lambda p, body: PortfolioLedger(p).apply(SaveSellReminder(body))),
+    _write("/api/etf/sell-reminders/delete", lambda p, body: PortfolioLedger(p).apply(
+        DeleteSellReminder(str((body or {}).get("id") or ""))
+    )),
+)
 
 
 def main():

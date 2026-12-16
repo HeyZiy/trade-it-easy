@@ -1,4 +1,5 @@
 import { accountRequest, esc } from './ui-core.js';
+import { API } from './endpoints.js';
 import { shanghaiToday } from './dashboard-format.js';
 
 const labels = {buy:'买入', sell:'卖出', deposit:'入金', withdraw:'出金'};
@@ -6,7 +7,7 @@ const options = items => Object.entries(items).map(([id,name])=>`<option value="
 const listed = row => ['buy','sell'].includes(row.side);
 
 export async function openHistory(account, owners, reload, focusId, tools, {filters={},sort={key:"date",dir:-1}}={}) {
-  const {rows,revision} = await accountRequest('/api/etf/history/preview',{});
+  const {rows,revision} = await accountRequest(API.etf.historyPreview,{});
   const dialog = document.createElement('dialog');
   dialog.className = 'history-editor';
   dialog.setAttribute('aria-labelledby','history-title');
@@ -202,12 +203,12 @@ export async function openHistory(account, owners, reload, focusId, tools, {filt
     try {
       if (!pending) {
         const payload={revision,changes:[...changes.values()]};
-        const data=await accountRequest('/api/etf/history/review',payload);
+        const data=await accountRequest(API.etf.historyReview,payload);
         showReview(data);
         pending=payload;
         return;
       }
-      await accountRequest('/api/etf/history/save',pending);
+      await accountRequest(API.etf.historySave,pending);
     } catch(error) {alert.textContent=error.message;return;}
     finally {busy=false;submit.disabled=false;back.disabled=false;work.inert=false;}
     changes.clear();

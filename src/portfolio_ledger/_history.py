@@ -66,7 +66,7 @@ def preview(ledger):
             row["funding_date"] = links[event["id"]]["date"]
             row["funding_amount"] = links[event["id"]]["amount"]
         rows.append(row)
-    return {"rows": rows, "revision": ledger_revision(state, ledger.adapters.config_reader.read())}
+    return {"rows": rows, "revision": ledger_revision(state)}
 
 
 def _update(row, change, today):
@@ -157,11 +157,11 @@ def backup(path):
     return target.name
 
 
-def _check(state, payload, config_snap):
+def _check(state, payload):
     changes = payload.get("changes")
     if not isinstance(changes, list) or not changes:
         raise ValueError("没有要保存的修改")
-    if payload.get("revision") != ledger_revision(state, config_snap):
+    if payload.get("revision") != ledger_revision(state):
         raise ValueError("账户已更新，请重新打开历史流水")
     return changes
 
@@ -170,7 +170,7 @@ def review(ledger, payload):
     """只在内存中重放，与保存共用校验。前后使用同一天的本地行情。"""
     state = read_ledger_raw(ledger.path)
     config_snap = ledger.adapters.config_reader.read()
-    changes = _check(state, payload, config_snap)
+    changes = _check(state, payload)
     today = ledger.adapters.clock.today()
     prices = state.get("valuation_closes", {}).get("date")
     dates = [r["date"] for r in state["records"] if r["source"] == "收盘行情"]
@@ -193,7 +193,7 @@ def correct(ledger, payload):
         today = ledger.adapters.clock.today()
         config_snap = ledger.adapters.config_reader.read()
         state = read_ledger_raw(path)
-        changes = _check(state, payload, config_snap)
+        changes = _check(state, payload)
         _apply(state, changes, today=today, config=config_snap.config, catalog=ledger.adapters.catalog)
         state.update(ledger.adapters.signal_lifecycle.invalidate_after_edit(state, today.isoformat()))
         name = backup(path)

@@ -1,5 +1,7 @@
 import { esc, finite } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { accountName, signed, percent, excess, timestamp, reportDate } from './dashboard-format.js';
 
 const REPORT_PREFIX = {rotation:'etf_rotation_advice_', quality:'quality_pool_advice_'};
@@ -198,7 +200,7 @@ async function selectReport(report) {
   content.innerHTML='<div class="empty">正在读取报告…</div>';
   const controller=new AbortController(); reportRequest=controller;
   try {
-    const response=await fetch(`/api/report/${encodeURIComponent(file)}`,{cache:'no-store',signal:controller.signal});
+    const response=await fetch(API.report(file),{cache:'no-store',signal:controller.signal});
     if (!response.ok) throw Error('Report unavailable');
     const result=await response.json();
     if (selectedReport!==file || controller.signal.aborted) return;

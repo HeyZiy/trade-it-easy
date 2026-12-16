@@ -12,6 +12,7 @@ import pytest
 from src import portfolio_config
 from src.portfolio_ledger import (
     CashRebalancePreviewQuery,
+    CommitSignal,
     DismissSuggestion,
     EditContextQuery,
     EditEvent,
@@ -20,7 +21,7 @@ from src.portfolio_ledger import (
     RecordEvent,
     build_production_adapters,
 )
-from src.portfolio_ledger._store import read_ledger_raw, write_ledger_raw
+from src.portfolio_ledger._store import ledger_revision, read_ledger_raw, write_ledger_raw
 from src.trading_calendar import SHANGHAI
 
 
@@ -543,6 +544,45 @@ def test_old_page_cannot_overwrite_new_account(account):
     assert account_data(account)["cash"] == 1200
 
 
+def test_config_and_signal_writes_leave_ledger_revision_untouched(account):
+    """目标配比与账户建议各自记账，改了它们不会让记账弹窗的修订号失效。"""
+    ledger = PortfolioLedger(account)
+    before = ledger.valuation().to_dict()
+    portfolio_config.set_budgets(account, {"core": 0.8, "rotation": 0.2})
+    configured = ledger.snapshot()
+    assert configured.config_revision != before["config_revision"]
+    assert configured.revision == before["revision"]
+    ledger.apply(
+        CommitSignal(
+            expected_revision=configured.revision,
+            expected_signal_revision=configured.signal_revision,
+            rotation_signal={"date": "2025-01-06", "issues": "等待重新生成建议"},
+        )
+    )
+    after = ledger.valuation().to_dict()
+    assert after["revision"] == before["revision"]
+    assert after["signal_revision"] != before["signal_revision"]
+    with pytest.raises(ValueError, match="账户建议已更新"):
+        ledger.apply(
+            CommitSignal(
+                expected_revision=after["revision"],
+                expected_signal_revision=before["signal_revision"],
+                rotation_signal={"date": "2025-01-06", "issues": "过期建议"},
+            )
+        )
+    record_event(account, event(account, "deposit", amount=100, revision=before["revision"]))
+    assert account_data(account)["cash"] == before["cash"] + 100
+
+
+def test_existing_records_stay_valid_without_migration(account):
+    """旧账本文件的收盘记录仍以流水修订号判定有效，拆分后无需迁移。"""
+    state = load(account)
+    record = state["records"][-1]
+    assert record["revision"] == ledger_revision(state, asof=record["date"])
+    assert record["strategy_revision"] == ledger_revision(state, asof=record["date"], include_transfers=True)
+    assert account_data(account)["performance"]["date"] == record["date"]
+
+
 def test_dismiss_changes_no_holdings_and_new_fill_creates_fresh_suggestion(account):
     view = account_data(account)
     PortfolioLedger(account).apply(
@@ -765,7 +805,7 @@ def test_confirmed_fund_trades_use_core_cash_and_are_replayed_on_edit(account, m
 
     with pytest.raises(ValueError, match="现金不足"):
         record_event(account, event(account, "fund_buy", date="2025-01-07", code="000051", qty=100, amount=1000))
-    with pytest.raises(ValueError, match="超过已确认持仓"):
+    with pytest.raises(ValueError, match="可用份额"):
         record_event(account, event(account, "fund_redeem", date="2025-01-07", code="000051", qty=51, amount=50))
 
     sell = record_event(account, event(account, "fund_redeem", date="2025-01-07", code="000051", qty=0.025, amount=0.05))
@@ -816,7 +856,7 @@ def test_same_fund_is_valued_once_per_portfolio_and_redemption_checks_its_shares
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 1.0))
     assert ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed", []) == [pending["id"]]
     assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed", [])
-    with pytest.raises(ValueError, match="超过已确认持仓"):
+    with pytest.raises(ValueError, match="可用份额"):
         record_event(
             account,
             event(
@@ -1228,7 +1268,7 @@ def test_assignment_changes_only_strategy_shares_not_cash_assets_or_nav(account)
     assert after["history"] == before["history"]
     assert [sum(p["count"] for p in s["positions"]) for s in after["strategies"]] == [900, 100, 0, 0]
     preserved = account.read_bytes()
-    with pytest.raises(ValueError, match="超过实际持仓"):
+    with pytest.raises(ValueError, match="跨资产动量持仓（100 份）"):
         record_event(account, event(account, "sell", strategy="rotation", code="588000", name="ETF", qty=200, price=2, fee=0))
     assert account.read_bytes() == preserved
 
@@ -1392,7 +1432,7 @@ def test_cash_ownership_is_separate_from_targets_and_allocation_preserves_nav(ac
 def test_strategy_cannot_spend_another_strategy_cash(account):
     record_event(account, event(account, "cash_assign", cash_allocations={"core": 400, "rotation": 600}))
     saved = account.read_bytes()
-    with pytest.raises(ValueError, match="该策略现金不足"):
+    with pytest.raises(ValueError, match="长期配置现金不足"):
         record_event(account, event(account, "buy", code="588000", name="ETF", qty=300, price=2, fee=0))
     assert account.read_bytes() == saved
     record_event(account, event(account, "buy", code="588000", name="ETF", qty=100, price=2, fee=1))

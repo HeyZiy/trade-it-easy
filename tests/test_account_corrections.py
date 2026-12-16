@@ -441,10 +441,10 @@ def test_fund_assignment_checks_confirmed_shares_scope_and_valuation(path):
     write_ledger_raw(path, state)
     before = path.read_bytes()
     for fields, error in [
-        ({"qty": 25.790001}, "超过转出"),
+        ({"qty": 25.790001}, "份额超过长期配置持仓"),
         ({"qty": 1.0000001}, "六位小数"),
         ({"strategy": "rotation"}, "配置"),
-        ({"code": "000051"}, "超过转出"),
+        ({"code": "000051"}, "暂无此代码的已确认持仓"),
         ({"from_strategy": "holding_area"}, "不同"),
     ]:
         with pytest.raises(ValueError, match=error):

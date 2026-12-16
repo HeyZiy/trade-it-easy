@@ -1,0 +1,41 @@
+// 看板端点集中声明：页面只从这里取路径，接口改名只改一处。
+
+export const API = Object.freeze({
+  overview: '/api/overview',
+  report: file => `/api/report/${encodeURIComponent(file)}`,
+  strategies: Object.freeze({
+    jobs: '/api/strategies/jobs',
+    run: key => `/api/strategies/${key}/run`,
+  }),
+  timing: Object.freeze({
+    page: '/research/timing',
+    api: '/api/research/timing',
+  }),
+  etf: Object.freeze({
+    config: '/api/etf/config',
+    export: '/api/etf/export',
+    refresh: '/api/etf/refresh',
+    dismiss: '/api/etf/dismiss',
+    event: '/api/etf/event',
+    eventEdit: '/api/etf/event/edit',
+    eventPreview: '/api/etf/event/preview',
+    eventContext: '/api/etf/event/context',
+    eventDeleteSubscription: '/api/etf/event/delete-subscription',
+    eventPreviewDeleteSubscription: '/api/etf/event/preview-delete-subscription',
+    historyPreview: '/api/etf/history/preview',
+    historyReview: '/api/etf/history/review',
+    historySave: '/api/etf/history/save',
+    historyRebuild: '/api/etf/history/rebuild',
+    fundNames: '/api/etf/fund/names',
+    fundNav: '/api/etf/fund/nav',
+    fundSellDatePreview: '/api/etf/fund/sell-date-preview',
+    securityNames: '/api/etf/security/names',
+    cashRebalance: '/api/etf/cash/rebalance',
+    assetClassify: '/api/etf/asset/classify',
+    dcaSave: '/api/etf/dca/save',
+    dcaDelete: '/api/etf/dca/delete',
+    dcaRecord: '/api/etf/dca/record',
+    sellRemindersSave: '/api/etf/sell-reminders/save',
+    sellRemindersDelete: '/api/etf/sell-reminders/delete',
+  }),
+});

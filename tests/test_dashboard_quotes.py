@@ -218,6 +218,18 @@ def test_new_holding_is_pending_even_with_trade_price_and_today_close(account):
         ledger.preview(CashRebalancePreviewQuery(view["revision"]))
 
 
+def test_cash_rebalance_preview_checks_config_revision_separately(account):
+    from src import portfolio_config
+
+    ledger = PortfolioLedger(account)
+    view = ledger.valuation().to_dict()
+    stale_config = view["config_revision"]
+    portfolio_config.set_budgets(account, {"core": 0.9, "rotation": 0.1})
+    assert ledger.preview(CashRebalancePreviewQuery(view["revision"]))["rows"]
+    with pytest.raises(ValueError, match="配置已更新"):
+        ledger.preview(CashRebalancePreviewQuery(view["revision"], config_revision=stale_config))
+
+
 def test_same_date_refresh_uses_latest_account_and_keeps_partial_success(account, monkeypatch):
     entered, released = threading.Event(), threading.Event()
     calls = []

@@ -69,13 +69,30 @@ def test_publish_changes_no_money_positions_nav_or_transactions(account):
     before = PortfolioLedger(account).valuation().to_dict()
     update(account)
     after = PortfolioLedger(account).valuation().to_dict()
-    for key in ("cash", "equity", "positions", "trades", "history"):
+    for key in ("cash", "equity", "positions", "trades", "history", "revision"):
         assert after[key] == before[key]
-    assert after["revision"] != before["revision"]
+    assert after["signal_revision"] != before["signal_revision"]
     buy, = strategy(account)["suggestions"]
     assert buy["side"] == "buy" and buy["qty"] == 900
     assert buy["amount"] + 5 <= 2000
     assert not strategy(account)["positions"]
+
+
+def test_publish_keeps_ledger_revision_so_later_recording_is_not_stale(account):
+    """看建议后再记账：建议提交只改信号修订号，账本修订号仍可提交。"""
+    before = PortfolioLedger(account).snapshot()
+    update(account)
+    after = PortfolioLedger(account).snapshot()
+    assert after.revision == before.revision
+    assert after.signal_revision != before.signal_revision
+    PortfolioLedger(account).apply(
+        RecordEvent(
+            dict(date="2025-01-07", side="deposit", amount=100, strategy="rotation"),
+            request_id=str(uuid4()),
+            revision=before.revision,
+        )
+    )
+    assert PortfolioLedger(account).valuation().cash == 3100
 
 
 def test_budget_and_cash_both_limit_buy(account):

@@ -529,7 +529,11 @@ def publish_rotation(
         if not dry_run and signal != snap.signals.rotation_signal:
             try:
                 active_ledger.apply(
-                    CommitSignal(expected_revision=snap.revision, rotation_signal=signal),
+                    CommitSignal(
+                        expected_revision=snap.revision,
+                        expected_signal_revision=snap.signal_revision,
+                        rotation_signal=signal,
+                    ),
                     config=ConfigSnapshot(snap.config, snap.config_revision),
                 )
             except StaleRevisionError:
@@ -578,6 +582,7 @@ def publish_quality_cycle(
     except LedgerNotInitializedError:
         return _msg("投资账户尚未初始化")
     expected = snap.revision
+    signal_expected = snap.signal_revision
     config_snap = ConfigSnapshot(snap.config, snap.config_revision)
     previous = snap.signals.quality_signal
     if previous and previous["date"] > day:
@@ -613,12 +618,13 @@ def publish_quality_cycle(
         )
 
     def commit(value: dict[str, Any], published: dict[str, Any] | None = None) -> None:
-        nonlocal expected
+        nonlocal signal_expected
         if dry_run:
             return
-        expected = active_ledger.apply(
+        signal_expected = active_ledger.apply(
             CommitSignal(
                 expected_revision=expected,
+                expected_signal_revision=signal_expected,
                 quality_state=deepcopy(value),
                 quality_signal=published or {"date": day, "issues": "质量动量名单更新中，暂停建议"},
             ),

@@ -1,7 +1,8 @@
 import { finite, requestJson, nextSort, sortRows } from './ui-core.js';
+import { API } from './endpoints.js';
 
-const page = "/research/timing";
-const api = "/api" + page;
+const page = API.timing.page;
+const api = API.timing.api;
 const code = location.pathname.split("/")[3] || "";
 const byId = id => document.getElementById(id);
 const fullColumns = ["族", "规则", "年化收益%", "最大回撤%", "最长水下交易日", "平均仓位%", "交易次数",

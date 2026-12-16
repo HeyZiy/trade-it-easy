@@ -1,5 +1,7 @@
 import { finite, accountRequest } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { money, shanghaiToday, fundShares } from './dashboard-format.js';
 
 function custodyName(account, id) {
@@ -68,7 +70,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
         return;
       }
       try {
-        const data = await accountRequest('/api/etf/event/preview', {
+        const data = await accountRequest(API.etf.eventPreview, {
           revision: account.revision,
           event_id: edit?.id || null,
           actual_cash: Number(raw),
@@ -112,7 +114,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
       fields.disabled = submit.disabled = true;
       try {
         if (!saved) {
-          await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          await accountRequest(edit ? API.etf.eventEdit : API.etf.event, payload);
           saved = true;
         }
         await reloadAccount();
@@ -156,7 +158,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
     const fields = form.querySelector('fieldset');
     fields.disabled = submit.disabled = false;
     let requestId = crypto.randomUUID(), saved = false;
-    accountRequest('/api/etf/event/preview', {
+    accountRequest(API.etf.eventPreview, {
       revision: account.revision,
       event_id: edit?.id || null,
       payload: {
@@ -194,7 +196,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
       fields.disabled = submit.disabled = true;
       try {
         if (!saved) {
-          await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          await accountRequest(edit ? API.etf.eventEdit : API.etf.event, payload);
           saved = true;
         }
         await reloadAccount();

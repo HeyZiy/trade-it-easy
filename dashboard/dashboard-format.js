@@ -25,6 +25,8 @@ const isAllocation = strategy => strategy.kind === 'allocation';
 const acceptsFunds = strategy => strategy.accepts_funds;
 const HOLDING_NAMES = {etf:'ETF', stock:'股票', other:'其他持仓', fund:'场外基金'};
 const ASSET_NAMES = {equity:'权益', bond:'债券', commodity:'商品', cash:'现金类', mixed:'混合', unknown:'待分类'};
+// 策略中文名与 src/portfolio_config.STRATEGY_NAMES 同源，页面统一从这里取。
+const STRATEGY_LABELS = {rotation:'跨资产动量', quality:'质量动量'};
 const isFundTrade = side => typeof side === 'string' && side.startsWith('fund_');
 Object.assign(SIDES, {fund_redeem_pending:'场外赎回申请', fund_redeem_confirm:'场外赎回确认',
   fund_redeem_void:'撤销赎回登记', fund_redeem_reschedule:'调整赎回到账日'});
@@ -38,5 +40,5 @@ const valuationLabel = valuation => valuation?.date ? `收盘估值 · ${valuati
 export {
   number, price, money, amount, signed, percent, excess, ratio, accountName, reportDate, timestamp,
   isoDay, SIDES, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, isFundTrade, fundShares,
-  shanghaiToday, quotePrice, valuationLabel,
+  shanghaiToday, quotePrice, valuationLabel, STRATEGY_LABELS,
 };

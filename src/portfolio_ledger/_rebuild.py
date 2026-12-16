@@ -84,7 +84,9 @@ def rebuild(ledger, through, fetch=None):
     records = rebuild_records(state, days, fetch, config=config_snap.config, catalog=ledger.adapters.catalog)
     with locked_bundle(path):
         current = read_ledger_raw(path)
-        if (ledger_revision(current, ledger.adapters.config_reader.read()) != ledger_revision(state, config_snap) or
+        current_config = ledger.adapters.config_reader.read()
+        if (ledger_revision(current) != ledger_revision(state) or
+                current_config.revision != config_snap.revision or
                 any(current.get(k) != state.get(k) for k in ("records", "fund_navs", "valuation_closes"))):
             raise ValueError("重算期间账本或行情已更新，请重试")
         pending = any(r["issues"] for r in records)
