@@ -7,7 +7,7 @@ from pathlib import Path
 
 from data_provider import fund_names
 from src import json_store, portfolio_config
-from src.account_advice import allocation_view
+from src.account_advice import MIN_TRADE_AMOUNT, allocation_view
 from src.portfolio_ledger import PortfolioValuation
 from src.portfolio_ledger._custody import UNKNOWN
 from src.task_io import notify, save_report
@@ -41,7 +41,11 @@ def allocation_actions(valuation: PortfolioValuation):
                 direction = "卖出" if order["side"] == "sell" else "买入"
                 note = f"，{order['cash_note']}" if order["cash_note"] else ""
                 detail = f"{group['name']}（{code}）{order['qty']:,} 份，约 {order['amount']:,.2f} 元{note}"
-            elif code in grouped and group["trade_eligible"]:
+            elif code in grouped and (
+                group["trade_eligible"]
+                or (strategy.get("cash_review") and group["gap_amount"] is not None
+                    and abs(group["gap_amount"]) >= MIN_TRADE_AMOUNT)
+            ):
                 direction = "卖出" if group["gap_amount"] > 0 else "买入"
                 products = "、".join(row["code"] for row in group["products"])
                 label = group["name"]
@@ -58,6 +62,8 @@ def allocation_actions(valuation: PortfolioValuation):
                 triggers.append(f"绝对偏离 {group['absolute_deviation'] * 100:.2f} 个百分点")
             if group["relative_review"]:
                 triggers.append(f"相对偏离 {group['relative_deviation']:.2%}")
+            if not triggers and strategy.get("cash_review"):
+                triggers.append("现金破带，全量再平衡")
             actions[f"{key}:{code}:{direction}"] = (name, f"{direction} {detail}｜{'、'.join(triggers)}")
     return actions
 

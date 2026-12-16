@@ -31,7 +31,7 @@ from src.portfolio_ledger._store import ledger_revision
 
 logger = logging.getLogger(__name__)
 
-REBALANCE_SINGLE_THRESHOLD = 0.05
+REBALANCE_SINGLE_THRESHOLD = 0.03
 REBALANCE_RELATIVE_THRESHOLD = 0.25
 MIN_TRADE_AMOUNT = 400.0
 
@@ -84,7 +84,9 @@ def _rebalance_orders(
     total_assets: float,
     deviations: dict[str, AllocationDeviation],
     prices: dict[str, float] | None = None,
+    full: bool = False,
 ) -> list[dict[str, Any]]:
+    """full=True 时忽略 3/25 带宽把所有行打回目标，缺口仍须达到最小交易额。"""
     current = {row.get("code"): row for row in positions}
     price_map = prices or {}
     sells: list[tuple[int, dict[str, Any]]] = []
@@ -93,7 +95,11 @@ def _rebalance_orders(
     for asset in baseline:
         code = asset.code
         deviation = deviations.get(code)
-        if code == "CASH" or deviation is None or not deviation.trade_eligible:
+        if code == "CASH" or deviation is None or deviation.gap is None:
+            continue
+        if not full and not deviation.trade_eligible:
+            continue
+        if abs(deviation.gap) < MIN_TRADE_AMOUNT:
             continue
         cur = current.get(code) or {}
         cur_price = cur.get("current_price", 0) or price_map.get(code, 0) or 0
@@ -102,14 +108,16 @@ def _rebalance_orders(
             qty = max(100, int((amount / cur_price) // 100) * 100) if cur_price > 0 else 0
             side = "buy"
             reason = f"低于目标{deviation.absolute * 100:.1f}个百分点"
+            if qty < 100:
+                continue
         else:
             cur_count = int(cur.get("count", 0) or 0)
             need = int(amount / cur_price) if cur_price > 0 else 0
             qty = int(min(need, cur_count) // 100) * 100
             side = "sell"
             reason = f"高于目标{deviation.absolute * 100:.1f}个百分点"
-        if qty < 100:
-            continue
+            if qty < 100:
+                continue
         order = {
             "code": code,
             "name": asset.name,
@@ -149,6 +157,7 @@ def suggestions(
         strategy["budget"],
         deviations,
         prices=view["prices"],
+        full=bool(strategy.get("cash_review")),
     )
     result = []
     namespace = ledger_rev if key == "core" else f"{ledger_rev}:{key}"
@@ -396,6 +405,11 @@ def allocation_view(
             trade_eligible=deviation.trade_eligible,
         )
     row["allocation_groups"] = groups
+    # 现金是残差、不能单独交易；现金破带时改走全量再平衡，让其余行把现金带回目标。
+    cash_deviation = deviations.get("CASH")
+    row["cash_review"] = bool(
+        cash_deviation is not None and (cash_deviation.absolute_review or cash_deviation.relative_review)
+    )
     if assets and row["status"] == "已分配" and row["budget"] > 0:
         row["suggestions"] = suggestions(
             state, view, view["valuation"]["date"], deviations, row, config=config, ledger_rev=ledger_rev

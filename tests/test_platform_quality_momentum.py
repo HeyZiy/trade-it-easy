@@ -222,3 +222,132 @@ def test_audit_exports_actual_fills_and_growth_decisions(world):
     assert trades.price.tolist() == [10.1, 10.2]
     assert trades.shares.tolist() == [100, 100]
     assert table('equity').equity.tolist() == [stub.portfolio.total_value]
+
+@pytest.mark.parametrize('version,expected', [(0, 100), (1, 0), (2, 50)])
+def test_industry_valuation_rank_and_export(world, tmp_path, version, expected):
+    stub, _, codes, cal = start(world)
+    script = BASE / 'pool_rotation_five_factor.py'
+    path = tmp_path / ('industry_v%d.py' % version)
+    path.write_text(script.read_text(encoding='utf8').replace(
+        'VALUATION_VERSION = 0', 'VALUATION_VERSION = %d' % version), encoding='utf8')
+    strategy = stub.load_script(path)
+    stub.initialize()
+    a, b = codes[:2]
+    values = pd.DataFrame({'roe': [16., 16.], 'growth': [20., 20.],
+                           'pe_used': [10., 20.], 'pb_ratio': [1., 2.]}, index=[a, b])
+    # A 绝对便宜，但两项都是同行中位数的两倍。B 两项都只有同行的一半。
+    peers = pd.DataFrame({
+        'pe_used': [10.] + [5.] * 14 + [20.] + [40.] * 14,
+        'pb_ratio': [1.] + [.5] * 14 + [2.] + [4.] * 14,
+        'sw_l1': ['X'] * 30, 'sw_l2': ['A'] * 15 + ['B'] * 15,
+    }, index=[a] + list(range(14)) + [b] + list(range(14, 28)))
+    if version:
+        strategy._peer_snapshot = lambda asof, values: peers
+    entries, ranks = strategy._rank_entries(cal[269], {a, b}, values)
+    assert ranks[a]['pe_score'] == ranks[a]['pb_score'] == expected
+    assert ranks[a]['entry_score'] == pytest.approx((200 + 2 * expected) / 6)
+    assert entries == ([b, a] if version == 1 else [a, b])
+    strategy.g.last_signal_day = cal[270]
+    strategy._audit_decisions(cal[269], set(), {a, b}, {}, values, ranks)
+    strategy._audit_entry(cal[270], a, 'buy')
+    row = dict(zip(strategy.AUDIT_COLUMNS['decisions'],
+                   strategy.g.audit_decisions[cal[270].date(), a], strict=True))
+    assert row['decision'] == 'buy'
+    if version:
+        assert row['pe_premium'] == 1 and row['pb_count'] == 15
+        assert row['pe_absolute_score'] == 100 and row['pe_relative_score'] == 0
+        assert strategy.OUTPUT_PREFIX.endswith('industry_v%d' % version)
+        peers.loc[0, 'pe_used'] = -1
+        peers.loc[1, 'pb_ratio'] = float('inf')
+        peers.loc[1, 'sw_l1'] = None
+        _, ranks = strategy._rank_entries(cal[269], {a, b}, values)
+        assert ranks[a]['pe_level'] == 'sw_l1' and ranks[a]['pe_count'] == 28
+        assert ranks[a]['pb_level'] == 'sw_l1' and ranks[a]['pb_count'] == 29
+        assert ranks[b]['pe_level'] == 'sw_l2'
+        peers['sw_l1'] = None
+        _, ranks = strategy._rank_entries(cal[269], {a, b}, values)
+        assert pd.isna(ranks[a]['pe_premium']) and ranks[a]['pe_score'] == 100
+
+
+def test_peer_snapshot_asof_and_profit_basis(world):
+    stub, _, codes, cal = start(world)
+    strategy = stub.load_script(BASE / 'pool_rotation_five_factor.py')
+    asof = cal[269]
+    a, b, c = codes[:3]
+    extra = '300001.XSHE'
+    values = pd.DataFrame({
+        'market_cap': [100.] * 3, 'report_period': [cal[240]] * 3,
+        'pe_ratio': [10., 11., 12.], 'pb_ratio': [1., 2., 3.],
+        'pe_used': [15., None, None],
+    }, index=[a, b, c])
+
+    def universe(types, date):
+        assert date == asof
+        return pd.DataFrame(index=[a, b, c, extra])
+
+    def financials(date, stocks, peers_only):
+        assert date == asof and stocks == [extra] and peers_only
+        return values.loc[[b]].drop(columns='pe_used').rename(index={b: extra})
+
+    def normal(date, stocks):
+        assert date == asof and set(stocks.index) == {b, c, extra}
+        return pd.Series({b: -5., c: float('nan'), extra: 40.})
+
+    def industries(stocks, date):
+        assert date == asof and set(stocks) == {a, b, c, extra}
+        return {s: {'sw_l1': {'industry_code': 'X'}, 'sw_l2': {'industry_code': 'Y'}}
+                for s in stocks}
+
+    strategy.get_all_securities = universe
+    strategy._financials = financials
+    strategy._normalized_pe = normal
+    strategy.get_industry = industries
+    peers = strategy._peer_snapshot(asof, values)
+    assert peers.pe_used.to_dict() == {a: 15., b: -5., c: 12., extra: 40.}
+    assert pd.isna(values.at[b, 'pe_used'])
+
+
+def test_history_gate_refill_and_cutoff(world, tmp_path):
+    stub, _, codes, cal = start(world)
+    path = tmp_path / 'history.py'
+    path.write_text((BASE / 'pool_rotation_five_factor.py').read_text(encoding='utf8').replace(
+        'VALUATION_VERSION = 0', 'VALUATION_VERSION = 3'), encoding='utf8')
+    strategy = stub.load_script(path)
+    stub.initialize()
+    asof = cal[269]
+    calendar = strategy.get_trade_days
+    strategy.get_trade_days = lambda end_date, count: (
+        pd.bdate_range(end=end_date, periods=count) if count == 1300 else calendar(end_date=end_date, count=count))
+    calls = []
+
+    def snapshot(day):
+        calls.append(day)
+        if day == asof.date():
+            return pd.Series([20., 60., 30., 40., 50.], index=codes[:5])
+        assert day < asof.replace(day=1).date()
+        # First two at historical highs, third exactly 90%, fourth only 35 samples.
+        return pd.Series([15., 5., 35. if len(calls) <= 6 else 20.,
+                          10. if len(calls) <= 35 else None, 50.], index=codes[:5])
+
+    values = pd.DataFrame(dict(roe=16., growth=20., pe_used=15., pb_ratio=2.,
+                               normalized_pe=15., pe_ratio=15., entry_without_pe=True), index=codes)
+    strategy._quality = lambda *args: (set(codes), {}, values)
+    strategy.get_fundamentals = lambda q, date: snapshot(date).rename('pe_ratio').rename_axis('code').reset_index()
+    strategy.on_signal(stub.ctx)
+    assert len(set(calls)) == 61 and calls[-1] == asof.date(), stub.logs
+    assert strategy.OUTPUT_PREFIX.endswith('history_v3')
+
+    def row(i):
+        return dict(zip(strategy.AUDIT_COLUMNS['decisions'],
+                        strategy.g.audit_decisions[cal[270].date(), codes[i]], strict=True))
+
+    assert row(0)['pe_history_pct'] == 1
+    assert row(0)['pe_blocked'] and row(0)['reason'] == 'history_pe'
+    assert row(1)['reason'] == 'history_pe'
+    assert row(2)['pe_history_pct'] == .9 and not row(2)['pe_blocked']
+    assert row(3)['pe_months'] == 35 and pd.isna(row(3)['pe_history_pct'])
+    assert row(4)['pe_history_pct'] == .5
+    assert strategy.g.entry_plan[1] == codes[2:]
+    calls.clear()
+    strategy._history_filter(asof, codes, {c: {} for c in codes})
+    assert calls == [asof.date()]

@@ -1,0 +1,75 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>质量动量 · 持有路径</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#172f37;background:#f5f5f0;margin:0;font-variant-numeric:tabular-nums}main{max-width:1120px;padding:4vw 3vw;margin:auto}
+header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.row{justify-content:space-between}h1,h2{margin:0;font-weight:650}small,footer,.muted{color:#567078}nav{margin:24px 0 16px}input,select,button{font:inherit;background:white;color:inherit;padding:8px 12px;border:1px solid #ced7d2;border-radius:6px;max-width:100%}button{cursor:pointer}button:hover{border-color:#147361}input{width:145px}article{padding:24px;background:white;border:1px solid #e3e6df;border-radius:12px}strong{font-size:26px}svg{display:block;width:100%;touch-action:pan-y}#info{padding:12px;background:#f2f6f4;min-height:48px}footer{margin:14px 0}#stats{margin:14px 0}#pick{flex:1;min-width:200px}#hover{font-size:14px;margin-top:8px}#sample{background:#143f44;color:white}#reason{max-width:260px}
+@media(max-width:650px){body{font-size:13px}article{padding:12px}main{padding:16px}nav{gap:6px}#pick{flex-basis:100%}svg{min-height:180px}h1{font-size:22px}}
+</style>
+<main>
+<header><h1>质量动量 · 持有路径</h1><span id="range" class="muted"></span></header>
+<nav><select id="sample" aria-label="样本"><option>全池</option><option>V0</option></select>
+<input id="code" placeholder="输入股票代码" aria-label="股票代码" maxlength="6">
+<select id="reason" aria-label="退出原因"><option value="">全部退出原因</option></select>
+<select id="order" aria-label="排序"><option value="hi">收益从高到低</option><option value="lo">收益从低到高</option><option value="days">持有时间最长</option><option value="date">最近开始</option></select>
+<span id="count" class="muted"></span></nav>
+<div class="row" style="margin-bottom:16px"><button id="prev">上一段</button><select id="pick" aria-label="选择回合"></select><button id="next">下一段</button></div>
+<article id="card">
+<div class="row"><h2 id="title"></h2><strong id="ret"></strong></div>
+<div id="stats"></div>
+<svg id="plot" viewBox="0 0 940 315" role="img" aria-label="累计参考收益与财报更新"></svg>
+<div id="hover"></div><div id="info"></div>
+</article>
+<footer>全池从首次合格日观察，含受阻的理论路径，期初存量单列标记。V0 从回测实际买入日观察。两者都按复权开盘参考价计算，期间用收盘，卖出当日只计开盘，不扣费用。期末在池显示浮动收益。金色点标记可见报告期变化。移动指针可查看每日数据。</footer>
+</main>
+<script>
+const dates=/*DATES*/, all=/*SERIES*/, $=id=>document.getElementById(id)
+const labels={pe_high:'PE 触顶',pb_high:'PB 触顶',profit_growth_low:'利润增速不足',roe_low:'ROE 不足',pe_nonpos:'PE 非正',st:'ST'}
+const reason=s=>s.split('|').map(k=>labels[k]||k).join(' + ')
+const pct=n=>n==null?'—':(n>0?'+':'')+(n*100).toFixed(2)+'%'
+$('range').textContent=dates[0]+' 至 '+dates.at(-1)
+for(const k of new Set(all.map(x=>x.reason)))$('reason').add(new Option(reason(k),k))
+let rows=[],offset=0
+function filter(){
+ const code=$('code').value.trim(),r=$('reason').value,sort=$('order').value
+ rows=all.filter(x=>x.sample===$('sample').value&&x.code.includes(code)&&(!r||x.reason===r))
+ rows.sort((a,b)=>sort==='date'?b.start-a.start:sort==='days'?b.days-a.days:sort==='hi'?(b.ret??-99)-(a.ret??-99):(a.ret??99)-(b.ret??99))
+ offset=0; show()
+}
+function show(){
+ const n=rows.length
+ $('count').textContent=n?(offset+1)+' / '+n:'没有符合条件的回合'
+ $('card').hidden=!n
+ $('prev').disabled=offset===0;$('next').disabled=offset>=n-1
+ const lo=Math.max(0,offset-60),hi=Math.min(n,offset+61)
+ const options=rows.slice(lo,hi).map((x,i)=>new Option(x.code+'　'+dates[x.start]+'　'+pct(x.ret)+'　'+reason(x.reason),lo+i))
+ $('pick').replaceChildren(...options);$('pick').value=offset
+ if(!n)return
+ const a=rows[offset],clr=a.ret<0?'#156e60':'#b94028',vals=[0,...a.line],L=vals.length-1
+ $('title').textContent=a.code+'　'+reason(a.reason)+(a.left?' · 期初存量':'')
+ $('ret').textContent=pct(a.ret);$('ret').style.color=clr
+ $('stats').textContent=dates[a.start]+' 至 '+a.end+'　相隔 '+a.days+' 个交易日　最大浮盈 '+pct(a.peak)+'　最大浮亏 '+pct(a.low)
+ $('info').textContent='起点报告期 '+a.period+'　ROE '+a.roe.toFixed(2)+'%　利润同比 '+a.growth.toFixed(2)+'%　采用 PE '+a.pe.toFixed(2)+'　PB '+a.pb.toFixed(2)+'　综合排名 '+(a.rank??'未入榜')
+ const low=Math.min(0,...vals),high=Math.max(0,...vals),pad=Math.max(.2,(high-low)*.12),X=i=>78+842*i/L,Y=v=>274-246*(v-low+pad)/(high-low+2*pad)
+ let svg=''
+ for(let j=0;j<=4;j++){
+ const v=low-pad+j*(high-low+2*pad)/4,y=Y(v)
+ svg+='<path d="M78 '+y+'H920" stroke="#e8edea"/><text x="70" y="'+(y+5)+'" text-anchor="end" fill="#567078">'+v.toFixed(1)+'%</text>'
+ }
+ const path=vals.map((v,i)=>v==null?'':(i?'L':'M')+X(i)+' '+Y(v)).join(' ')
+ svg+='<path d="M78 '+Y(0)+'H920" stroke="#8c9d99" stroke-dasharray="5 4"/><path d="'+path+'" fill="none" stroke="'+clr+'" stroke-width="2.4"/>'
+ for(const [k] of a.events)if(vals[k+1]!=null)svg+='<circle cx="'+X(k+1)+'" cy="'+Y(vals[k+1])+'" r="4.5" fill="#d89927"/>'
+ svg+='<text x="78" y="304">'+dates[a.start]+'</text><text x="920" y="304" text-anchor="end">'+a.end+'</text><path id="tick" stroke="#78928b"/>'
+ $('plot').innerHTML=svg
+ function mark(i){
+ const ev=a.events.filter(e=>e[0]<i).at(-1)
+ $('tick').setAttribute('d','M'+X(i)+' 24V274')
+ $('hover').textContent=dates[a.start+Math.max(0,i-1)]+(i===0?' 入场开盘':i===L&&a.reason!=='期末在池'?' 退出观察':' 收盘')+'　累计 '+pct(vals[i]==null?null:vals[i]/100)+'　可见报告期 '+(ev?ev[1]:a.period)
+ }
+ $('plot').onpointermove=e=>{let point=new DOMPoint(e.clientX,e.clientY).matrixTransform($('plot').getScreenCTM().inverse());mark(Math.max(0,Math.min(L,Math.round((point.x-78)*L/842))))}
+ mark(L)
+}
+for(const id of ['sample','reason','order','code'])$(id).oninput=filter
+$('pick').onchange=()=>{offset=+$('pick').value;show()}
+$('prev').onclick=()=>{offset--;show()};$('next').onclick=()=>{offset++;show()}
+filter()
+</script></html>

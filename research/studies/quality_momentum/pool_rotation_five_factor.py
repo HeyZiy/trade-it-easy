@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """质量动量聚宽回测，有空位时沿五因子综合排名顺延补位。
 
+VALUATION_VERSION 选 0 原版、1 行业溢价、2 两套名次各半。仅调整补位排序。
+3 沿用原版排序，补位时跳过自身五年 TTM PE 分位超过 90% 的股票，不改变持仓退出规则。
+
 日频，2016-01-04 至 2026-09-01，初始资金 100 万元，基准中证 800。
 动量、盈利与成长、估值三组等权。动量占 1/3，ROE、单季归母净利润同比、常态 PE 和 PB 各占 1/6。
 PE 与资格筛选同口径。每项按当日合格且通过波动率筛选的候选排名，并列取平均名次。
@@ -16,6 +19,11 @@ import numpy as np
 import pandas as pd
 
 
+VALUATION_VERSION = 0
+RELATIVE_WEIGHT = {0: 0.0, 1: 1.0, 2: 0.5, 3: 0.0}[VALUATION_VERSION]
+HISTORY_GATE = VALUATION_VERSION == 3
+MONTHLY_PE = {}
+MIN_PEERS = 15
 MAX_HOLDINGS = 6
 INDUSTRY_CAP = 2
 ROE_MIN = 12.0
@@ -33,7 +41,9 @@ MOMENTUM_CLOSES = 253
 SKIP_RECENT_CLOSES = 21
 TREND_CLOSES = 20
 TREND_GATE_ON = True
-OUTPUT_PREFIX = ('quality_momentum_five_factor_equal_groups_fill_vacancies'
+OUTPUT_PREFIX = (('quality_momentum_history_v%d' % VALUATION_VERSION if HISTORY_GATE else
+                  'quality_momentum_industry_v%d' % VALUATION_VERSION if VALUATION_VERSION
+                  else 'quality_momentum_five_factor_equal_groups_fill_vacancies')
                  + ('' if VOLATILITY_GATE_ON else '_novol')
                  + ('' if TREND_GATE_ON else '_noma20'))
 PATH_DAYS = 120
@@ -63,28 +73,52 @@ AUDIT_COLUMNS = {
 }
 
 
-def initialize(context):
-    set_option('use_real_price', True)
-    set_option('avoid_future_data', True)
-    set_benchmark('000906.XSHG')
-    set_slippage(PriceRelatedSlippage(SLIPPAGE_SPREAD))
-    log.set_level('order', 'error')
-    log.info('[QM] VOLATILITY_GATE_ON=%s TREND_GATE_ON=%s 输出前缀=%s'
-             % (VOLATILITY_GATE_ON, TREND_GATE_ON, OUTPUT_PREFIX))
-    g.exit_pending = {}
-    g.entry_plan = None
-    g.last_signal_day = g.last_execution_day = g.sell_tax = None
-    g.audit_decisions = {}
-    g.audit_rows = {'trades': [], 'equity': [], 'pe_coverage': []}
-    g.paths = {}
-    g.audit_day = None
-    g.audit_errors = set()
-    _set_costs(context)
-    run_daily(on_signal, time='08:00')
-    run_daily(on_open, time='09:31')
+PEER_COLUMNS = tuple(metric + '_' + field for metric in ('pe', 'pb')
+                     for field in ('level', 'industry', 'count', 'median', 'premium',
+                                   'absolute_score', 'relative_score'))
+HISTORY_COLUMNS = ('pe_months', 'pe_history_pct', 'pe_blocked')
+EXTRA_COLUMNS = HISTORY_COLUMNS if HISTORY_GATE else PEER_COLUMNS if RELATIVE_WEIGHT else ()
+if EXTRA_COLUMNS:
+    columns = AUDIT_COLUMNS['decisions']
+    AUDIT_COLUMNS['decisions'] = columns[:-2] + EXTRA_COLUMNS + columns[-2:]
 
 
-def _set_costs(context):
+def _positive_pe(day):
+    frame = get_fundamentals(query(valuation.code, valuation.pe_ratio), date=day)
+    pe = pd.to_numeric(_indexed(frame, ['pe_ratio'], 'market PE').pe_ratio, errors='coerce')
+    pe = pe[np.isfinite(pe) & (pe > 0)]
+    if pe.empty:
+        raise ValueError('Empty PE snapshot %s' % day)
+    return pe
+
+
+def _history_filter(asof, codes, ranks):
+    # Only completed calendar months. Cache full cross sections across refill days.
+    days = pd.DatetimeIndex(get_trade_days(end_date=asof.date(), count=1300))
+    if days.empty or days[-1] != asof or not days.is_monotonic_increasing:
+        raise ValueError('Invalid PE calendar cutoff')
+    months = days.to_period('M')
+    ends = days[:-1][months[:-1] != months[1:]][-60:]
+    if _b.len(ends) != 60:
+        raise ValueError('Incomplete PE calendar')
+    dates = [d.date() for d in ends]
+    for day in set(MONTHLY_PE) - set(dates):
+        del MONTHLY_PE[day]
+    for day in dates:
+        if day not in MONTHLY_PE:
+            MONTHLY_PE[day] = _positive_pe(day)
+    current = _positive_pe(asof.date()).reindex(codes)
+    hist = pd.DataFrame([MONTHLY_PE[d].reindex(codes).values for d in dates], columns=codes)
+    n = hist.count()
+    pct = (hist.lt(current).sum() + 0.5 * hist.eq(current).sum()) / n.where(n >= 36)
+    pct = pct.where(current.notna())
+    for code in codes:
+        ranks[code].update(pe_months=n[code], pe_history_pct=pct[code],
+                           pe_blocked=_b.bool(pct[code] > .90))
+    return [c for c in codes if not ranks[c]['pe_blocked']]
+
+
+def qm_apply_costs(context):
     tax = 0.0005 if pd.Timestamp(context.current_dt) >= pd.Timestamp('2023-08-28') else 0.001
     if tax != g.sell_tax:
         set_order_cost(OrderCost(open_tax=0, close_tax=tax, open_commission=COMMISSION,
@@ -117,7 +151,7 @@ def _indexed(frame, fields, source):
     return frame.set_index('code')
 
 
-def _financials(asof, codes):
+def _financials(asof, codes, peers_only=False):
     fields = (GROWTH_FIELD, 'statDate', 'pubDate')
     q = query(indicator.code, _b.getattr(indicator, GROWTH_FIELD), indicator.statDate,
               indicator.pubDate)
@@ -129,16 +163,19 @@ def _financials(asof, codes):
     report_period = financial['statDate'].map(_report_date)
     visible = ((report_period <= asof)
                & (pd.to_datetime(financial['pubDate'], errors='coerce') <= asof))
-    factors = get_factor_values(securities=codes, factors=['roe_ttm'], end_date=asof.date(), count=1)
-    roe = factors['roe_ttm']
-    if roe.empty or pd.Timestamp(roe.index[-1]).normalize() != asof:
-        raise ValueError('ROE cutoff mismatch')
     valuations = get_fundamentals(query(valuation.code, valuation.pe_ratio, valuation.pb_ratio,
                                         valuation.market_cap)
                                   .filter(valuation.code.in_(codes)), date=asof)
     valuation_fields = ['pe_ratio', 'pb_ratio', 'market_cap']
     valuations = _indexed(valuations, valuation_fields, 'valuation').reindex(codes)
     values = valuations[valuation_fields].apply(pd.to_numeric, errors='coerce')
+    if peers_only:
+        values['report_period'] = report_period.where(visible)
+        return values.replace([np.inf, -np.inf], np.nan)
+    factors = get_factor_values(securities=codes, factors=['roe_ttm'], end_date=asof.date(), count=1)
+    roe = factors['roe_ttm']
+    if roe.empty or pd.Timestamp(roe.index[-1]).normalize() != asof:
+        raise ValueError('ROE cutoff mismatch')
     values['roe'] = (pd.to_numeric(roe.iloc[-1], errors='coerce').reindex(codes) * 100).where(visible)
     values['growth'] = pd.to_numeric(financial[GROWTH_FIELD], errors='coerce').where(visible)
     values = values.replace([np.inf, -np.inf], np.nan)
@@ -276,6 +313,63 @@ def _paused_flags(ordered):
     return np.array(flags, dtype=bool)
 
 
+def _peer_snapshot(asof, values):
+    # 复用主板快照，补齐其他板块。仅在有空位且存在可排名候选时查询。
+    codes = _b.sorted(get_all_securities(['stock'], date=asof).index)
+    extra = _b.sorted(set(codes) - set(values.index))
+    peers = values[['market_cap', 'report_period', 'pe_ratio', 'pb_ratio', 'pe_used']].copy()
+    if extra:
+        peers = pd.concat([peers, _financials(asof, extra, peers_only=True)], sort=False)
+    peers = peers.reindex(codes)
+    missing = peers.pe_used.isna() & peers.report_period.notna() & peers.market_cap.gt(0)
+    normal = _normalized_pe(asof, peers.loc[missing])
+    peers['pe_used'] = peers.pe_used.fillna(normal).fillna(peers.pe_ratio)
+    data = {}
+    for start in _b.range(0, _b.len(codes), 500):
+        data.update(get_industry(codes[start:start + 500], date=asof))
+    for level in ('sw_l1', 'sw_l2'):
+        peers[level] = [((data.get(c) or {}).get(level) or {}).get('industry_code') or None
+                        for c in codes]
+        if peers[level].isna().all():
+            raise ValueError('Missing industry snapshot: ' + level)
+    return peers
+
+
+def _industry_ranks(factor_ranks, peers):
+    # 先在全市场逐指标计算行业中位数，再在可排名候选中排序。
+    idx = factor_ranks.index
+    details = pd.DataFrame(index=idx)
+    for metric, field in (('pe', 'pe_used'), ('pb', 'pb_ratio')):
+        raw = peers[field]
+        valid = raw.where(np.isfinite(raw) & raw.gt(0))
+        info = pd.DataFrame(index=idx, columns=['level', 'industry'])
+        info['count'] = info['median'] = np.nan
+        for level in ('sw_l2', 'sw_l1'):
+            groups = valid.groupby(peers[level])
+            counts = groups.transform('count').reindex(idx)
+            use = counts.ge(MIN_PEERS) & info.level.isna()
+            info.loc[use, 'level'] = level
+            info.loc[use, 'industry'] = peers[level].reindex(idx)[use]
+            info.loc[use, 'count'] = counts[use]
+            info.loc[use, 'median'] = groups.transform('median').reindex(idx)[use]
+        premium = valid.reindex(idx) / info['median'] - 1.0
+        info['premium'] = premium
+        # 缺行业时保留原名次，可用样本的名次映射回完整候选池的尺度。
+        score = metric + '_score'
+        absolute = factor_ranks[score]
+        relative = (-premium).rank(method='average')
+        n = premium.count()
+        if n > 1:
+            relative = 1 + (relative - 1) * ((_b.len(idx) - 1.0) / (n - 1))
+        else:
+            relative[:] = np.nan
+        info['absolute_score'] = absolute
+        info['relative_score'] = relative
+        factor_ranks[score] = absolute * (1 - RELATIVE_WEIGHT) + relative.fillna(absolute) * RELATIVE_WEIGHT
+        details = details.join(info.add_prefix(metric + '_'))
+    return details
+
+
 def _rank_entries(asof, codes, values):
     if not codes:
         return [], {}
@@ -317,6 +411,8 @@ def _rank_entries(asof, codes, values):
         'pe_score': -financials.pe_used,
         'pb_score': -financials.pb_ratio,
     }).rank(method='average')
+    if RELATIVE_WEIGHT:
+        details = _industry_ranks(factor_ranks, _peer_snapshot(asof, values))
     # 先合成名次再换成百分位，避免浮点舍入拆开理论同分。
     weighted_ranks = factor_ranks.mul(pd.Series(RANK_WEIGHTS), axis=1).sum(axis=1, skipna=False)
     factor_ranks['entry_score'] = weighted_ranks / _b.sum(RANK_WEIGHTS.values())
@@ -337,6 +433,10 @@ def _rank_entries(asof, codes, values):
     weakening = (recent[-1] < ma20) & (recent[-1] < recent[0])
     gap = recent[-1] / ma20 - 1
     slope = (recent[-1] - recent[0]) / TREND_CLOSES / ma20
+    if RELATIVE_WEIGHT:
+        for field in ('pe_absolute_score', 'pe_relative_score', 'pb_absolute_score', 'pb_relative_score'):
+            details[field] = (details[field] - 1) * (100.0 / (count - 1)) if count > 1 else details[field] * 50
+        scores = scores.join(details)
     ranks = scores.loc[score_order].to_dict(orient='index')
     for code, blocked, gap_value, slope_value in _b.zip(score_order, weakening, gap, slope):
         ranks[code].update(momentum_rank=momentum_ranks[code], score_rank=score_ranks[code],
@@ -365,6 +465,8 @@ def _audit_decisions(asof, held, passed, failed, values, ranks=None):
             reason = reason or 'data_missing'
         elif TREND_GATE_ON and not ranking['ma20_pass']:
             decision, reason = 'skip', 'ma20'
+        elif ranking.get('pe_blocked'):
+            decision, reason = 'skip', 'history_pe'
         else:
             decision, reason = 'skip', 'not_reached'
         financials = values.loc[code] if code in values.index else {}
@@ -376,7 +478,7 @@ def _audit_decisions(asof, held, passed, failed, values, ranks=None):
             ranking.get('momentum_score'), ranking.get('roe_score'), ranking.get('growth_score'),
             ranking.get('pe_score'), ranking.get('pb_score'), ranking.get('entry_score'),
             ranking.get('vol60'), ranking.get('ma20_pass'), ranking.get('ma20_slope'), ranking.get('ma20_gap'),
-            decision, reason)
+            ) + tuple(ranking.get(k) for k in EXTRA_COLUMNS) + (decision, reason)
 
 
 def _update_exits(held, passed, failed):
@@ -447,6 +549,14 @@ def on_signal(context):
             return
         _audit_pe_coverage(asof, held, passed, values)
         ranked, ranks = _rank_entries(asof, passed, values)
+        if HISTORY_GATE:
+            ranked = [c for c in ranked if c not in held]
+            if ranked:
+                try:
+                    ranked = _history_filter(asof, ranked, ranks)
+                except Exception as exc:
+                    _audit_error('history_pe', exc)
+                    raise
         if ranked:
             codes = set(ranked) | held
             data = get_industry(_b.sorted(codes), date=asof)
@@ -496,7 +606,7 @@ def on_open(context):
     if g.last_execution_day == today:
         return
     g.last_execution_day = today
-    _set_costs(context)
+    qm_apply_costs(context)
     plan, g.entry_plan = g.entry_plan, None
     if plan is not None and plan[0] != today:
         plan = None
@@ -618,3 +728,26 @@ def on_strategy_end(context):
             _audit_error(filename, exc)
     if g.audit_errors:
         log.info('[QM] 需复核：%s' % '、'.join(_b.sorted(g.audit_errors)))
+
+
+# Keep the entry point last so incomplete copies cannot start a backtest.
+def initialize(context):
+    set_option('use_real_price', True)
+    set_option('avoid_future_data', True)
+    set_benchmark('000906.XSHG')
+    set_slippage(PriceRelatedSlippage(SLIPPAGE_SPREAD))
+    log.set_level('order', 'error')
+    log.info('[QM] VOLATILITY_GATE_ON=%s TREND_GATE_ON=%s 输出前缀=%s'
+             % (VOLATILITY_GATE_ON, TREND_GATE_ON, OUTPUT_PREFIX))
+    g.exit_pending = {}
+    g.entry_plan = None
+    g.last_signal_day = g.last_execution_day = g.sell_tax = None
+    g.audit_decisions = {}
+    g.audit_rows = {'trades': [], 'equity': [], 'pe_coverage': []}
+    g.paths = {}
+    g.audit_day = None
+    g.audit_errors = set()
+    qm_apply_costs(context)
+    run_daily(on_signal, time='08:00')
+    run_daily(on_open, time='09:31')
+    log.info('[QM] READY V%d r3' % VALUATION_VERSION)
