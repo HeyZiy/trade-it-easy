@@ -11,6 +11,12 @@ import pandas as pd
 
 from data_provider.etf import EtfBars, etf_daily_bars
 from data_provider.security_names import security_name
+from src.trade_fees import (
+    DEFAULT_ETF_FEE,
+    FeeRule,
+    affordable_shares as _affordable_shares,
+    order_fee,
+)
 from src.trading_calendar import latest_trading_day_on_or_before
 
 
@@ -19,12 +25,13 @@ def _floor_lot(shares: float) -> int:
 
 
 LOOKBACK_DAYS = 20
+RECENT_RETURN_DAYS = 5
 TARGET_COUNT = 2
 STALE_DAYS = 10          # 交易日历不可用时：最后日线距今 > N 自然日 → 剔除
+R2_WARN_THRESHOLD = 0.30
+RET5_WARN_THRESHOLD = -0.02
 
 ACCOUNT = "etf_rotation"
-COMMISSION = 0.0002      # 轮动建议预估佣金
-MIN_COMMISSION = 5.0     # 新成交最低佣金5元
 
 
 def pool_from_config(config) -> Tuple[Tuple[str, str, str], ...]:
@@ -48,6 +55,8 @@ class RotationRow:
     score: float          # 对数价格回归斜率；数据不足或非法为 nan
     eligible: bool = False
     rank: int = 0         # 合格候选内排名（1 = 最强）；不合格为 0
+    r2: float = math.nan  # 20 日对数直线拟合优度；数据不足或非法为 nan
+    ret5: float = math.nan  # 近 5 个交易日涨跌幅；数据不足或非法为 nan
 
 
 @dataclass
@@ -69,18 +78,62 @@ class EtfOrder:
 # ── 判定核（零 I/O）──
 
 
-def trend_slope(closes: Sequence[float], last_price: float) -> float:
-    """20 根已完成日线加当日价格，返回等权对数价格回归斜率。"""
+def _log_regression_moments(closes: Sequence[float], last_price: float) -> Optional[Tuple[float, float, float]]:
     prices = [*closes[-LOOKBACK_DAYS:], last_price]
     if len(prices) != LOOKBACK_DAYS + 1 or not all(
             math.isfinite(price) and price > 0 for price in prices):
-        return math.nan
-
+        return None
     center = LOOKBACK_DAYS / 2
     origin = math.log(prices[0])
-    numerator = math.fsum((i - center) * (math.log(price) - origin)
-                          for i, price in enumerate(prices))
-    return numerator / sum((i - center) ** 2 for i in range(len(prices)))
+    ys = [math.log(price) - origin for price in prices]
+    mean_y = math.fsum(ys) / len(ys)
+    sxx = math.fsum((i - center) ** 2 for i in range(len(prices)))
+    syy = math.fsum((y - mean_y) ** 2 for y in ys)
+    sxy = math.fsum((i - center) * (y - mean_y) for i, y in enumerate(ys))
+    return sxx, syy, sxy
+
+
+def trend_slope(closes: Sequence[float], last_price: float) -> float:
+    """20 根已完成日线加当日价格，返回等权对数价格回归斜率。"""
+    moments = _log_regression_moments(closes, last_price)
+    if moments is None:
+        return math.nan
+    sxx, _, sxy = moments
+    return sxy / sxx
+
+
+def trend_r_squared(closes: Sequence[float], last_price: float) -> float:
+    """20 根已完成日线加当日价格的对数直线拟合优度 R² ∈ [0, 1]。"""
+    moments = _log_regression_moments(closes, last_price)
+    if moments is None:
+        return math.nan
+    sxx, syy, sxy = moments
+    if sxx <= 0 or syy <= 0:
+        return 0.0
+    return min(1.0, (sxy * sxy) / (sxx * syy))
+
+
+def recent_return(closes: Sequence[float], last_price: float,
+                  window: int = RECENT_RETURN_DAYS) -> float:
+    """近 N 个交易日涨跌幅（window-1 根已完成日线后接当日现价，锚定 closes[-window]）。"""
+    if window <= 0 or len(closes) < window:
+        return math.nan
+    base = closes[-window]
+    if not (math.isfinite(base) and base > 0 and math.isfinite(last_price) and last_price > 0):
+        return math.nan
+    return last_price / base - 1.0
+
+
+def risk_warnings(row: RotationRow) -> Tuple[str, ...]:
+    """仅针对合格候选（主信号仍在买入/持有区）给出辅助异常标注。"""
+    if not row.eligible:
+        return ()
+    notes: List[str] = []
+    if isinstance(row.r2, (int, float)) and math.isfinite(row.r2) and row.r2 < R2_WARN_THRESHOLD:
+        notes.append("走法杂乱(低R²)")
+    if isinstance(row.ret5, (int, float)) and math.isfinite(row.ret5) and row.ret5 <= RET5_WARN_THRESHOLD:
+        notes.append("近端转弱")
+    return tuple(notes)
 
 
 def is_eligible(score: float) -> bool:
@@ -88,20 +141,13 @@ def is_eligible(score: float) -> bool:
     return math.isfinite(score) and score > 0.0
 
 
-def affordable_shares(cash: float, price: float) -> int:
-    """资金可行性预检：在扣除佣金（万二、最低 5 元）后能买的最大整手股数。
+def affordable_shares(cash: float, price: float,
+                      fee_rule: FeeRule = DEFAULT_ETF_FEE) -> int:
+    """资金可行性预检：扣除费用后能买的最大整手股数。
 
-    台账记账会扣除同口径费用；此处保证计划金额包含买入费用。
+    台账记账按同一费用口径扣费；此处保证计划金额包含买入费用。
     """
-    if not (math.isfinite(cash) and math.isfinite(price)) or cash <= 0 or price <= 0:
-        return 0
-    qty = int(cash // price // 100) * 100
-    while qty > 0:
-        cost = qty * price
-        if cost + max(MIN_COMMISSION, cost * COMMISSION) <= cash + 1e-9:
-            break
-        qty -= 100
-    return max(0, qty)
+    return _affordable_shares(cash, price, fee_rule)
 
 
 def _prepare_bars(df: pd.DataFrame, decision_date: date,
@@ -172,8 +218,11 @@ def build_rows(bars: Dict[str, pd.DataFrame], prices: Dict[str, float], *,
             price = intraday_close if intraday_close is not None else tail[-1]
             realtime_missing += 1
         score = trend_slope(tail, price)
+        r2 = trend_r_squared(tail, price)
+        ret5 = recent_return(tail, price)
         rows.append(RotationRow(code=code, name=name, group=group,
-                                close=tail[-1], price=price, score=score))
+                                close=tail[-1], price=price, score=score,
+                                r2=r2, ret5=ret5))
 
     for row in rows:
         row.eligible = is_eligible(row.score)
@@ -206,14 +255,15 @@ def _position_price(position: dict, prices: Dict[str, float]) -> float:
     return 0.0
 
 
-def _order_fee(amount: float) -> float:
-    return round(max(MIN_COMMISSION, amount * COMMISSION), 2)
+def _order_fee(amount: float, fee_rule: FeeRule = DEFAULT_ETF_FEE) -> float:
+    return order_fee(amount, fee_rule)
 
 
 def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
                   prices: Dict[str, float], avail_cash: float, *,
                   account: str = ACCOUNT, budget: float = math.inf,
-                  rebalance: Optional[Dict[str, int]] = None) -> dict:
+                  rebalance: Optional[Dict[str, int]] = None,
+                  fee_rule: FeeRule = DEFAULT_ETF_FEE) -> dict:
     """仅在成员变化时配平等权，或继续完成已开始的调仓。"""
     targets = {row.code: row for row in top_targets(rows)}
     held = {pos["code"]: pos for pos in positions
@@ -235,7 +285,8 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
     if desired is None:
         equity = avail_cash + math.fsum(held_shares[code] * price for code, price in held_prices.items())
         allocation = min(equity, budget) / target_count if target_count else 0
-        desired = {code: affordable_shares(allocation, row.price) for code, row in targets.items()}
+        desired = {code: affordable_shares(allocation, row.price, fee_rule)
+                   for code, row in targets.items()}
     pool_codes = {row.code for row in rows}
     for code, position in held.items():
         quantity = held_shares[code]
@@ -251,7 +302,8 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
             sells.append(EtfOrder(code, position.get("name") or code, "sell",
                                   quantity, price, quantity * price, reason))
     sells.sort(key=lambda order: -order.amount)
-    cash = avail_cash + math.fsum(order.amount - _order_fee(order.amount) for order in sells)
+    cash = avail_cash + math.fsum(order.amount - _order_fee(order.amount, fee_rule)
+                                   for order in sells)
     if cash < 0 and sells:
         plan["issue"] = "策略现金不足以扣除卖出费用"
         return plan
@@ -259,16 +311,17 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
     for code, row in targets.items():
         target_quantity = desired[code]
         if math.isfinite(budget_per_target):
-            target_quantity = min(target_quantity, affordable_shares(budget_per_target, row.price))
+            target_quantity = min(target_quantity,
+                                  affordable_shares(budget_per_target, row.price, fee_rule))
         quantity = min(_floor_lot(max(0, target_quantity - held_shares.get(code, 0))),
-                       affordable_shares(cash, row.price))
+                       affordable_shares(cash, row.price, fee_rule))
         if quantity <= 0:
             continue
         reason = ("完成本轮剩余买入" if rebalance is not None else
                   f"合格候选第{row.rank}名（score={row.score:+.4f}），等权配置")
         amount = quantity * row.price
         buys.append(EtfOrder(code, row.name, "buy", quantity, row.price, amount, reason))
-        cash -= amount + _order_fee(amount)
+        cash -= amount + _order_fee(amount, fee_rule)
     plan["orders"] = sells + buys
     return plan
 

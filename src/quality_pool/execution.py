@@ -6,10 +6,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from src.quality_pool.config import (
-    LIMIT_PAD, MIN_COMMISSION, FEE_COMMISSION, SLIPPAGE_SPREAD, TOP_N,
-)
+from src.quality_pool.config import LIMIT_PAD, SLIPPAGE_SPREAD, TOP_N
 from src.quality_pool.screener import industry_buy_block_reason
+from src.trade_fees import (
+    DEFAULT_STOCK_FEE,
+    FeeRule,
+    affordable_shares as _affordable_shares,
+    order_fee,
+)
 
 
 def _floor_lot(shares: float) -> int:
@@ -29,6 +33,7 @@ class ExecSnapshot:
     st: Dict[str, bool]             # code → 执行日当时 ST
     limits: Dict[str, Tuple[float, float]]   # code → (涨停价, 跌停价)
     unavailable: set = field(default_factory=set)  # 官方状态/涨跌停价缺失，不推造规则
+    fee_rule: FeeRule = DEFAULT_STOCK_FEE          # 账户股票费率，与台账同一口径
 
 
 @dataclass
@@ -56,16 +61,14 @@ class ExecPlan:
     exit_queue: Dict[str, str] = field(default_factory=dict)   # code → 退出原因（仍持有的部分含未完成退出）
 
 
-def affordable_shares(cash: float, price: float) -> int:
-    """可用资金能买起的整手股数：实际佣金=max(比例佣金,最低佣金)，双约束取严。"""
-    estimated = price * (1 + SLIPPAGE_SPREAD / 2)
-    by_rate = int(max(0.0, cash) / (estimated * (1 + FEE_COMMISSION)) // 100) * 100
-    by_minimum = int(max(0.0, cash - MIN_COMMISSION) / estimated // 100) * 100
-    return min(by_rate, by_minimum)
+def affordable_shares(cash: float, price: float,
+                      rule: FeeRule = DEFAULT_STOCK_FEE) -> int:
+    """可用资金能买起的整手股数：扣估算价差与佣金，与台账扣费口径一致。"""
+    return _affordable_shares(cash, price, rule, slippage_spread=SLIPPAGE_SPREAD)
 
 
-def commission(amount: float) -> float:
-    return round(max(MIN_COMMISSION, amount * FEE_COMMISSION), 2)
+def commission(amount: float, rule: FeeRule = DEFAULT_STOCK_FEE) -> float:
+    return order_fee(amount, rule)
 
 
 def _sell_block(code: str, snap: ExecSnapshot) -> Optional[str]:
@@ -156,15 +159,16 @@ def plan_exit_retry(exit_queue: Dict[str, str], snap: ExecSnapshot) -> ExecPlan:
 
 def plan_round(selected: List[str], exit_reasons: Dict[str, str],
                per_budget: float, snap: ExecSnapshot, deferred=(), industries=None, *,
-               headroom: float = float('inf')) -> ExecPlan:
+               headroom: float = float('inf'), fee_rule: FeeRule | None = None) -> ExecPlan:
     """先执行退出意图，再用剩余名额和现金补新仓。"""
+    rule = snap.fee_rule if fee_rule is None else fee_rule
     result = plan_exit_retry(exit_reasons, snap)
     counts = dict(snap.counts)
     cash = snap.cash
     for sale in result.trades:
         counts[sale.code] -= sale.qty
         amount = round(sale.qty * sale.price, 2)
-        cash += amount - commission(amount)
+        cash += amount - commission(amount, rule)
         headroom += amount
 
     reserved = {c for c, n in counts.items() if n > 0}
@@ -184,14 +188,14 @@ def plan_round(selected: List[str], exit_reasons: Dict[str, str],
         if blocked:
             result.blocked.append(BlockedEvent(code, 'buy', 'entry', blocked))
             continue
-        qty = _floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px)))
+        qty = _floor_lot(min(per_budget / px, affordable_shares(min(cash, headroom), px, rule)))
         if qty < 100:
             result.blocked.append(BlockedEvent(code, "buy", "entry", "cash/lot"))
             continue
         result.trades.append(TradeIntent(
             code, snap.names.get(code, ""), "buy", qty, px, "entry"))
         amount = round(qty * px, 2)
-        cash -= amount + commission(amount)
+        cash -= amount + commission(amount, rule)
         headroom -= amount
         reserved.add(code)
         if len(reserved) >= TOP_N:

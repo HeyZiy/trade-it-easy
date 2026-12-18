@@ -470,24 +470,30 @@ def strategy_views(
             continue
         row["history"] = strategy_history(state, key, today.isoformat())
         if key == "rotation":
-            from src.etf.rotation_advice import advice
+            from src.etf.rotation_advice import advice, cross_section_rows
+            from src.trade_fees import rule_or_default
 
+            signal = state.get("rotation_signal")
             row["suggestions"], row["advice_status"] = advice(
-                state.get("rotation_signal"),
+                signal,
                 strategy_facts(state, signal_view, key, config=config),
                 today,
                 account_revision=ledger_rev,
                 dismissed=state["dismissed"],
+                fee_rule=rule_or_default(config, "etf"),
             )
-            row["signal_date"] = state.get("rotation_signal", {}).get("date")
+            row["signal_date"] = (signal or {}).get("date")
+            row["cross_section"] = cross_section_rows(signal, today)
         if key == "quality":
             from src.quality_pool.account_advice import advice
+            from src.trade_fees import rule_or_default
 
             row["suggestions"], row["advice_status"] = advice(
                 state.get("quality_signal"),
                 strategy_facts(state, signal_view, key, config=config),
                 today,
                 dismissed=state["dismissed"],
+                fee_rule=rule_or_default(config, "stock"),
             )
             row["signal_date"] = state.get("quality_signal", {}).get("date")
         result.append(row)
@@ -508,6 +514,7 @@ def publish_rotation(
     """Publish a cross-asset rotation signal using optimistic revision checks on PortfolioLedger."""
     from src.etf import rotation_advice
     from src.portfolio_ledger import StaleRevisionError
+    from src.trade_fees import rule_or_default
 
     active_ledger = ledger or PortfolioLedger(path)
     for attempt in range(3):
@@ -525,6 +532,7 @@ def publish_rotation(
             date.fromisoformat(day),
             account_revision=snap.revision,
             dismissed=list(snap.signals.dismissed),
+            fee_rule=rule_or_default(snap.config, "etf"),
         )
         if not dry_run and signal != snap.signals.rotation_signal:
             try:
@@ -562,6 +570,7 @@ def publish_quality_cycle(
     """Publish quality-momentum advice and return structured sections."""
     from src.etf.rotation_advice import render
     from src.quality_pool import account_advice, signal
+    from src.trade_fees import rule_or_default
 
     def _msg(text: str) -> QualityCycleReport:
         return QualityCycleReport(
@@ -579,6 +588,7 @@ def publish_quality_cycle(
         return _msg("投资账户尚未初始化")
     expected = snap.revision
     config_snap = ConfigSnapshot(snap.config, snap.config_revision)
+    fee_rule = rule_or_default(snap.config, "stock")
     previous = snap.signals.quality_signal
     if previous and previous["date"] > day:
         return _msg("已有更新日期的质量池建议，本次未覆盖")
@@ -597,6 +607,7 @@ def publish_quality_cycle(
             strategy,
             date.fromisoformat(day),
             dismissed=list(snap.signals.dismissed),
+            fee_rule=fee_rule,
         )
         advice_section = f"## 投资账户建议\n\n{render(rows, status)}"
         full_text = (
@@ -645,6 +656,7 @@ def publish_quality_cycle(
             plan.entries if plan else [],
             account_facts=strategy,
             feed=feed,
+            fee_rule=fee_rule,
         )
         published = account_advice.make_signal(day, state, execution_snapshot, plan=plan)
     except Exception as exc:
@@ -656,6 +668,7 @@ def publish_quality_cycle(
         strategy,
         date.fromisoformat(day),
         dismissed=list(snap.signals.dismissed),
+        fee_rule=fee_rule,
     )
     advice_report = render(rows, status)
     screening_text = (
@@ -714,6 +727,7 @@ class LedgerSignalLifecycle:
         patch: dict[str, Any] = {}
         if event.get("strategy") == "rotation":
             from src.etf.rotation_advice import on_event as rotation_on_event
+            from src.trade_fees import rule_or_default
 
             signal = rotation_on_event(
                 state.get("rotation_signal"),
@@ -722,6 +736,7 @@ class LedgerSignalLifecycle:
                 today,
                 account_revision=ledger_revision,
                 dismissed=state["dismissed"],
+                fee_rule=rule_or_default(config, "etf"),
             )
             if signal is not None:
                 patch["rotation_signal"] = signal

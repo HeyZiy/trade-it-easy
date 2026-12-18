@@ -17,6 +17,7 @@ from src.portfolio_ledger import (
 )
 from src.portfolio_ledger._store import read_ledger_raw, write_ledger_raw
 from src.quality_pool import config, feeds
+from src.trade_fees import DEFAULT_STOCK_FEE
 from test_quality_pool_state import _patch_execute_data, _patch_signal_data, env
 
 DAY = date(2026, 10, 2)
@@ -315,7 +316,7 @@ def test_six_stock_plan_reserves_fees_and_respects_lower_budget(account, env):
     account_advice.publish_quality(DAY.isoformat(), path=account)
     orders = quality(account)["suggestions"]
     assert len(orders) == 6
-    assert sum(o["amount"] + max(config.MIN_COMMISSION, o["amount"] * config.FEE_COMMISSION) for o in orders) <= 12000
+    assert sum(o["amount"] + DEFAULT_STOCK_FEE.fee(o["amount"]) for o in orders) <= 12000
     portfolio_config.set_budgets(account, {"core": 0.83, "rotation": 0.07, "quality": 0.01})
     assert sum(o["amount"] for o in quality(account)["suggestions"]) <= 1200
 

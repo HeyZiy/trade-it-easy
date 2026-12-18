@@ -38,3 +38,13 @@ def test_no_pandas_modern_api_in_jq_scripts():
         if re.search(r'\.to_numpy\(', text):
             offenders.append(path.name)
     assert not offenders, '聚宽回测脚本使用了旧版 pandas 没有的 DataFrame.to_numpy: %s' % offenders
+
+
+def test_no_pandas_stable_sort_kind_in_jq_scripts():
+    """聚宽沙箱 pandas 0.23 仅认 mergesort，不认 kind='stable'。"""
+    offenders = []
+    for path in jq_backtest_scripts():
+        text = path.read_text(encoding='utf-8')
+        if re.search(r"kind\s*=\s*['\"]stable['\"]", text):
+            offenders.append(path.name)
+    assert not offenders, "聚宽回测脚本使用了旧版 pandas 不支持的 kind='stable': %s" % offenders

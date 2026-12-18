@@ -21,6 +21,7 @@ from src.etf.rotation import (
     affordable_shares, build_rows, is_eligible, trend_slope,
     plan_rotation, top_targets,
 )
+from src.trade_fees import DEFAULT_ETF_FEE, FeeRule, rule_from_config
 
 # ══════════════ 造数助手 ══════════════
 
@@ -137,6 +138,20 @@ class TestAffordableShares:
     def test_invalid_inputs_return_zero(self, cash, price):
         assert affordable_shares(cash, price) == 0
 
+    def test_fee_rule_from_config_uses_account_etf_fees(self):
+        rule = rule_from_config({
+            "trade_fees": {"etf": {"commission_per_10000": 0.5, "min_commission": 0.2}}
+        }, "etf")
+        assert rule.fee(10_000.0) == 0.5
+        assert rule.fee(1_000.0) == 0.2
+        assert affordable_shares(1_000.2, 1.0, rule) == 1_000
+        assert affordable_shares(1_000.2, 1.0) == 900
+
+    def test_fee_rule_from_missing_config_keeps_default_assumption(self):
+        assert rule_from_config({}, "etf") is None
+        assert DEFAULT_ETF_FEE == FeeRule(2.0, 5.0)
+        assert DEFAULT_ETF_FEE.fee(1_000.0) == 5.0
+
     @pytest.mark.parametrize("cash,price", [
         (1_000_000.0, 4.0), (100_000.0, 10.0), (100_000.0, 1.0),
         (5_000.0, 3.33), (1_005.0, 10.0),
@@ -145,9 +160,10 @@ class TestAffordableShares:
         qty = affordable_shares(cash, price)
         assert qty % 100 == 0
         cost = qty * price
-        assert cost + max(5.0, cost * rot.COMMISSION) <= cash + 1e-9
+        fee = DEFAULT_ETF_FEE.fee(cost)
+        assert cost + fee <= cash + 1e-9
         next_cost = (qty + 100) * price
-        assert next_cost + max(5.0, next_cost * rot.COMMISSION) > cash + 1e-9
+        assert next_cost + DEFAULT_ETF_FEE.fee(next_cost) > cash + 1e-9
 
 
 # ══════════════ build_rows：截面 + 回退 + 跳过计数 ══════════════
@@ -367,6 +383,50 @@ class TestConfigurablePool:
         assert [row.code for row in rows] == ["510300"]
         assert prices["513100"] == 10.0
         assert diag["pool"] == 1
+
+
+class TestDiagnosticsAndWarnings:
+    def test_r2_recent_return_and_risk_warnings(self):
+        smooth = _geo(20, step=1.005)
+        smooth_last = smooth[-1] * 1.005
+        assert rot.trend_r_squared(smooth, smooth_last) == pytest.approx(1.0)
+        assert rot.recent_return(smooth, smooth_last) == pytest.approx(1.005 ** 5 - 1.0)
+        assert rot.risk_warnings(RotationRow("510300", "平稳", "国内权益", smooth[-1], smooth_last,
+                                             0.005, True, 1, 1.0, 0.025)) == ()
+
+        # 末段 5 天阴跌：总斜率仍正，但近 5 日已跌破 -2%
+        pullback = [10.0 * (1.008 ** i) for i in range(16)] + [
+            10.0 * (1.008 ** 15) * (0.992 ** k) for k in range(1, 5)
+        ]
+        pullback_last = 10.0 * (1.008 ** 15) * (0.992 ** 5)
+        bars = {"510300": _dt_bars(pullback)}
+        rows, _ = build_rows(bars, {"510300": pullback_last},
+                             decision_date=DECISION, prev_trading_day=PREV, pool=_pool("510300"))
+        assert rows[0].eligible is True
+        assert rows[0].ret5 <= -0.02
+        assert rot.risk_warnings(rows[0]) == ("近端转弱",)
+
+        # 不合格标的不额外挂风险警告
+        ineligible = RotationRow("510300", "弱势", "国内权益", 10.0, 9.0, -0.002, False, 0, 0.10, -0.05)
+        assert rot.risk_warnings(ineligible) == ()
+
+        # 低 R² 脉冲标注
+        spiky = RotationRow("159915", "脉冲", "国内权益", 10.0, 11.0, 0.002, True, 2, 0.18, 0.05)
+        assert rot.risk_warnings(spiky) == ("走法杂乱(低R²)",)
+
+    def test_report_cross_section_table_renders_three_numeric_columns_and_annotations(self):
+        import etf_rotation as entry
+
+        rows = [
+            RotationRow("518880", "黄金ETF", "商品", 5.0, 5.1, 0.0042, True, 1, 0.91, 0.018),
+            RotationRow("513100", "纳指ETF", "海外权益", 1.5, 1.48, 0.0036, True, 2, 0.78, -0.024),
+            RotationRow("510300", "沪深300", "国内权益", 4.0, 3.9, -0.0011, False, 0, 0.34, -0.012),
+        ]
+        table = "\n".join(entry._cross_section_table(rows))
+        assert "| 标的 | 类别 | 20日斜率 | R² | 近5日 | 状态与提示 |" in table
+        assert "| 黄金ETF(518880) | 商品 | +0.0042 | 0.91 | +1.8% | ✅ 第1名 |" in table
+        assert "| 纳指ETF(513100) | 海外权益 | +0.0036 | 0.78 | -2.4% | ✅ 第2名 · ⚠️ 近端转弱 |" in table
+        assert "| 沪深300(510300) | 国内权益 | -0.0011 | 0.34 | -1.2% | 不合格 |" in table
 
 
 # ══════════════ 入口集成：独立台账闭环（monkeypatch 取数，禁网络） ══════════════

@@ -1,4 +1,4 @@
-"""聚宽跨资产轮动：20 日等权对数斜率，严格正值准入。"""
+"""聚宽跨资产轮动：20 日等权对数斜率（可选 × R²），严格正值准入。"""
 
 from jqdata import *
 import builtins
@@ -7,9 +7,96 @@ import numpy as np
 
 LOOKBACK_DAYS = 20
 TARGET_COUNT = 2
+POOL_MODE = 'A'          # 可选: 'BASE'(原16只) / 'A'(精简宏观跨资产12只) / 'B'(银河8分类扩池32只)
+USE_R2_PENALTY = True    # True: slope * R²；False: 纯对数回归斜率（与当前实盘口径一致）
 COMMISSION = 0.0002
 MIN_COMMISSION = 5.0
 ROUND_LOT = 100
+
+POOLS = {
+    'BASE': [
+        # 国内权益
+        '510300.XSHG',  # 沪深300（中国宽基）
+        '159915.XSHE',  # 创业板（国内成长）
+        '515180.XSHG',  # 中证红利（国内价值/防御）
+        '512100.XSHG',  # 中证1000（国内小盘规模维度）
+        '588000.XSHG',  # 科创50（科创板代表）
+        # 海外权益
+        '513500.XSHG',  # 标普500（海外宽基）
+        '513100.XSHG',  # 纳指100（海外科技）
+        '159920.XSHE',  # 恒生ETF（港股宽基）
+        '513520.XSHG',  # 日经225（日本权益）
+        '159561.XSHE',  # 德国ETF嘉实
+        # 商品
+        '518880.XSHG',  # 黄金（避险+通胀）
+        '159980.XSHE',  # 有色金属期货ETF（工业金属）
+        '159985.XSHE',  # 豆粕期货ETF（农产品）
+        # 利率与转债
+        '511220.XSHG',  # 城投债ETF海富通
+        '511380.XSHG',  # 可转债ETF博时
+        '501018.XSHG',  # 南方原油：QDII-FOF-LOF
+    ],
+    'A': [
+        # 国内权益（大盘 / 成长 / 小盘 / 红利各一代表）
+        '510300.XSHG',  # 沪深300
+        '159915.XSHE',  # 创业板
+        '512100.XSHG',  # 中证1000
+        '515180.XSHG',  # 中证红利
+        # 海外权益（美 / 港 / 欧，剔除 2024 新基 159561 改用 513030）
+        '513100.XSHG',  # 纳指100
+        '159920.XSHE',  # 恒生ETF
+        '513030.XSHG',  # 德国ETF华安（2014上市）
+        # 商品（清退高溢价/停牌风险 LOF 501018）
+        '518880.XSHG',  # 黄金
+        '159980.XSHE',  # 有色金属期货
+        '159985.XSHE',  # 豆粕期货
+        # 债券（用长久期纯利率十年国债替代短信用城投债）
+        '511260.XSHG',  # 十年国债
+        '511380.XSHG',  # 可转债
+    ],
+    'B': [
+        # 1. 宽基ETF
+        '510300.XSHG',  # 沪深300
+        '510500.XSHG',  # 中证500
+        '512100.XSHG',  # 中证1000
+        '159915.XSHE',  # 创业板
+        '588000.XSHG',  # 科创50
+        # 2. 策略ETF
+        '515180.XSHG',  # 中证红利
+        '512890.XSHG',  # 红利低波
+        # 3. 行业ETF（金融/消费/医药/科技/制造/周期）
+        '512800.XSHG',  # 银行
+        '512880.XSHG',  # 证券
+        '159928.XSHE',  # 消费
+        '159938.XSHE',  # 医药
+        '512480.XSHG',  # 半导体
+        '512660.XSHG',  # 军工
+        '515220.XSHG',  # 煤炭
+        '512400.XSHG',  # 有色金属（股票）
+        # 4. 主题ETF
+        '159819.XSHE',  # 人工智能
+        '515880.XSHG',  # 通信
+        '515790.XSHG',  # 光伏
+        '562500.XSHG',  # 机器人
+        # 5. 境外ETF
+        '513500.XSHG',  # 标普500
+        '513100.XSHG',  # 纳指100
+        '159920.XSHE',  # 恒生ETF
+        '513180.XSHG',  # 恒生科技
+        '513520.XSHG',  # 日经225
+        '513030.XSHG',  # 德国ETF华安
+        # 6. 黄金ETF
+        '518880.XSHG',  # 黄金
+        # 7. 商品ETF
+        '159980.XSHE',  # 有色金属期货
+        '159985.XSHE',  # 豆粕期货
+        '159981.XSHE',  # 能源化工期货
+        # 8. 债券ETF
+        '511260.XSHG',  # 十年国债
+        '511220.XSHG',  # 城投债
+        '511380.XSHG',  # 可转债
+    ],
+}
 
 
 def initialize(context):
@@ -37,7 +124,7 @@ def after_code_changed(context):
 
 
 def schedule_tasks():
-    run_daily(trade_handler, time='14:59', reference_security='000300.XSHG')
+    run_daily(trade_handler, time='14:40', reference_security='000300.XSHG')
     run_daily(after_market_close, time='after_close')
 
 
@@ -48,51 +135,41 @@ def reset_statistics(total_value):
     g.stats_last_total_value = float(total_value)
 
 
-def equal_weight_trend_score(prices):
+def equal_weight_trend_score(prices, use_r2_penalty=None):
+    if use_r2_penalty is None:
+        use_r2_penalty = USE_R2_PENALTY
     log_prices = np.log(prices)
+    relative_log = log_prices - log_prices[0]
     days = np.arange(len(prices), dtype=float)
     centered_days = days - days.mean()
-    return float(np.dot(centered_days, log_prices - log_prices.mean()) /
-                 np.dot(centered_days, centered_days))
+    centered_y = relative_log - relative_log.mean()
+    sxx = float(np.dot(centered_days, centered_days))
+    syy = float(np.dot(centered_y, centered_y))
+    if sxx <= 0 or syy <= 0:
+        return 0.0
+    sxy = float(np.dot(centered_days, centered_y))
+    slope = sxy / sxx
+    if not use_r2_penalty:
+        return float(slope)
+    r_squared = builtins.min(1.0, (sxy * sxy) / (sxx * syy))
+    return float(slope * r_squared)
 
 
 def affordable_shares(cash, price):
-    if cash <= MIN_COMMISSION:
+    if (not (math.isfinite(cash) and math.isfinite(price))
+            or cash <= MIN_COMMISSION or price <= 0):
         return 0
-    amount = min(cash - MIN_COMMISSION, cash / (1 + COMMISSION))
+    amount = builtins.min(cash - MIN_COMMISSION, cash / (1 + COMMISSION))
     return int(amount / price / ROUND_LOT) * ROUND_LOT
 
 
 class EtfRotationStrategy:
-    def __init__(self):
-        self.etf_pool = [
-            # 国内权益
-            '510300.XSHG',  # 沪深300（中国宽基）
-            '159915.XSHE',  # 创业板（国内成长）
-            '515180.XSHG',  # 中证红利（国内价值/防御）
-            '512100.XSHG',  # 中证1000（国内小盘规模维度）
-            '588000.XSHG',  # 科创50（科创板代表）
-
-            # 海外权益
-            '513500.XSHG',  # 标普500（海外宽基）
-            '513100.XSHG',  # 纳指100（海外科技）
-            '159920.XSHE',  # 恒生ETF（港股宽基）
-            '513520.XSHG',  # 日经225（日本权益）
-            '159561.XSHE',  # 德国ETF嘉实
-
-            # 商品
-            '518880.XSHG',  # 黄金（避险+通胀）
-            '159980.XSHE',  # 有色金属期货ETF（工业金属，不是矿业股票）
-            '159985.XSHE',  # 豆粕期货ETF（农业单品种，不代表全部农产品）
-
-            # 利率
-            '511220.XSHG',  # 城投债ETF海富通
-
-            # 可转债
-            '511380.XSHG',  # 可转债ETF博时
-
-            '501018.XSHG',  # 南方原油：QDII-FOF-LOF，境外原油基金暴露
-        ]
+    def __init__(self, pool_mode=POOL_MODE, use_r2_penalty=None):
+        if pool_mode not in POOLS:
+            raise ValueError('未知 POOL_MODE: %s' % pool_mode)
+        self.pool_mode = pool_mode
+        self.use_r2_penalty = USE_R2_PENALTY if use_r2_penalty is None else bool(use_r2_penalty)
+        self.etf_pool = list(POOLS[pool_mode])
 
     def calculate_momentum_score(self, code, last_price):
         try:
@@ -104,7 +181,7 @@ class EtfRotationStrategy:
             prices = np.append(closes, float(last_price))
             if not np.isfinite(prices).all() or np.any(prices <= 0):
                 return np.nan
-            return equal_weight_trend_score(prices)
+            return equal_weight_trend_score(prices, use_r2_penalty=self.use_r2_penalty)
         except (KeyError, ValueError, TypeError, OverflowError):
             return np.nan
 
@@ -131,7 +208,7 @@ class EtfRotationStrategy:
         if not targets or builtins.any(self.position_shares(portfolio, code) for code in exits):
             return
 
-        allocation = portfolio.total_value / len(targets)
+        allocation = portfolio.total_value / TARGET_COUNT
         target_shares = {code: affordable_shares(allocation, quotes[code].last_price)
                          for code in targets}
         for code, shares in target_shares.items():
@@ -144,7 +221,7 @@ class EtfRotationStrategy:
             held_shares = self.position_shares(portfolio, code)
             desired_buy = (shares - held_shares) // ROUND_LOT * ROUND_LOT
             affordable = affordable_shares(portfolio.available_cash, quotes[code].last_price)
-            quantity = min(desired_buy, affordable)
+            quantity = builtins.min(desired_buy, affordable)
             if quantity > 0:
                 order(code, quantity)
 
@@ -267,6 +344,6 @@ def on_strategy_end(context):
     if not hasattr(g, 'holding_stats') or not g.holding_stats:
         return
     log.info("")
-    log.info(" 最终年度收益及持仓统计报告（各年按实际统计区间计算） ")
+    log.info(f" 最终年度收益及持仓统计报告（POOL_MODE={g.strategy.pool_mode}, USE_R2_PENALTY={g.strategy.use_r2_penalty}） ")
     for year in sorted(g.holding_stats):
         print_yearly_holding_stats(year)

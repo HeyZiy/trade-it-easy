@@ -6,6 +6,7 @@ import pytest
 from src.quality_pool import execution
 from src.quality_pool.config import TOP_N
 from src.quality_pool.execution import ExecSnapshot, plan_exit_retry, plan_round
+from src.trade_fees import FeeRule
 
 
 def _snap(**over) -> ExecSnapshot:
@@ -40,6 +41,15 @@ def test_affordable_shares_dual_constraint():
     assert execution.affordable_shares(6.0, 100.0) == 0
     # 现金为负 → 0
     assert execution.affordable_shares(-1.0, 10.0) == 0
+
+
+def test_affordable_shares_uses_configured_fee_rule():
+    cheap = FeeRule(0.5, 0.2)
+    assert execution.affordable_shares(1005.0, 1.0) == 900
+    assert execution.affordable_shares(1005.0, 1.0, cheap) == 1000
+    snap = _snap(cash=1005.0, prices={"600001": 1.0}, fee_rule=cheap)
+    plan = plan_round(["600001"], {}, 2000.0, snap)
+    assert plan.trades[0].qty == 1000
 
 
 # ── 四、怎么卖、卖不掉怎么办 ──

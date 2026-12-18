@@ -6,6 +6,7 @@ import json
 
 from src.quality_pool import config, execution
 from src.quality_pool.signal import SignalPlan
+from src.trade_fees import DEFAULT_STOCK_FEE, FeeRule
 
 
 def is_current(signal, day):
@@ -48,7 +49,8 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
     return signal
 
 
-def advice(signal, strategy, today, *, dismissed):
+def advice(signal, strategy, today, *, dismissed,
+           fee_rule: FeeRule = DEFAULT_STOCK_FEE):
     if not signal:
         return [], "等待交易日更新"
     if signal["date"] != today.isoformat():
@@ -81,11 +83,11 @@ def advice(signal, strategy, today, *, dismissed):
             qty = min(qty, execution.closeable_qty(count, position.get("avail_count", 0)))
         else:
             headroom = max(0, budget - invested + sale_value)
-            qty = min(qty, execution.affordable_shares(min(available, headroom), price)) // 100 * 100
+            qty = min(qty, execution.affordable_shares(min(available, headroom), price, fee_rule)) // 100 * 100
         if qty <= 0:
             continue
         amount = round(qty * price, 2)
-        fee = execution.commission(amount)
+        fee = execution.commission(amount, fee_rule)
         if side == "sell":
             if available + amount < fee:
                 return [], "策略现金不足以扣除卖出费用"

@@ -11,6 +11,7 @@ from typing import Any
 
 from data_provider.codes import FUND_FEE_PREFIXES, canonical_stock_code, is_a_stock_code
 from src import portfolio_config
+from src.trade_fees import rule_from_trade_fees
 from src.portfolio_config import HOLDING_AREA
 from src.portfolio_ledger._custody import (
     CustodyBalances,
@@ -157,17 +158,13 @@ def holding_kind(code: str) -> str:
 
 def _trade_fee(rules: dict[str, Any], code: str, side: str, qty: int | float, price: float) -> dict[str, float]:
     kind = holding_kind(code)
-    rule = rules.get(kind)
+    rule = rule_from_trade_fees(rules, kind)
     if rule is None:
         return {}
     amount = Decimal(str(qty)) * Decimal(str(price))
-    commission = max(
-        Decimal(str(rule["min_commission"])),
-        amount * Decimal(str(rule["commission_per_10000"])) / 10000,
-    )
     stamp_rate = rules.get("stock_sell_stamp_duty_per_10000", 0) if kind == "stock" and side == "sell" else 0
     stamp_duty = amount * Decimal(str(stamp_rate)) / 10000
-    commission = _round_cents(commission)
+    commission = rule.commission(amount)
     stamp_duty = _round_cents(stamp_duty)
     return {"fee": float(commission + stamp_duty), "commission": float(commission), "stamp_duty": float(stamp_duty)}
 

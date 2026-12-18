@@ -462,3 +462,16 @@ def test_signal_publication_and_first_fill_do_not_lose_each_other(account):
     assert remaining["qty"] == 500
     assert len(ledger.snapshot().events) == 5
     assert strategy(account)["positions"][0]["count"] == 400
+
+
+def test_strategy_exposes_cross_section_metrics_and_warnings(account):
+    rows = [
+        RotationRow("510300", "沪深300", "国内权益", 2, 2, 0.004, True, 1, 0.15, -0.03),
+        RotationRow("513100", "纳指100", "海外权益", 2, 2, -0.001, False, 0, 0.40, -0.01),
+    ]
+    publish("2025-01-07", rows, {"510300": 2, "513100": 2}, {"realtime_missing": 0}, path=account)
+    cross = strategy(account)["cross_section"]
+    assert [(item["code"], item["score"], item["r2"], item["ret5"], item["warnings"]) for item in cross] == [
+        ("510300", 0.004, 0.15, -0.03, ["走法杂乱(低R²)", "近端转弱"]),
+        ("513100", -0.001, 0.40, -0.01, []),
+    ]

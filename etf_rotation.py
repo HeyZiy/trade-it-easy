@@ -50,9 +50,24 @@ def _fmt_score(row) -> str:
     return f"{row.score:+.4f}" if row.score == row.score else "—"
 
 
+def _fmt_r2(row) -> str:
+    r2 = getattr(row, "r2", float("nan"))
+    return f"{r2:.2f}" if isinstance(r2, (int, float)) and r2 == r2 else "—"
+
+
+def _fmt_ret5(row) -> str:
+    ret5 = getattr(row, "ret5", float("nan"))
+    return f"{ret5:+.1%}" if isinstance(ret5, (int, float)) and ret5 == ret5 else "—"
+
+
 def _status_text(row) -> str:
+    from src.etf.rotation import TARGET_COUNT, risk_warnings
+
     if row.eligible:
-        return "✅ 合格候选"
+        base = (f"✅ 第{row.rank}名" if 0 < row.rank <= TARGET_COUNT
+                else f"✅ 合格(第{row.rank})" if row.rank > 0 else "✅ 合格候选")
+        warnings = risk_warnings(row)
+        return f"{base} · ⚠️ {'、'.join(warnings)}" if warnings else base
     if row.score != row.score:
         return "数据不足/价格非法"
     return "不合格"
@@ -60,11 +75,13 @@ def _status_text(row) -> str:
 
 def _cross_section_table(rows) -> List[str]:
     """当日截面表（合格候选在前、按名次；不合格按分数降序）。"""
-    lines = ["| 标的 | 类别 | 评分 | 状态 |",
-             "| --- | --- | ---: | --- |"]
+    lines = ["| 标的 | 类别 | 20日斜率 | R² | 近5日 | 状态与提示 |",
+             "| --- | --- | ---: | ---: | ---: | --- |"]
     for row in rows:
-        lines.append(f"| {row.name}({row.code}) | {row.group} | "
-                     f"{_fmt_score(row)} | {_status_text(row)} |")
+        lines.append(
+            f"| {row.name}({row.code}) | {row.group} | "
+            f"{_fmt_score(row)} | {_fmt_r2(row)} | {_fmt_ret5(row)} | {_status_text(row)} |"
+        )
     return lines
 
 

@@ -6,7 +6,15 @@ import math
 from dataclasses import asdict
 
 from data_provider.security_names import security_name
-from src.etf.rotation import ACCOUNT, TARGET_COUNT, RotationRow, plan_rotation, top_targets
+from src.etf.rotation import (
+    ACCOUNT,
+    TARGET_COUNT,
+    RotationRow,
+    plan_rotation,
+    risk_warnings,
+    top_targets,
+)
+from src.trade_fees import DEFAULT_ETF_FEE, FeeRule
 
 RULESET = "four-window-top2"
 
@@ -49,7 +57,43 @@ def _no_order_status(targets, positions, rebalance) -> str:
     return "可用资金不足一手，请分配现金或调整目标比例"
 
 
-def advice(signal, strategy, today, *, account_revision, dismissed) -> tuple[list[dict], str]:
+def _row_from_fact(fact: dict) -> RotationRow:
+    normalized = dict(fact)
+    for field in ("score", "r2", "ret5"):
+        if normalized.get(field) is None and field in normalized:
+            normalized[field] = math.nan
+    return RotationRow(**normalized, name=security_name(fact["code"]))
+
+
+def _finite_or_none(value) -> float | None:
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def cross_section_rows(signal, today) -> list[dict]:
+    """返回当日有效截面的数值指标与异常标注，供看板展示。"""
+    if (not signal or signal.get("date") != today.isoformat()
+            or signal.get("ruleset") != RULESET or signal.get("issues")):
+        return []
+    result = []
+    for fact in signal.get("rows", []):
+        row = _row_from_fact(fact)
+        result.append({
+            "code": row.code,
+            "name": row.name,
+            "group": row.group,
+            "price": _finite_or_none(row.price),
+            "score": _finite_or_none(row.score),
+            "r2": _finite_or_none(row.r2),
+            "ret5": _finite_or_none(row.ret5),
+            "eligible": bool(row.eligible),
+            "rank": int(row.rank or 0),
+            "warnings": list(risk_warnings(row)),
+        })
+    return result
+
+
+def advice(signal, strategy, today, *, account_revision, dismissed,
+           fee_rule: FeeRule = DEFAULT_ETF_FEE) -> tuple[list[dict], str]:
     """返回建议及空列表的具体原因；信号跨日失效，成交后按最新持仓重算。"""
     if not signal:
         return [], "等待交易日更新"
@@ -65,13 +109,13 @@ def advice(signal, strategy, today, *, account_revision, dismissed) -> tuple[lis
 
     prices = signal["prices"]
     positions = {row["code"]: {**row, "account": ACCOUNT} for row in strategy["positions"]}
-    rows = [RotationRow(**{**row, "name": security_name(row["code"])}) for row in signal["rows"]]
+    rows = [_row_from_fact(row) for row in signal["rows"]]
     if any(code not in prices for code in positions) or any(
             row.code not in prices or row.price != prices[row.code] for row in top_targets(rows)):
         return [], "持仓或候选价格缺失，等待更新"
     rebalance = signal.get("rebalance")
     plan = plan_rotation(rows, list(positions.values()), prices, strategy["cash"],
-                         budget=budget, rebalance=rebalance)
+                         budget=budget, rebalance=rebalance, fee_rule=fee_rule)
     if plan["issue"]:
         return [], plan["issue"]
     if any(order.shares > positions[order.code]["avail_count"] for order in plan["sells"]):
@@ -113,13 +157,15 @@ def _planned_shares(rows, held, orders) -> dict[str, int]:
     return shares
 
 
-def on_event(signal, event, strategy, today, *, account_revision, dismissed) -> dict | None:
+def on_event(signal, event, strategy, today, *, account_revision, dismissed,
+             fee_rule: FeeRule = DEFAULT_ETF_FEE) -> dict | None:
     """首笔匹配成交固定组合份额；完成后不因价格或现金变化继续配平。"""
     if (not signal or event.get("date") != signal["date"] or event["side"] not in {"buy", "sell"}
             or event.get("strategy") != "rotation"):
         return signal
     planned, _ = advice(signal, strategy, today,
-                        account_revision=account_revision, dismissed=dismissed)
+                        account_revision=account_revision, dismissed=dismissed,
+                        fee_rule=fee_rule)
     code = event["code"]
     side = event["side"]
     if not any(item["side"] == side and item["code"] == code for item in planned):

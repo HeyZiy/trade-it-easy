@@ -248,6 +248,9 @@ th .text-button:hover { background: none; color: var(--green); }
 .signal-label.sell { color: #896833; }
 .signal-dismiss { margin-top: 8px; padding: 0; font-size: 11px; }
 .allocation-table .cash-note { color: #896833; }
+.allocation-table .risk-note, .allocation-table .is-warn { color: #a04423; font-weight: 600; }
+.rotation-cross-section { margin-top: 14px; }
+.rotation-cross-section summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
 .core-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .allocation-product-row { background: #f8faf8; }
 .allocation-table .allocation-product-row > td { padding: 7px 10px; vertical-align: middle; border-bottom-color: #e5ede6; }
@@ -268,7 +271,7 @@ th .text-button:hover { background: none; color: var(--green); }
   .allocation-table th,.allocation-table td { padding: 12px 6px; }
   .allocation-table td:nth-last-child(2) { min-width: 0; }
   .core-allocation-table :is(th,td):nth-child(n+2):nth-child(-n+5),
-  .rotation-allocation-table :is(th,td):nth-child(n+2):nth-child(-n+4) { display: none; }
+  .rotation-allocation-table :is(th,td):nth-child(n+2):nth-child(-n+7) { display: none; }
   .allocation-table .position-actions { flex-direction: column; align-items: flex-start; gap: 8px; }
   .allocation-mobile-values { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 4px; }
   .allocation-table .allocation-product-row > td { padding: 6px; }

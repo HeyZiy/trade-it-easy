@@ -19,8 +19,7 @@ SCORE_CLOSES = 253       # 上一交易日及之前253根收盘
 SCORE_SKIP_RECENT = 21   # 跳过最近21个交易日，计分窗口跨231个交易日
 
 # ── 三、买卖与预算 ──
-FEE_COMMISSION = 0.00025             # 比例佣金（资金检查用；台账本身不记费用）
-MIN_COMMISSION = 5.0                 # 最低佣金（资金检查用）
+# 佣金费率与最低佣金统一从账户 trade_fees 读取（src.trade_fees）。
 SLIPPAGE_SPREAD = 0.002              # 价差参数，买/卖各一半（资金检查用）
 LIMIT_PAD = 0.001                    # 元，涨跌停价比较容差
 

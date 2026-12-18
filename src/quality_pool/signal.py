@@ -13,6 +13,7 @@ import pandas as pd
 import src.trading_calendar as trading_calendar
 from data_provider.security_names import names_for
 from src.quality_pool import config, execution, feeds, screener
+from src.trade_fees import DEFAULT_STOCK_FEE, FeeRule
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,7 @@ def build_snapshot(
     *,
     account_facts: dict,
     feed: QualityFeed | None = None,
+    fee_rule: FeeRule = DEFAULT_STOCK_FEE,
 ) -> execution.ExecSnapshot:
     """Assemble execution-time holdings, budget, prices, trading status, and price limits."""
     active_feed = feed or DefaultQualityFeed()
@@ -160,6 +162,7 @@ def build_snapshot(
         st=st,
         limits=limits,
         unavailable=unavailable,
+        fee_rule=fee_rule,
     )
 
 
