@@ -2,6 +2,8 @@ import { esc, quoteTime, accountRequest } from './ui-core.js';
 
 import { accountName, isoDay } from './dashboard-format.js';
 
+import { API } from './endpoints.js';
+
 import { createAccountActions } from './account-actions.js';
 
 import { createEntryDialog } from './entry-dialog.js';
@@ -102,7 +104,7 @@ function render() {
 }
 
 async function fetchOverview() {
-  const response = await fetch('/api/overview', {cache:'no-store'});
+  const response = await fetch(API.overview, {cache:'no-store'});
   if (!response.ok) throw Error('页面暂时无法更新，请重试。');
   return response.json();
 }
@@ -150,7 +152,7 @@ async function loadMissingFundNames() {
   if (!codes.length) return;
   codes.forEach(code => requestedFundNames.add(code));
   try {
-    const {names} = await accountRequest('/api/etf/fund/names', {codes});
+    const {names} = await accountRequest(API.etf.fundNames, {codes});
     const current = data.accounts[0].fund_names;
     const updated = Object.keys(names).filter(code => current?.[code] === null);
     if (updated.length) {
@@ -169,7 +171,7 @@ async function loadMissingSecurityNames() {
   if (!codes.length) return;
   codes.forEach(code => requestedSecurityNames.add(code));
   try {
-    const {names} = await accountRequest('/api/etf/security/names', {codes});
+    const {names} = await accountRequest(API.etf.securityNames, {codes});
     if (Object.keys(names).length) {
       await reloadAccount({deferWhileRefreshing:true});
     } else {

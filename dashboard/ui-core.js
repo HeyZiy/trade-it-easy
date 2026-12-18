@@ -1,3 +1,5 @@
+import { API } from './endpoints.js';
+
 const missing = value => value === null || value === undefined || (typeof value === 'number' && !Number.isFinite(value));
 
 export const esc = value => String(value ?? '—').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -21,7 +23,7 @@ export async function accountRequest(path, payload) {
     });
     result = await response.json();
   } catch { throw Error('连接中断，请重试。'); }
-  if (!response.ok) throw Error(result.error || (path === '/api/etf/refresh' ? '估值暂时无法更新，请稍后重试。' : '保存失败，请重试。'));
+  if (!response.ok) throw Error(result.error || (path === API.etf.refresh ? '估值暂时无法更新，请稍后重试。' : '保存失败，请重试。'));
   return result;
 }
 

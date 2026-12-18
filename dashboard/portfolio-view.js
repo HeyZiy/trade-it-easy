@@ -1,5 +1,7 @@
 import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { number, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
 
@@ -418,7 +420,7 @@ export function createPortfolioView({
       rows.filter(row=>row.holding_only).map(bar).join('')].join('');
     return `<section class="section strategy-panel" aria-labelledby="strategy-allocation-title">
       <div class="section-heading"><h2 id="strategy-allocation-title">策略配比</h2>
-        <div class="allocation-actions"><button type="button" data-cash-rebalance class="text-button">现金再平衡</button>${account.can_record ? '<a href="/settings/budgets" class="text-button">编辑目标占比</a>' : ''}<a class="text-button" href="/api/etf/export">导出配置与持仓</a><a class="text-button" href="https://github.com/HeyZiy/trade-it-easy/blob/main/docs/ALLOCATION.md" rel="noopener" target="_blank">口径说明 ↗</a></div>
+        <div class="allocation-actions"><button type="button" data-cash-rebalance class="text-button">现金再平衡</button>${account.can_record ? '<a href="/settings/budgets" class="text-button">编辑目标占比</a>' : ''}<a class="text-button" href="${API.etf.export}">导出配置与持仓</a><a class="text-button" href="https://github.com/HeyZiy/trade-it-easy/blob/main/docs/ALLOCATION.md" rel="noopener" target="_blank">口径说明 ↗</a></div>
       </div><div class="strategy-allocation-rows">${bars}</div></section>`;
   }
 

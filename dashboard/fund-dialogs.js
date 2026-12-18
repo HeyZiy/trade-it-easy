@@ -1,5 +1,7 @@
 import { esc, finite, accountRequest, sortTh, nextSort, sortRows } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { money, SIDES, acceptsFunds, fundShares, shanghaiToday, dcaSourceLabel } from './dashboard-format.js';
 
 import { custodyName, renderCustodySelect } from './trading-accounts.js';
@@ -73,7 +75,7 @@ export function createFundDialogs({
     hint.hidden = !hint.textContent;
     if (hint.textContent || !/^\d{6}$/.test(code)) return;
     try {
-      const {names} = await accountRequest('/api/etf/fund/names', {codes: [code]});
+      const {names} = await accountRequest(API.etf.fundNames, {codes: [code]});
       if (dialog.open && dialog.dataset.session === session && input.value === code) {
         hint.textContent = names[code] || '';
         hint.hidden = !hint.textContent;
@@ -118,7 +120,7 @@ export function createFundDialogs({
     const payload = {request_id: crypto.randomUUID(), revision: account.revision};
     dialog.dataset.preview = payload.request_id;
     if (deleting) {
-      accountRequest('/api/etf/event/preview-delete-subscription', {revision: account.revision, event_id: order.id}).then(() => {
+      accountRequest(API.etf.eventPreviewDeleteSubscription, {revision: account.revision, event_id: order.id}).then(() => {
         if (dialog.dataset.preview === payload.request_id) save.disabled = false;
       }).catch(failure => {
         if (dialog.dataset.preview !== payload.request_id) return;
@@ -140,7 +142,7 @@ export function createFundDialogs({
       error.hidden = true;
       try {
         if (!saved) {
-          await accountRequest(deleting ? '/api/etf/event/delete-subscription' : '/api/etf/event', payload);
+          await accountRequest(deleting ? API.etf.eventDeleteSubscription : API.etf.event, payload);
           saved = true;
           if (!deleting) {
             fundVoidReceipt = {view: view.id, side, message: `${product} · ${type}已撤销。已释放 ${amount}。`};
@@ -194,7 +196,7 @@ export function createFundDialogs({
     const checkSchedule = async () => {
       const mySeq = ++seq;
       try {
-        const data = await accountRequest('/api/etf/event/preview', {
+        const data = await accountRequest(API.etf.eventPreview, {
           revision: account.revision,
           event_id: credited?.id || null,
           payload: {
@@ -237,7 +239,7 @@ export function createFundDialogs({
             expected_cash_date: input.value || null,
           };
           if (credited) payload.event_id = credited.id;
-          await accountRequest(credited ? '/api/etf/event/edit' : '/api/etf/event', payload);
+          await accountRequest(credited ? API.etf.eventEdit : API.etf.event, payload);
           saved = true;
         }
         await reloadAccount();
@@ -625,7 +627,7 @@ export function createFundDialogs({
       const mySeq = ++seq;
       const run = async () => {
         try {
-          const data = await accountRequest('/api/etf/event/preview', {
+          const data = await accountRequest(API.etf.eventPreview, {
             revision: account.revision,
             event_id: edit?.id || null,
             payload: buildDraftPayload(),
@@ -673,7 +675,7 @@ export function createFundDialogs({
       const active = () => dialog.open && dialog.dataset.session === session && !saving && !saved;
       const quoteRequestId = requestId;
       help.textContent = '正在查询赎回净值；也可直接填写平台实际到账金额。';
-      void accountRequest('/api/etf/fund/nav', {redemption_id: receipt.id}).then(result => {
+      void accountRequest(API.etf.fundNav, {redemption_id: receipt.id}).then(result => {
         if (!active()) return;
         help.textContent = `净值日 ${result.date} · 赎回费率 ${receipt.redemption_rate}% · 预计回款 ${money(result.estimated_amount)} 元。请按平台实收核对，可修改。`;
         if (requestId === quoteRequestId && !field('amount').value && result.estimated_amount > 0) {
@@ -691,7 +693,7 @@ export function createFundDialogs({
       error.hidden = true;
       fetchNav.disabled = true;
       try {
-        const result = await accountRequest('/api/etf/fund/nav', {code: targetCode, date: targetDate});
+        const result = await accountRequest(API.etf.fundNav, {code: targetCode, date: targetDate});
         if (!saving && !saved && dialog.open && dialog.dataset.session === session && field('code').value === targetCode && field('nav_date').value === targetDate) {
           field('nav').value = result.nav;
           fetchedNavKey = navKey();
@@ -728,7 +730,7 @@ export function createFundDialogs({
           if (confirming && !field('nav').value) {
             options.open = true;
             if (!navDay.value || navDay.value > edit.date) return showError('净值日不能晚于份额确认日。');
-            const quote = await accountRequest('/api/etf/fund/nav', {code: edit.code, date: navDay.value});
+            const quote = await accountRequest(API.etf.fundNav, {code: edit.code, date: navDay.value});
             field('nav').value = quote.nav;
             fetchedNavKey = navKey();
           }
@@ -776,7 +778,7 @@ export function createFundDialogs({
             if (edit?.code === payload.code && fee) payload.subscription_fee = fee;
           }
           if (installment) {
-            await accountRequest('/api/etf/dca/record', {
+            await accountRequest(API.etf.dcaRecord, {
               ...payload,
               id: installment.plan.id,
               due_date: installment.row.due_date,
@@ -784,7 +786,7 @@ export function createFundDialogs({
               plan_account: installment.plan.trading_account ?? null,
             });
           } else {
-            await accountRequest(edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+            await accountRequest(edit ? API.etf.eventEdit : API.etf.event, payload);
           }
           saved = true;
         }
@@ -891,12 +893,12 @@ export function createFundDialogs({
       plansBox.querySelectorAll('[data-dca-toggle]').forEach(button => button.onclick = () => {
         const plan = plans.find(row => row.id === button.dataset.dcaToggle);
         if (!plan) return;
-        changePlan('/api/etf/dca/save', {...plan, enabled: !plan.enabled},
+        changePlan(API.etf.dcaSave, {...plan, enabled: !plan.enabled},
           plan.enabled ? '定投计划已停用' : '定投计划已启用', {keepOpen: true});
       });
       plansBox.querySelectorAll('[data-dca-delete]').forEach(button => button.onclick = () => {
         if (window.confirm('删除这个定投计划？删除后将无法从定投管理查看或补记该计划的期次。已有申购仍保留在流水里。')) {
-          changePlan('/api/etf/dca/delete', {id: button.dataset.dcaDelete}, '定投计划已删除', {keepOpen: true});
+          changePlan(API.etf.dcaDelete, {id: button.dataset.dcaDelete}, '定投计划已删除', {keepOpen: true});
         }
       });
       const historyButtons = [...plansBox.querySelectorAll('[data-dca-history]')];
@@ -994,7 +996,7 @@ export function createFundDialogs({
       if (!anchorSelect.disabled) payload.anchor = Number(anchorSelect.value);
       if (editing) payload.id = editing.id;
       if (account.trading_accounts) payload.trading_account = planAccount.value;
-      changePlan('/api/etf/dca/save', payload, editing ? '定投计划已保存' : '定投计划已添加');
+      changePlan(API.etf.dcaSave, payload, editing ? '定投计划已保存' : '定投计划已添加');
     };
     fillAnchors();
     renderPlans();
@@ -1102,7 +1104,7 @@ export function createFundDialogs({
       }
       const mySeq = ++seq;
       try {
-        const result = await accountRequest('/api/etf/fund/sell-date-preview', {
+        const result = await accountRequest(API.etf.fundSellDatePreview, {
           buy_date: buyDate,
           target_days: targetDays,
           confirm_lag: confirmLag,
@@ -1147,7 +1149,7 @@ export function createFundDialogs({
         editBtn.disabled = true;
         error.hidden = true;
         try {
-          const context = await accountRequest('/api/etf/event/context', {
+          const context = await accountRequest(API.etf.eventContext, {
             revision: account.revision,
             event_id: editBtn.dataset.lotEdit,
           });
@@ -1224,7 +1226,7 @@ export function createFundDialogs({
         if (field('target_fee_rate').value !== '') {
           payload.target_fee_rate = Number(field('target_fee_rate').value);
         }
-        await accountRequest('/api/etf/sell-reminders/save', payload);
+        await accountRequest(API.etf.sellRemindersSave, payload);
         await reloadAccount();
         dialog.close();
         document.querySelector('#status').textContent = `${fundName || targetCode} · 已保存预约卖出提醒（${payload.remind_date}）`;

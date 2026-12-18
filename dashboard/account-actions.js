@@ -1,6 +1,8 @@
 import { openHistory } from './history-editor.js';
 import { esc, finite, accountRequest } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { number, money, isFundTrade, ASSET_NAMES, shanghaiToday, valuationLabel } from './dashboard-format.js';
 
 export function createAccountActions({
@@ -60,7 +62,7 @@ export function createAccountActions({
     const openLedger=(id,opts={})=>openHistory(account,[...currentStrategies(),account.holding_area].filter(Boolean),reloadAccount,id,ledgerTools,opts);
     const edit=document.querySelector('#history-edit'), rebuild=document.querySelector('#history-rebuild');
     if (edit) edit.onclick=()=>openLedger().catch(error=>{document.querySelector('#status').textContent=error.message;});
-    if (rebuild) rebuild.onclick=()=>withGuard(rebuild,()=>accountRequest('/api/etf/history/rebuild',{}));
+    if (rebuild) rebuild.onclick=()=>withGuard(rebuild,()=>accountRequest(API.etf.historyRebuild,{}));
     if (view.id === 'etf') bindReconciliation(account);
     bindActionMenus();
     const strategy = view.account_id==='etf' ? view.id : 'holding_area';
@@ -81,7 +83,7 @@ export function createAccountActions({
           button.disabled=false;
           return await openLedger(event.linked_buy || event.id);
         }
-        const context=await accountRequest('/api/etf/event/context',{revision:account.revision,event_id:button.dataset.editEvent});
+        const context=await accountRequest(API.etf.eventContext,{revision:account.revision,event_id:button.dataset.editEvent});
         const before={...account,...context};
         if (button.hasAttribute('data-undo-credit')) {
           openRedemptionSchedule(before, before.fund_redeem_receivables[context.event.pending_id], context.event);
@@ -147,7 +149,7 @@ export function createAccountActions({
     document.querySelectorAll('[data-reminder-delete]').forEach(button => button.onclick = () => {
       const rem = findReminder(button.dataset.reminderDelete);
       if (!rem) return;
-      withGuard(button, () => accountRequest('/api/etf/sell-reminders/delete', {id: rem.id}));
+      withGuard(button, () => accountRequest(API.etf.sellRemindersDelete, {id: rem.id}));
     });
     document.querySelectorAll('[data-open-cash]').forEach(button=>button.onclick=()=>openCashAllocation(account));
     document.querySelectorAll('[data-cash-rebalance]').forEach(button=>button.onclick=()=>openCashAllocation(account,{rebalance:true}));
@@ -156,7 +158,7 @@ export function createAccountActions({
       const target = view.suggestions[Number(button.dataset.dismiss)];
       if (button.dataset.armed) {
         delete button.dataset.armed;
-        withGuard(button, () => accountRequest('/api/etf/dismiss', {revision:account.revision, id:target.id}));
+        withGuard(button, () => accountRequest(API.etf.dismiss, {revision:account.revision, id:target.id}));
       } else {
         // 两步确认：第一次点击进入待确认态，5 秒不点即自动复原。
         button.dataset.armed = '1';
@@ -197,7 +199,7 @@ export function createAccountActions({
       saving = true; save.disabled = true; field.disabled = true; error.hidden = true;
       try {
         if (!saved) {
-          await accountRequest('/api/etf/asset/classify', {revision:account.config_revision, kind, code, asset_class:field.value});
+          await accountRequest(API.etf.assetClassify, {revision:account.config_revision, kind, code, asset_class:field.value});
           saved = true;
         }
         await reloadAccount();
@@ -262,7 +264,7 @@ export function createAccountActions({
       if(planning || saved)return;
       planning=true;rebalanceButton.disabled=true;button.disabled=true;error.hidden=true;
       try {
-        const plan=await accountRequest('/api/etf/cash/rebalance',{revision:account.revision});
+        const plan=await accountRequest(API.etf.cashRebalance,{revision:account.revision,config_revision:account.config_revision});
         if(!dialog.open || dialog.dataset.request!==dialogRequest)return;
         for(const input of inputs) input.value=plan.cash_allocations[input.name].toFixed(2);
         update();
@@ -295,7 +297,7 @@ export function createAccountActions({
       const payload={request_id:requestId,revision:account.revision,date:day,side:'cash_assign',cash_allocations};
       if(options.edit) {payload.date=dateField.value;payload.event_id=options.edit.id;}
       try {
-        if(!saved) {await accountRequest(options.edit?'/api/etf/event/edit':'/api/etf/event',payload);saved=true;}
+        if(!saved) {await accountRequest(options.edit?API.etf.eventEdit:API.etf.event,payload);saved=true;}
         await reloadAccount();dialog.close();
         showEntryReceipt(options.edit?.id || requestId, !!options.edit);
       } catch (failure) {

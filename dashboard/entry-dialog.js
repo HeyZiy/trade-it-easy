@@ -1,5 +1,7 @@
 import { esc, finite, accountRequest } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { number, money, fundShares, acceptsFunds, shanghaiToday } from './dashboard-format.js';
 
 import { renderCustodySelect } from './trading-accounts.js';
@@ -239,7 +241,7 @@ export function createEntryDialog({
         const refPrice = ['buy', 'sell'].includes(side) && !options.edit && field('code').value === suggestion?.code && side === suggestion?.side
           ? suggestion?.price : null;
         try {
-          const data = await accountRequest('/api/etf/event/preview', {
+          const data = await accountRequest(API.etf.eventPreview, {
             revision: account.revision,
             event_id: options.edit?.id || null,
             reference_price: finite(refPrice) ? Number(refPrice) : null,
@@ -344,7 +346,7 @@ export function createEntryDialog({
       }
       refresh.onclick = finish;
       try {
-        await accountRequest(options.edit ? '/api/etf/event/edit' : '/api/etf/event', payload);
+        await accountRequest(options.edit ? API.etf.eventEdit : API.etf.event, payload);
       } catch (failure) {
         saving = false; fields.disabled = false;
         error.textContent = failure.message; error.hidden = false; save.disabled = false; next.disabled = false;

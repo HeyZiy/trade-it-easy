@@ -1,4 +1,5 @@
 import { esc, accountRequest, sortTh, nextSort, sortRows } from './ui-core.js';
+import { API } from './endpoints.js';
 import { money, fundShares, dcaSourceLabel } from './dashboard-format.js';
 import { custodyName } from './trading-accounts.js';
 
@@ -92,7 +93,7 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
       error.hidden=true;
       try {
         if (edit) {
-          const context=await accountRequest('/api/etf/event/context',{revision:account.revision,event_id:target.id});
+          const context=await accountRequest(API.etf.eventContext,{revision:account.revision,event_id:target.id});
           openFundTrade({...account,...context},context.event.side,context.event.code,context.event.strategy || 'core',context.event);
         } else openFundVoid(account,account,{...target,subscription_date:order.row.date},'delete-subscription');
       } catch (failure) {

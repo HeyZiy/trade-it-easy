@@ -1,6 +1,7 @@
 import { esc, accountRequest, requestJson } from './ui-core.js';
+import { API } from './endpoints.js';
+import { STRATEGY_LABELS } from './dashboard-format.js';
 
-const LABELS = { rotation: '跨资产动量', quality: '质量动量' };
 const STATUS_TEXT = {
   idle: '未启动',
   running: '运行中',
@@ -23,7 +24,7 @@ export function createStrategyJobs({ onCompleted } = {}) {
     const section = container();
     if (!section) return;
     section.hidden = false;
-    section.innerHTML = Object.entries(LABELS).map(([key, label]) => {
+    section.innerHTML = Object.entries(STRATEGY_LABELS).map(([key, label]) => {
       const job = jobs[key] || {};
       const running = job.status === 'running';
       const status = job.status || 'idle';
@@ -39,12 +40,12 @@ export function createStrategyJobs({ onCompleted } = {}) {
   }
 
   async function run(key, button) {
-    const label = LABELS[key];
+    const label = STRATEGY_LABELS[key];
     if (!window.confirm(`确认启动${label}？会更新投资账户建议、生成报告并推送通知。`)) return;
     button.disabled = true;
     notice = '';
     try {
-      await accountRequest(`/api/strategies/${key}/run`, {});
+      await accountRequest(API.strategies.run(key), {});
       await refresh();
     } catch (error) {
       notice = error.message;
@@ -57,11 +58,11 @@ export function createStrategyJobs({ onCompleted } = {}) {
     loading = true;
     const previous = jobs;
     try {
-      const data = await requestJson('/api/strategies/jobs', { cache: 'no-store' }, '暂时无法读取策略任务状态。');
+      const data = await requestJson(API.strategies.jobs, { cache: 'no-store' }, '暂时无法读取策略任务状态。');
       jobs = data.jobs || {};
       ready = true;
       notice = '';
-      const completed = Object.keys(LABELS).some(key =>
+      const completed = Object.keys(STRATEGY_LABELS).some(key =>
         previous[key]?.status === 'running' && jobs[key]?.status && jobs[key].status !== 'running');
       render();
       clearTimeout(timer);

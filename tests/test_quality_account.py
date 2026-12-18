@@ -216,7 +216,7 @@ def test_concurrent_account_change_rejects_plan_without_overwriting_user_event(a
 
 def test_quality_cannot_spend_other_strategies_cash_and_budget_changes_preserve_ownership(account):
     before = PortfolioLedger(account).valuation().to_dict()
-    with pytest.raises(ValueError, match="该策略现金不足"):
+    with pytest.raises(ValueError, match="质量动量现金不足"):
         event(account, "buy", code="600001", qty=1300, price=10, fee=0)
     portfolio_config.set_budgets(account, {"core": 0.83, "rotation": 0.07, "quality": 0.1})
     assert PortfolioLedger(account).valuation().cash_by_strategy == before["cash_by_strategy"]

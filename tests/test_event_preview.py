@@ -13,6 +13,7 @@ import dashboard
 from src import portfolio_config
 from src.portfolio_ledger import (
     CUSTODY_TEMPLATE,
+    EditEvent,
     EventPreviewQuery,
     FixedClock,
     PortfolioLedger,
@@ -336,3 +337,84 @@ def test_edit_preview_pre_custody_event_after_holding_transfer(tmp_path):
     assert buy_preview["valid"] is True
     assert buy_preview["custody"]["selected"] == "unlocated"
     assert buy_preview["custody"]["selected_cash"] == 4000.0
+
+
+def test_preview_and_submit_report_the_same_validation_issue(preview_ledger):
+    rev = preview_ledger.snapshot().revision
+    cases = [
+        ({"side": "buy", "strategy": "core", "code": "588000", "qty": 50, "price": 2, "date": DAY}, "qty"),
+        ({"side": "buy", "strategy": "core", "code": "588000", "qty": 30000, "price": 2, "date": DAY}, "price"),
+        ({"side": "sell", "strategy": "core", "code": "600519", "qty": 300, "price": 100, "date": DAY}, "qty"),
+        ({"side": "assign", "from_strategy": "core", "strategy": "core", "code": "600519", "qty": 100, "date": DAY}, "strategy"),
+        ({"side": "withdraw", "strategy": "core", "amount": 60000, "date": DAY}, "amount"),
+    ]
+    for payload, field in cases:
+        preview = preview_ledger.preview(EventPreviewQuery(payload=payload, revision=rev))
+        assert preview["valid"] is False, payload
+        assert preview["validation_field"] == field, payload
+        with pytest.raises(ValueError) as rejected:
+            preview_ledger.apply(RecordEvent(dict(payload), request_id=str(uuid4()), revision=rev))
+        assert str(rejected.value) == preview["validation_error"], payload
+    assert preview_ledger.snapshot().revision == rev
+
+
+def test_preview_and_submit_agree_on_ledger_placement_rules(preview_ledger, tmp_path):
+    buy = {"side": "buy", "strategy": "core", "code": "588000", "qty": 100, "price": 2, "date": DAY}
+    empty = PortfolioLedger.initialize(
+        tmp_path / "empty" / "etf_account.json",
+        asof="2025-01-04",
+        adapters=build_production_adapters(
+            tmp_path / "empty" / "etf_account.json",
+            clock=FixedClock(date.fromisoformat(DAY)),
+            calendar=WeekdayCalendar(),
+        ),
+    )
+    first = empty.preview(EventPreviewQuery(payload=buy, revision=empty.snapshot().revision))
+    assert first["valid"] is False and first["validation_error"] == "请先登记入金"
+    with pytest.raises(ValueError, match="请先登记入金"):
+        empty.apply(RecordEvent(dict(buy), request_id=str(uuid4()), revision=empty.snapshot().revision))
+
+    rev = preview_ledger.snapshot().revision
+    preview_ledger.apply(
+        RecordEvent(dict(date=DAY, side="deposit", strategy="core", amount=1000), request_id=str(uuid4()), revision=rev)
+    )
+    rev = preview_ledger.snapshot().revision
+    backdated = {**buy, "date": "2025-01-03"}
+    late = preview_ledger.preview(EventPreviewQuery(payload=backdated, revision=rev))
+    assert late["valid"] is False
+    assert late["validation_field"] == "date"
+    assert late["validation_error"] == "发生日期不能早于上笔流水"
+    with pytest.raises(ValueError, match="发生日期不能早于上笔流水"):
+        preview_ledger.apply(RecordEvent(dict(backdated), request_id=str(uuid4()), revision=rev))
+
+
+def test_preview_fee_matches_recorded_trade_fee(preview_ledger):
+    rev = preview_ledger.snapshot().revision
+    payload = {"side": "sell", "strategy": "core", "code": "600519", "qty": 100, "price": 100, "date": DAY}
+    preview = preview_ledger.preview(EventPreviewQuery(payload=payload, revision=rev))
+    assert preview["valid"] is True
+    event = preview_ledger.apply(RecordEvent(dict(payload), request_id=str(uuid4()), revision=rev))
+    assert event["fee"] == preview["fee"] == 10.0
+    assert event["commission"] == preview["commission"]
+    assert event["stamp_duty"] == preview["stamp_duty"]
+
+
+def test_edit_preview_fee_matches_replayed_correction(preview_ledger):
+    rev = preview_ledger.snapshot().revision
+    buy = preview_ledger.apply(
+        RecordEvent(
+            dict(date=DAY, side="buy", strategy="core", code="588000", qty=1000, price=2.0, fee=0.0),
+            request_id=str(uuid4()),
+            revision=rev,
+        )
+    )
+    correction = dict(date=DAY, side="buy", strategy="core", code="588000", qty=1000, price=2.0)
+    preview = preview_ledger.preview(
+        EventPreviewQuery(payload=correction, event_id=buy["id"], revision=preview_ledger.snapshot().revision)
+    )
+    assert preview["valid"] is True
+    assert preview["fee"] == 0.2
+    corrected = preview_ledger.apply(
+        EditEvent(buy["id"], correction, request_id=str(uuid4()), revision=preview_ledger.snapshot().revision)
+    )
+    assert corrected["fee"] == preview["fee"]

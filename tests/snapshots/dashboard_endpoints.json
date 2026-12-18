@@ -1,0 +1,428 @@
+{
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/settings/bond/*",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/settings(?:/(?:budgets|fees|accounts|core|rotation|history))?/?",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/research/timing(?:/[0-9]{6})?",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/research/rotation",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/research/rotation/",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/research/rotation/(?:rotation\\.css|(?:history|holdings|candles|time)\\.js)",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/assets/.+\\.(?:js|css|svg)",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/favicon\\.(?:svg|ico)",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/overview",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/strategies/jobs",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/etf/config",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/etf/export",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/research/timing(?:/.*)?",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/report/(.*)",
+      "kind": "action"
+    },
+    {
+      "method": "GET",
+      "path": "/report/(.*)",
+      "kind": "action"
+    },
+    {
+      "method": "POST",
+      "path": "/api/research/timing",
+      "kind": "action"
+    },
+    {
+      "method": "POST",
+      "path": "/api/strategies/([a-z]+)/run",
+      "kind": "action"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/refresh",
+      "kind": "action"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/history/preview",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/history/review",
+      "kind": "write",
+      "limit": 1048576,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/history/save",
+      "kind": "write",
+      "limit": 1048576,
+      "wrap": "result",
+      "rebuild": "always"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/history/rebuild",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": "dirty"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/dismiss",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/budgets",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event/edit",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": "dirty"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event/delete-subscription",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": "dirty"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event/preview-delete-subscription",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event/context",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/event/preview",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/fund/nav",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/cash/rebalance",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/fund/names",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/security/names",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/config",
+      "kind": "write",
+      "limit": 1048576,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/asset/classify",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/dca/save",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/dca/delete",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/dca/record",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": "dirty"
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/fund/sell-date-preview",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "result",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/sell-reminders/save",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/etf/sell-reminders/delete",
+      "kind": "write",
+      "limit": 16384,
+      "wrap": "ok",
+      "rebuild": null
+    }
+  ],
+  "write_request_fields": {
+    "/api/etf/history/preview": [],
+    "/api/etf/history/review": [],
+    "/api/etf/history/save": [],
+    "/api/etf/history/rebuild": [],
+    "/api/etf/event": [],
+    "/api/etf/dismiss": [
+      "id",
+      "revision"
+    ],
+    "/api/etf/budgets": [
+      "revision"
+    ],
+    "/api/etf/event/edit": [
+      "event_id"
+    ],
+    "/api/etf/event/delete-subscription": [
+      "event_id",
+      "request_id",
+      "revision"
+    ],
+    "/api/etf/event/preview-delete-subscription": [
+      "event_id",
+      "revision"
+    ],
+    "/api/etf/event/context": [
+      "event_id",
+      "revision"
+    ],
+    "/api/etf/event/preview": [
+      "payload",
+      "event_id",
+      "revision",
+      "reference_price",
+      "actual_cash"
+    ],
+    "/api/etf/fund/nav": [
+      "code",
+      "date",
+      "redemption_id"
+    ],
+    "/api/etf/cash/rebalance": [
+      "revision",
+      "config_revision"
+    ],
+    "/api/etf/fund/names": [
+      "codes"
+    ],
+    "/api/etf/security/names": [
+      "codes"
+    ],
+    "/api/etf/config": [
+      "config",
+      "revision"
+    ],
+    "/api/etf/asset/classify": [
+      "kind",
+      "code",
+      "asset_class"
+    ],
+    "/api/etf/dca/save": [],
+    "/api/etf/dca/delete": [],
+    "/api/etf/dca/record": [],
+    "/api/etf/fund/sell-date-preview": [
+      "target_days",
+      "confirm_lag",
+      "buy_date",
+      "confirm_date"
+    ],
+    "/api/etf/sell-reminders/save": [],
+    "/api/etf/sell-reminders/delete": []
+  },
+  "read_responses": {
+    "/api/overview": {
+      "status": 200,
+      "fields": [
+        "accounts",
+        "generated_at",
+        "reports",
+        "strategies"
+      ]
+    },
+    "/api/strategies/jobs": {
+      "status": 200,
+      "fields": [
+        "jobs"
+      ]
+    },
+    "/api/etf/config": {
+      "status": 200,
+      "fields": [
+        "config",
+        "fund_names",
+        "history",
+        "names",
+        "revision",
+        "strategy_names",
+        "trading_accounts_template"
+      ]
+    },
+    "/api/research/timing": {
+      "status": 200,
+      "fields": [
+        "reports"
+      ]
+    },
+    "/api/overview/*": {
+      "account": [
+        "error",
+        "holding_area",
+        "id",
+        "name",
+        "positions",
+        "trades"
+      ],
+      "strategy": [
+        "accepts_funds",
+        "account_id",
+        "allocation_groups",
+        "budget",
+        "budget_pct",
+        "buying_power",
+        "history",
+        "holding_only",
+        "id",
+        "invested",
+        "kind",
+        "name",
+        "performance",
+        "positions",
+        "status",
+        "suggestions",
+        "trades"
+      ]
+    },
+    "/api/report/{name}": 404
+  }
+}

@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from src.json_store import locked as _json_locked, save as _json_save
-from src.portfolio_ledger._ports import ConfigSnapshot
 
 FILENAME = "etf_account.json"
 DEFAULT_PATH = Path("data") / FILENAME
@@ -18,6 +17,7 @@ PLANS_FILENAME = "fund_plans.json"
 REMINDERS_FILENAME = "fund_sell_reminders.json"
 REDEMPTION_ORDERS = frozenset({"fund_redeem_pending", "fund_redeem_void", "fund_redeem_reschedule"})
 _TRANSIENT_KEYS = frozenset({"targets", "budgets", "_config", "_config_revision"})
+SIGNAL_KEYS = ("rotation_signal", "quality_signal", "quality_state")
 
 
 def plans_path_for(ledger_path: Path | str) -> Path:
@@ -118,30 +118,30 @@ def _counted(event: dict[str, Any], asof: str | None, include_transfers: bool) -
 
 def ledger_revision(
     state: dict[str, Any],
-    config_snap: ConfigSnapshot | None = None,
     *,
     asof: str | None = None,
     include_transfers: bool = False,
 ) -> str:
-    """Compute the SHA-256 fingerprint of ledger state and optional Portfolio Config snapshot."""
+    """账本修订号：只覆盖只追加的流水事实，不含配置与策略信号。
+
+    配置修订号由 ``portfolio_config.revision`` 负责，策略信号由 :func:`signal_revision`
+    负责。三者的乐观锁互不干扰，改目标配比或提交一次建议都不会让记账弹窗失效。
+    """
     facts: dict[str, Any] = {
         "schema_version": 3,
         "events": [e for e in state["events"] if _counted(e, asof, include_transfers)],
     }
-    if asof is None:
-        if state.get("subscription_deletions"):
-            facts["subscription_deletions"] = [row["id"] for row in state["subscription_deletions"]]
-        if config_snap is not None:
-            config = config_snap.config
-            facts["budgets"] = config["budgets"]
-            facts["targets"] = {r["code"]: r["weight"] for r in config["core"]}
-            facts["configuration"] = config_snap.revision
-        else:
-            facts["budgets"] = {}
-            facts["targets"] = {}
-        for key in ("quality_signal", "quality_state", "rotation_signal"):
-            if key in state:
-                facts[key] = state[key]
+    if asof is None and state.get("subscription_deletions"):
+        facts["subscription_deletions"] = [row["id"] for row in state["subscription_deletions"]]
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def signal_revision(state: dict[str, Any]) -> str:
+    """策略信号修订号：只覆盖账户内保存的建议与质量池状态。"""
+    facts: dict[str, Any] = {
+        "schema_version": 3,
+        "signals": {key: state[key] for key in SIGNAL_KEYS if state.get(key) is not None},
+    }
     return hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

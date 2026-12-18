@@ -1,5 +1,7 @@
 import { esc, accountRequest } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 import { valuationLabel } from './dashboard-format.js';
 
 export const refreshInProgress = state => state?.running || state?.funds?.running;
@@ -84,7 +86,7 @@ export function createQuoteRefresh({currentAccount, activeView, reloadAccount}) 
   async function refreshQuotes() {
     quoteRequestPending = true; quoteError = ''; updateQuoteControls();
     try {
-      await accountRequest('/api/etf/refresh', {});
+      await accountRequest(API.etf.refresh, {});
       await reloadAccount();
       scheduleQuotePoll();
     } catch (error) {

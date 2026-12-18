@@ -80,7 +80,7 @@ def test_two_platforms_reconcile_through_confirmation_and_refund(ledger_obj):
     assert post(ledger_obj, "fund_buy", code="000001", qty=200, amount=200)["trading_account"] == "platform2"
     with pytest.raises(ValueError, match="实际交易账户"):
         post(ledger_obj, "fund_redeem", code="000001", qty=1, amount=1)
-    with pytest.raises(ValueError, match="份额超过所选"):
+    with pytest.raises(ValueError, match="可用份额"):
         post(ledger_obj, "fund_redeem", code="000001", qty=101, amount=101, trading_account="platform1")
     post(ledger_obj, "fund_redeem", code="000001", qty=10, amount=10, trading_account="platform2")
     post(ledger_obj, "assign", code="000001", qty=10, kind="fund", from_strategy="core", trading_account="platform2", strategy="holding_area")

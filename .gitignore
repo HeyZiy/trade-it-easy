@@ -83,6 +83,9 @@ CLAUDE.md
 # 行情源证券简称缓存
 data/security_names.sqlite3*
 
+# 看板端点契约快照随代码发布
+!tests/snapshots/dashboard_endpoints.json
+
 # 生效配置与修改历史不随代码发布
 data/etf_config.json*
 data/etf_config.history/

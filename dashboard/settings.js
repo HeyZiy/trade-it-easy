@@ -1,5 +1,7 @@
 import { esc, finite, quoteTime, accountRequest } from './ui-core.js';
 
+import { API } from './endpoints.js';
+
 const key=location.pathname.split('/')[2] || 'budgets';
 const activeLink=document.querySelector(`[data-settings="${key}"]`);
 const name=activeLink.textContent;
@@ -27,7 +29,7 @@ async function loadSettings(message='') {
   error.hidden=true;
   statusLine.textContent=message || '正在读取配置…';
   try {
-    const response=await fetch('/api/etf/config',{cache:'no-store'});
+    const response=await fetch(API.etf.config,{cache:'no-store'});
     const result=await response.json();
     if (!response.ok) throw Error(result.error || '配置读取失败');
     editSection(result);
@@ -141,7 +143,7 @@ function editSection(result) {
     if (names[code] || requestedNames.has(product)) return;
     requestedNames.add(product);
     try {
-      const path=kind==='fund' ? '/api/etf/fund/names' : '/api/etf/security/names';
+      const path=kind==='fund' ? API.etf.fundNames : API.etf.securityNames;
       const found=await accountRequest(path,{codes:[code]});
       Object.assign(names,found.names);
       if (input.isConnected) {
@@ -434,7 +436,7 @@ function editSection(result) {
     statusLine.textContent='正在保存…';
     error.hidden=true;
     try {
-      await accountRequest('/api/etf/config',{revision:result.revision,config:editedConfig()});
+      await accountRequest(API.etf.config,{revision:result.revision,config:editedConfig()});
     } catch (failure) {
       error.textContent=failure.message;
       error.hidden=false;

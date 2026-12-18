@@ -350,7 +350,7 @@ def record_due_in_state(
             view = replay_snapshot(state, run_iso, config=config, catalog=catalog)
             dca_meta = {"plan_id": plan["id"], "due_date": run_iso, "attempt": 0, "manual": False, "manual_id": None}
             event = make_event(payload, req_id, run_iso, view, today=today, config=config, dca=dca_meta)
-            rev = ledger_revision(state, config_snap)
+            rev = ledger_revision(state)
             patch = signal_lifecycle.on_event(state, view, event, today, config=config, ledger_revision=rev)
             if patch:
                 state.update(patch)
