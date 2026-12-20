@@ -19,7 +19,7 @@ export function createAccountActions({
 
   document.addEventListener('click', event => {
     const order = event.target.closest('[data-open-fund-order]');
-    if (order) openFundOrders(order.dataset.openFundOrder);
+    if (order) openFundOrders(order.dataset.openFundOrder, {code: order.dataset.openFundOrderCode || '', trigger: order});
     if (!event.target.closest('.action-menu')) closeActionMenus();
   });
 

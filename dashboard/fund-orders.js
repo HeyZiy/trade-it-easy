@@ -104,10 +104,29 @@ export function createFundOrders({currentAccount, fundDisplayName, openFundTrade
     update();
   }
 
-  function open(orderId) {
+  let opener = '';
+  function openerSelector(target) {
+    if (!target || !(target instanceof HTMLElement)) return '';
+    if (target.id) return `#${CSS.escape(target.id)}`;
+    if (target.dataset.openFundOrderCode) return `[data-open-fund-order-code="${CSS.escape(target.dataset.openFundOrderCode)}"]`;
+    if (target.hasAttribute('data-open-fund-order')) return `[data-open-fund-order="${CSS.escape(target.dataset.openFundOrder)}"]`;
+    return '';
+  }
+  function restoreFocus() {
+    const selector = opener;
+    opener = '';
+    if (!selector) return;
+    const match = document.querySelector(selector);
+    const target = match && match.getClientRects().length ? match : document.querySelector('#tabs [aria-selected="true"]');
+    target?.focus({preventScroll: true});
+  }
+
+  function open(orderId, {code = '', trigger = null} = {}) {
     selectedId=orderId;
-    Object.assign(filters,{code:'',status:orderId?'all':'active',sort:{key:'date',dir:-1}});
+    opener = openerSelector(trigger || document.activeElement);
+    Object.assign(filters,{code,status:orderId || code ? 'all' : 'active',sort:{key:'date',dir:-1}});
     const dialog=document.querySelector('#fund-orders-dialog');
+    dialog.onclose=restoreFocus;
     document.querySelector('#fund-orders-close').onclick=()=>dialog.close();
     render();
     if (!dialog.open) dialog.showModal();

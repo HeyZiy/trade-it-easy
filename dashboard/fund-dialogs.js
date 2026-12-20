@@ -152,7 +152,8 @@ export function createFundDialogs({
         dialog.close();
         if (deleting) {
           document.querySelector('#status').textContent = `${product} · 申购已删除`;
-          document.querySelector('#account-records')?.focus({preventScroll: true});
+          const target = document.querySelector('#fund-orders-dialog[open] #fund-orders-status') || document.querySelector('#tabs [aria-selected="true"]');
+          target?.focus({preventScroll: true});
         } else document.querySelector('#fund-void-receipt')?.focus();
       } catch (failure) {
         error.textContent = saved ? `已${action}，账户刷新失败。请点击「刷新账户」核对。` : failure.message;
@@ -924,7 +925,7 @@ export function createFundDialogs({
         const detail = [row.code !== plan.code ? row.code : '', dcaSourceLabel(row.source),
           row.date && row.date !== row.due_date ? `记账 ${row.date}` : '',
           row.possible_manual ? '有手动申购待核对' : '', row.reason].filter(Boolean).join(' · ');
-        return `<tr><td>${esc(row.due_date)}</td><td class="num">${money(row.amount)}</td><td>${esc(status)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${row.order_id ? `<button type="button" class="text-button" data-dca-order="${esc(row.order_id)}">查看申购</button> ` : ''}${action ? `<button type="button" class="text-button" data-dca-due="${esc(row.due_date)}">${action}</button>` : ''}</td></tr>`;
+        return `<tr><td>${esc(row.due_date)}</td><td class="num">${money(row.amount)}</td><td>${esc(status)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${row.order_id ? `<button type="button" class="text-button" data-dca-order="${esc(row.order_id)}">订单</button> ` : ''}${action ? `<button type="button" class="text-button" data-dca-due="${esc(row.due_date)}">${action}</button>` : ''}</td></tr>`;
       }).join('');
       installmentsBox.innerHTML = `<div class="section-heading"><h3 id="dca-installments-title">${esc(fundDisplayName(plan.code) || plan.code)} · 每期记录</h3><span class="subtle">最近 ${esc(account.dca.history_days)} 天</span></div>
         ${rows ? `<div class="table-wrap dca-history-table"><table><thead><tr>${sortTh('扣款日', 'date', installmentSort)}${sortTh('金额 / 元', 'amount', installmentSort, true)}<th scope="col">记账状态</th><th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="subtle">这段时间暂无到期记录。</p>'}`;

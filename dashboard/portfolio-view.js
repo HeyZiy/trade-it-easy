@@ -50,7 +50,7 @@ export function createPortfolioView({
       <button type="button" id="manual-entry" class="primary-button">＋ 记一笔</button>
       <button type="button" id="account-records-link" class="secondary-button" aria-controls="account-records" aria-expanded="${expanded}">${expanded ? '收起流水' : '查看流水'}</button>
       ${view.id === 'etf' ? '<button type="button" class="secondary-button" data-holding-filter="" aria-controls="account-holdings">查看持仓</button>' : ''}
-      <button type="button" class="secondary-button" data-open-fund-order="">基金申购</button>
+      <button type="button" id="fund-orders-open" class="secondary-button" data-open-fund-order="">场外订单</button>
       ${view.id === 'etf' ? '<button type="button" id="dca-settings" class="text-button">定投计划</button>' : ''}
       ${cashMenu.length ? menu(cashMenu) : ''}
       <button type="button" id="position-transfer" class="text-button">持仓划转</button>
@@ -110,7 +110,8 @@ export function createPortfolioView({
     const action = (side, label) => `<button type="button" class="text-button" data-fund-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>${label}</button>`;
     const remind = held ? `<button type="button" class="text-button" data-fund-remind="${esc(code)}" data-strategy="${esc(strategy)}"${accAttr}>预约卖出</button>` : '';
     const dca = strategy ? `<button type="button" class="text-button" data-fund-dca="${esc(code)}" data-strategy="${esc(strategy)}">定投</button>` : '';
-    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${remind}${dca}${recordLink(code,'fund')}</div>`;
+    const orders = `<button type="button" class="text-button" data-open-fund-order="" data-open-fund-order-code="${esc(code)}">订单</button>`;
+    return `<div class="position-actions">${action('fund_buy','申购')}${held ? action('fund_redeem','赎回') : ''}${remind}${dca}${orders}${recordLink(code,'fund')}</div>`;
   }
 
   function fundHoldingHint(code, strategy='', accountId='') {
@@ -210,7 +211,7 @@ export function createPortfolioView({
         const strategy = owners.length === 1 ? owners[0].strategy : '';
         const ownership = holdingOwnership(product.code, owners, product.kind) + assetClassButton(product.source, product.kind);
         const moves = slices.map(row => `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${custody.indexOf(row)}">划转</button>`).join('');
-        const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">查看申购</button>`).join('');
+        const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">订单</button>`).join('');
         const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy, id) : positionActions(product.code, strategy);
         const mark = product.kind === 'fund' ? (product.qty ? fundMark(product.source) : '—') : quotePrice(product.source);
         const holdingHint = product.kind === 'fund' && product.qty ? fundHoldingHint(product.code, '', id) : '';

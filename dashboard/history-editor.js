@@ -15,9 +15,9 @@ export async function openHistory(account, owners, reload, focusId, tools, {filt
   for (const [key,value] of Object.entries(account.trading_accounts?.accounts || {})) platforms[key]=value.name;
   const strategies = Object.fromEntries(owners.map(o=>[o.id,o.name]));
   dialog.innerHTML = `<form>
-    <div class="section-heading"><h2 id="history-title">历史流水</h2><button type="button" class="text-button" data-close>取消</button></div>
+    <div class="section-heading"><h2 id="history-title">更正场内流水</h2><button type="button" class="text-button" data-close>取消</button></div>
     <div class="history-work">
-      <p>可更正场内买卖和出入金。筛选按原流水匹配，预览包含全部改动。场外申赎请在原订单中处理。</p>
+      <p>仅含场内买卖与出入金。筛选按原流水匹配，预览包含全部改动；场外申赎请在「场外订单」中处理。</p>
       <details class="history-search" ${matchMedia('(min-width: 700px)').matches?'open':''}>
         <summary>筛选与排序</summary>
         <div class="ledger-fields">${tools.filterFields(rows,filters)}

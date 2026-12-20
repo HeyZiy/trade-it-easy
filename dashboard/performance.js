@@ -25,7 +25,7 @@ export function chartSection(account) {
     <div class="section-heading"><div><h2 id="chart-title">${esc(accountName(account))} · 收盘收益</h2></div>
       <div class="range-buttons" role="group" aria-label="收益曲线时间范围" ${!hasHistory ? 'hidden' : ''}>${[['30','近30天'],['90','近90天'],['all','全部']].map(([value,label]) => `<button type="button" data-range="${value}" class="${chartRange === value ? 'active' : ''}" aria-pressed="${chartRange === value}">${label}</button>`).join('')}</div></div>
     ${account?.id === 'etf' && account.can_record ? `<div class="history-tools">
-      <button class="text-button" id="history-edit">历史流水</button>
+      <button class="text-button" id="history-edit">更正场内流水</button>
       <button class="text-button" id="history-rebuild" ${account.history_job?.running ? 'disabled' : ''}>重算收益</button>
       <span role="status">${esc(account.history_job?.message || '')}</span>
       ${account.history_gaps?.length ? `<details><summary>${account.history_gaps.length} 个收盘日待修复</summary>

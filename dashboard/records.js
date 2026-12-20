@@ -55,7 +55,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
     return `<section id="account-records" class="section" aria-labelledby="account-records-title" tabindex="-1" ${ledger.expanded ? '' : 'hidden'}>
       <div class="section-heading"><h2 id="account-records-title">账户流水</h2>
         <div class="allocation-actions">
-          <button type="button" id="batch-records" class="text-button">批量编辑</button>
+          <button type="button" id="batch-records" class="text-button">更正场内流水</button>
           <button type="button" id="export-records" class="text-button">导出 CSV</button>
           <button type="button" id="close-records" class="text-button">收起流水</button>
         </div>
@@ -152,12 +152,14 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
         detail+=' · '+custodyName(account,row.trading_account);
         if (row.to_account) detail+=' → '+custodyName(account,row.to_account);
       }
-      const orderId = row.side === 'fund_confirm' ? row.pending_id : row.side === 'fund_void' ? row.voided_pending_id
-        : row.kind === 'pending' ? row.order_id : ['fund_pending','fund_buy'].includes(row.side) ? row.id : '';
+      const orderId = row.side === 'fund_void' ? row.voided_pending_id : row.kind === 'pending' ? row.order_id : '';
+      const voidedPending = row.side === 'fund_pending' && !row.confirmation && !account.fund_pending?.[row.id];
+      const orderLink = orderId || (voidedPending ? row.id : '');
       const immutable = ['fund_redeem_pending','fund_redeem_confirm','fund_redeem_void','fund_redeem_reschedule'].includes(row.side)
         || (row.side === 'fund_redeem' && row.pending_id && !row.receipt_only);
-      const action = orderId ? `<button type="button" class="text-button" data-open-fund-order="${esc(orderId)}">查看申购</button>`
-        : !immutable ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}">${row.receipt_only ? '更正实收' : '修改'}</button>${row.scheduled ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}" data-undo-credit>尚未到账</button>` : ''}` : '';
+      const editId = row.confirmation?.id || row.id;
+      const action = orderLink ? `<button type="button" class="text-button" data-open-fund-order="${esc(orderLink)}">订单</button>`
+        : !immutable ? `<button type="button" class="text-button" data-edit-event="${esc(editId)}">修改</button>${row.scheduled ? `<button type="button" class="text-button" data-edit-event="${esc(row.id)}" data-undo-credit>尚未到账</button>` : ''}` : '';
       const label = recordLabel(row);
       const recordPrice = recordAmount(row);
       const nav = row.side === 'fund_redeem_confirm' ? `<small>净值 ${esc(row.nav)} · ${esc(row.nav_date)} · 金额为计算净回款</small>`
@@ -207,9 +209,15 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       results.innerHTML = recordTable(display.all ? filtered : filtered.slice(0,20), display.sort);
     }
     controls.oninput = updateResults;
-    section.querySelector('#batch-records').onclick=()=>openLedger(null,{
-      filters:{...display.filters}, sort:display.sort
-    }).catch(error=>{document.querySelector('#status').textContent=error.message;});
+    section.querySelector('#batch-records').onclick=()=>{
+      if (display.filters?.channel==='fund') {
+        document.querySelector('#status').textContent='场外申赎不改历史流水，请从持仓行「订单」或顶栏「场外订单」处理。';
+        return;
+      }
+      openLedger(null,{
+        filters:{...display.filters}, sort:display.sort
+      }).catch(error=>{document.querySelector('#status').textContent=error.message;});
+    };
     document.querySelectorAll('[data-record-code]').forEach(button=>button.onclick=()=>{
       const lookup={code:button.dataset.recordCode,channel:button.dataset.recordChannel};
       for (const field of fields) field.value=lookup[field.name] || '';
