@@ -1,5 +1,4 @@
 'use strict';
-if(location.protocol==='file:')document.getElementById('workbench').removeAttribute('href');
 const d=rotationHistory, el=id=>document.getElementById(id), dates=d.dates;
 const entries=d.segments.map(([code,a,b,ret],id)=>({code,a,b,ret,id})), byCode=new Map();
 for(const e of entries){if(!byCode.has(e.code))byCode.set(e.code,[]);byCode.get(e.code).push(e)}

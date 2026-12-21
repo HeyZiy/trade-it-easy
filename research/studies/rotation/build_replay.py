@@ -115,7 +115,7 @@ def build_snapshot(directory):
 
 def main():
     snapshot = build_snapshot(ROOT / "research/data/etf_daily_ad/etf_daily")
-    output = ROOT / "dashboard/rotation/history.js"
+    output = Path(__file__).resolve().parent / "replay/history.js"
     with TemporaryDirectory(dir=output.parent) as temp:
         staged = Path(temp) / output.name
         with staged.open("w", encoding="utf-8", newline="\n") as stream:

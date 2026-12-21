@@ -100,7 +100,11 @@ export function createAccountActions({
     }
     document.querySelectorAll('[data-edit-event]').forEach(button=>button.onclick=()=>editRecordEvent(button));
     bindRecords(view, editRecordEvent, openLedger);
-    document.querySelectorAll('[data-position-side]').forEach(button => button.onclick = () => openEntry(account, {side:button.dataset.positionSide,code:button.dataset.code}, button.dataset.strategy));
+    document.querySelectorAll('[data-position-side]').forEach(button => button.onclick = () => {
+      const {positionSide, code, strategy} = button.dataset;
+      const tradingAccount = button.closest('tr[data-account]')?.dataset.account;
+      openEntry(account, {side:positionSide, code}, strategy, {tradingAccount});
+    });
     for (const button of document.querySelectorAll('[data-holding-transfer]')) {
       const {code, kind, strategy} = button.dataset;
       button.onclick = () => openEntry(account, {side:'assign', code, kind}, strategy);
@@ -162,8 +166,10 @@ export function createAccountActions({
       } else {
         // 两步确认：第一次点击进入待确认态，5 秒不点即自动复原。
         button.dataset.armed = '1';
-        button.textContent = '确认忽略？';
-        button.setAttribute('aria-label', `忽略${target.name || target.code}的${target.side==='sell' ? '减持' : '增持'}建议，再次点击确认`);
+        const wholeRound = view.id==='rotation' && view.suggestions.length>1;
+        button.textContent = wholeRound ? `忽略全部 ${view.suggestions.length} 条？` : '确认忽略？';
+        button.setAttribute('aria-label', wholeRound ? '再次点击确认忽略本轮所有调仓建议'
+          : `忽略${target.name || target.code}的${target.side==='sell' ? '减持' : '增持'}建议，再次点击确认`);
         clearTimeout(button._armedTimer);
         button._armedTimer = setTimeout(() => {
           if (!button.isConnected) return;

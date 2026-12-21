@@ -72,6 +72,21 @@ const strategyJobs = createStrategyJobs({
   },
 });
 
+// 手机切换策略时固定导航位置，先读信号，再看任务和账户摘要。
+const compactScreen = window.matchMedia('(max-width: 680px)');
+function arrangeHeader() {
+  const tasks = document.querySelector('#strategy-actions');
+  const bar = document.querySelector('#status-bar');
+  const app = document.querySelector('#app');
+  if (compactScreen.matches && !app.hidden) {
+    if (tasks.parentElement !== app) document.querySelector('#rotation-brief').after(tasks, bar);
+  } else if (tasks.parentElement === app) {
+    app.before(tasks);
+    app.prepend(bar);
+  }
+}
+compactScreen.addEventListener('change', arrangeHeader);
+
 function render() {
   fundOrders.refresh();
   updateQuoteControls();
@@ -97,11 +112,23 @@ function render() {
   });
   document.querySelector('#account').setAttribute('aria-labelledby',`tab-${tabs[selected].id}`);
   const account = selected===0 ? data.accounts[0] : tabs[selected];
+  const brief = document.querySelector('#rotation-brief');
+  brief.hidden = account.id !== 'rotation';
+  brief.innerHTML = brief.hidden ? '' : portfolio.rotationBrief(account);
+  arrangeHeader();
   document.querySelector('#account').innerHTML = selected===0 ? portfolio.summaryPage() : portfolio.fundedStrategyPage(account);
   bindPerformance(account, data.reports);
   bindAccountActions(account);
   portfolio.bindSort(account, bindAccountActions);
 }
+
+document.querySelector('#rotation-brief').onclick = event => {
+  const target = event.target.closest('button')?.getAttribute('aria-controls');
+  const row = target && document.getElementById(target);
+  if (!row) return;
+  row.focus({preventScroll:true});
+  row.scrollIntoView({block:'start'});
+};
 
 async function fetchOverview() {
   const response = await fetch(API.overview, {cache:'no-store'});

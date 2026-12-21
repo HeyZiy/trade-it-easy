@@ -19,7 +19,7 @@ factor\_analysis 提供可调用函数和聚宽代码生成器；具体股票池
 | ------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | quality\_momentum                                 | 质量池补仓与持有资格          | 常态 PE＋五因子为研究基准。[聚宽回测](studies/quality_momentum/quality_pool.md#聚宽回测) · [版本对照](studies/quality_momentum/STATUS.md) · [全池生命周期与选股](studies/quality_momentum/lifecycle.md) |
 | [etf](studies/etf/LOCAL_TREND_RESEARCH.md)        | 全 ETF 跨资产动量轮动（3 只等权） | 独立新研究，IM\_v1 首轮修订                                                                                                                          |
-| [rotation](studies/rotation/README.md)            | ETF 跨资产趋势轮动 | 动态池 E1（0.5%）· [Issue 台账](studies/rotation/STATUS.md) · [固定池归档](studies/rotation/legacy/README.md) |
+| [rotation](studies/rotation/)                     | ETF 跨资产趋势轮动 | 动态池 E1（0.5%）· [固定池离线回放](studies/rotation/replay/index.html) 可用浏览器直接打开，使用固定的 16 只基金，与账户标的池无关。[重建脚本](studies/rotation/build_replay.py) |
 | [timing](studies/timing/README.md)                | ETF长期配置的持有体验与择时      | 工作台逐标的报告与离线回测复现                                                                                                                            |
 | [market_breadth](studies/market_breadth/README.md) | A 股市场观察 · 行业广度 | 单周与滚动四周图表、上涨参与面偏窄后的风险对比 |
 

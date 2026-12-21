@@ -126,7 +126,14 @@ function editSection(result) {
     rate:form.elements.namedItem(`${kind}_commission`), minimum:form.elements.namedItem(`${kind}_min_commission`),
   }]));
   document.querySelector('#config-assets').replaceChildren();
-  document.querySelector('#config-pool').replaceChildren();
+  const poolTable=document.querySelector('#config-pool');
+  poolTable.replaceChildren();
+  // 保留配置顺序，只有表格展示时按资产类别分组。
+  const poolRows=[];
+  const activePoolRows=()=>poolRows.filter(row=>row.parentNode===poolTable);
+  const poolUndo=document.querySelector('#pool-undo');
+  const poolDeletions=document.querySelector('#pool-deletions');
+  poolUndo.replaceChildren();
   const percentInput=value=>+(value*100).toFixed(8);
   const assetsEditor=document.querySelector('#config-assets');
   const memberCodes=(row,kind)=>Array.from(row.querySelectorAll(`[data-member="${kind}"]`),input=>input.value.trim());
@@ -276,8 +283,15 @@ function editSection(result) {
     update();
     return row;
   }
+  const originalCodes=new Set((draft.rotation?.pool ?? []).map(member=>member.code));
+  const poolLabel=code=>[code,result.names[code]].filter(Boolean).join(' ');
+  function poolChanges(codes) {
+    const added=[...codes].filter(code=>!originalCodes.has(code) && /^[0-9]{6}$/.test(code));
+    const removed=[...originalCodes].filter(code=>!codes.has(code));
+    return {added,removed};
+  }
   function validatePool() {
-    const rows=[...document.querySelectorAll('#config-pool tr')];
+    const rows=activePoolRows();
     const counts=new Map();
     rows.forEach(row=>{
       const code=row.querySelector('[data-field=code]').value.trim();
@@ -289,21 +303,55 @@ function editSection(result) {
       codeField.setCustomValidity(!/^[0-9]{6}$/.test(code) ? '代码须为六位数字。' : counts.get(code)>1 ? '池内代码不能重复。' : '');
       const group=groupField.value.trim();
       groupField.setCustomValidity(!group ? '请填写资产类别。' : '');
-      row.querySelector('[data-name]').textContent=result.names[code] || '';
+      const label=poolLabel(code);
+      row.querySelector('[data-name]').textContent=result.names[code] || (code.length===6 ? '名称待查询' : '');
+      codeField.setAttribute('aria-label',`标的代码 ${label}`);
+      groupField.setAttribute('aria-label',`资产类别 ${label}`);
+      row.querySelector('[data-remove]').setAttribute('aria-label',`删除 ${label || '空行'}`);
     });
     document.querySelector('#config-pool-add').disabled=rows.length>=50;
+    poolDeletions.hidden=!poolUndo.childElementCount;
+    for (const undo of poolUndo.children) undo.disabled=rows.length>=50;
+    const {added,removed}=poolChanges(new Set(counts.keys()));
+    const pause=!rows.length && originalCodes.size>0;
+    const summary=document.querySelector('#pool-changes');
+    summary.hidden=!added.length && !removed.length;
+    summary.textContent=[
+      added.length && `新增 ${added.length} 只（${added.map(poolLabel).join('、')}）`,
+      removed.length && `移出 ${removed.length} 只（${removed.map(poolLabel).join('、')}）`,
+      pause ? '保存后暂停轮动建议，已有持仓不变。' : removed.length && '若移出的标的仍有持仓，下次运行将给出卖出建议。',
+    ].filter(Boolean).join('\n');
+    save.textContent=pause ? '保存并暂停轮动建议' : saveLabel;
   }
-  function addPoolRow(member={code:'',group:''}) {
+  function createPoolRow(member={code:'',group:''}) {
     const row=document.createElement('tr');
     row.innerHTML=`
       <td><input data-field="code" value="${esc(member.code)}" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required aria-label="标的代码"></td>
-      <td><input data-field="group" value="${esc(member.group)}" list="pool-groups" maxlength="8" required placeholder="如 国内权益" aria-label="资产类别"></td>
+      <td><label><span class="pool-group-label">资产类别</span><input data-field="group" value="${esc(member.group)}" list="pool-groups" maxlength="8" required placeholder="如 国内权益" aria-label="资产类别"></label></td>
       <td><small data-name></small></td>
       <td><button type="button" class="text-button" data-remove>删除</button></td>`;
     row.oninput=validatePool;
-    row.querySelector('[data-remove]').onclick=()=>{row.remove();validatePool();};
-    document.querySelector('#config-pool').append(row);
-    validatePool();
+    row.querySelector('[data-remove]').onclick=()=>{
+      const code=row.querySelector('[data-field=code]').value.trim();
+      const adjacent=row.nextElementSibling || row.previousElementSibling;
+      const slot=document.createComment('pool-row');
+      row.replaceWith(slot);
+      const undo=document.createElement('button');
+      undo.type='button';
+      undo.className='text-button';
+      undo.textContent='撤销删除 '+(code ? poolLabel(code) : '空行');
+      undo.onclick=()=>{
+        slot.replaceWith(row);
+        undo.remove();
+        validatePool();
+        row.querySelector('input').focus();
+      };
+      poolUndo.append(undo);
+      poolDeletions.open=poolUndo.childElementCount<=3;
+      validatePool();
+      (adjacent?.querySelector('input') || poolDeletions.querySelector('summary')).focus();
+    };
+    poolRows.push(row);
     return row;
   }
   const history=document.querySelector('#config-history');
@@ -352,9 +400,20 @@ function editSection(result) {
       row.querySelector('[data-field=label]').focus();
     };
   } else if (key==='rotation') {
-    (draft.rotation?.pool ?? []).forEach(addPoolRow);
+    const groups=new Map(Array.from(document.querySelector('#pool-groups').options,option=>[option.value,[]]));
+    for (const member of draft.rotation?.pool ?? []) {
+      const group=member.group.trim();
+      if (!groups.has(group)) groups.set(group,[]);
+      groups.get(group).push(createPoolRow(member));
+    }
+    for (const rows of groups.values()) poolTable.append(...rows);
     validatePool();
-    document.querySelector('#config-pool-add').onclick=()=>addPoolRow().querySelector('input').focus();
+    document.querySelector('#config-pool-add').onclick=()=>{
+      const row=createPoolRow();
+      poolTable.append(row);
+      validatePool();
+      row.querySelector('input').focus();
+    };
   } else if (key==='history') {
     const available=result.history.some(version=>version.revision!==result.revision);
     history.innerHTML=`<option value="">${available?'请选择要恢复的版本':'暂无可恢复的历史版本'}</option>`+result.history.map((version,index)=>`<option value="${index}" ${version.revision===result.revision?'disabled':''}>${esc(quoteTime(version.saved_at))}${version.revision===result.revision?' · 当前配置':''}</option>`).join('');
@@ -420,7 +479,7 @@ function editSection(result) {
       }
     }
     if (key==='rotation') {
-      const pool=Array.from(document.querySelectorAll('#config-pool tr'),row=>({
+      const pool=activePoolRows().map(row=>({
         code:row.querySelector('[data-field=code]').value.trim(),
         group:row.querySelector('[data-field=group]').value.trim(),
       }));
@@ -436,7 +495,19 @@ function editSection(result) {
     statusLine.textContent='正在保存…';
     error.hidden=true;
     try {
-      await accountRequest(API.etf.config,{revision:result.revision,config:editedConfig()});
+      const config=editedConfig();
+      if (key==='rotation') {
+        const pool=config.rotation?.pool ?? [];
+        const {removed}=poolChanges(new Set(pool.map(member=>member.code)));
+        if (removed.length && !window.confirm(pool.length
+          ? `确认移出 ${removed.length} 只标的？\n${removed.map(poolLabel).join('、')}\n若仍有持仓，下次运行将给出卖出建议。`
+          : '确认清空标的池并暂停跨资产动量建议？\n已有持仓不会自动卖出。')) {
+          fields.disabled=save.disabled=false;
+          statusLine.textContent='已取消保存，修改仍保留在本页。';
+          return;
+        }
+      }
+      await accountRequest(API.etf.config,{revision:result.revision,config});
     } catch (failure) {
       error.textContent=failure.message;
       error.hidden=false;

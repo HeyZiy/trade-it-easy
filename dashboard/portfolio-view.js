@@ -2,7 +2,7 @@ import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { API } from './endpoints.js';
 
-import { number, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
+import { number, price, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
 
 
@@ -100,8 +100,16 @@ export function createPortfolioView({
   }
 
   function positionActions(code, strategy, held=true, suggestion=null) {
-    const button = side => `<button type="button" class="text-button" ${suggestion?.side===side ? `data-fill="${suggestion.index}"` : `data-position-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"`}>${side==='buy' ? '买入' : '卖出'}</button>`;
-    return `<div class="position-actions">${button('buy')}${held ? button('sell') : ''}${held ? recordLink(code,'listed') : ''}</div>`;
+    const sides = held ? ['buy','sell'] : ['buy'];
+    const rotation = strategy==='rotation';
+    if (rotation && suggestion?.side==='sell') sides.reverse();
+    const buttons = sides.map(side => {
+      const matched = suggestion?.side===side;
+      const label = (rotation && matched ? '记' : '') + (side==='buy' ? '买入' : '卖出');
+      const attrs = matched ? `data-fill="${suggestion.index}"` : `data-position-side="${side}" data-code="${esc(code)}" data-strategy="${esc(strategy)}"`;
+      return `<button type="button" class="text-button" ${attrs} aria-label="${label} ${esc(code)}">${label}</button>`;
+    });
+    return `<div class="position-actions">${buttons.join('')}${held ? recordLink(code,'listed') : ''}</div>`;
   }
 
   function fundActions(code, held, strategy='', accountId='') {
@@ -212,13 +220,16 @@ export function createPortfolioView({
         const ownership = holdingOwnership(product.code, owners, product.kind) + assetClassButton(product.source, product.kind);
         const moves = slices.map(row => `<button type="button" class="text-button" data-custody-account="${esc(id)}" data-custody-row="${custody.indexOf(row)}">划转</button>`).join('');
         const links = (entry ? entry.orders : []).map(order => `<button type="button" class="text-button" data-open-fund-order="${esc(order.id)}">订单</button>`).join('');
-        const actions = product.kind === 'fund' ? fundActions(product.code, !!product.qty, strategy, id) : positionActions(product.code, strategy);
-        const mark = product.kind === 'fund' ? (product.qty ? fundMark(product.source) : '—') : quotePrice(product.source);
-        const holdingHint = product.kind === 'fund' && product.qty ? fundHoldingHint(product.code, '', id) : '';
-        const mobileCount = product.kind === 'fund' ? (product.qty ? ` · ${fundShares(product.qty)} 份` : '') : ` · ${number(product.qty)} 份`;
+        const fund = product.kind === 'fund';
+        const held = qty > 0;
+        const actions = fund ? fundActions(product.code, held, strategy, id) : positionActions(product.code, strategy, held);
+        const mark = fund ? (held ? fundMark(product.source) : '—') : quotePrice(product.source);
+        const holdingHint = fund && held ? fundHoldingHint(product.code, '', id) : '';
+        const shares = qty === null ? (entry ? '待确认' : '—') : (fund ? fundShares(qty) : number(qty));
+        const mobileCount = ` · ${shares}${qty === null ? '' : ' 份'}`;
         groupOf(id).push({
           name: product.name, account: id, qty, price: product.price, amount: value, ratio: share(value),
-          html: `<tr data-holding-kind="${product.kind}" data-asset-class="${product.asset_class || 'unknown'}" data-account="${esc(id)}" data-amount="${value === null ? '' : value}" data-ratio="${share(value) === null ? '' : share(value)}"><td>${esc(product.name)}<small>${esc(product.code)}<span class="holding-mobile-count">${mobileCount}</span></small>${holdingHint}${ownership}</td><td>${esc(custodyName(account, id))}</td><td class="num">${qty === null ? '—' : product.kind === 'fund' ? fundShares(qty) : number(qty)}</td><td class="num">${mark}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pendingAmount)}</td><td class="num">${ratio(value, account.equity)}</td><td>${actions}${moves}${links}</td></tr>`,
+          html: `<tr data-holding-kind="${product.kind}" data-asset-class="${product.asset_class || 'unknown'}" data-account="${esc(id)}" data-amount="${value === null ? '' : value}" data-ratio="${share(value) === null ? '' : share(value)}"><td>${esc(product.name)}<small>${esc(product.code)}<span class="holding-mobile-count">${mobileCount}</span></small>${holdingHint}${ownership}</td><td>${esc(custodyName(account, id))}</td><td class="num">${shares}</td><td class="num">${mark}</td><td class="num">${value === null ? '待估值' : money(value)}${pendingNote(pendingAmount)}</td><td class="num">${ratio(value, account.equity)}</td><td>${actions}${moves}${links}</td></tr>`,
         });
       }
     }
@@ -300,6 +311,23 @@ export function createPortfolioView({
       ${pending}${chartSection(strategy)}${canRecord ? recordSection(strategy) : ''}`;
   }
 
+  function rotationBrief(strategy) {
+    const suggestions = strategy.suggestions || [];
+    const date = strategy.signal_date ? `信号日期 ${esc(strategy.signal_date)}` : '';
+    const status = strategy.advice_status || (suggestions.length ? '' : '等待交易日更新');
+    const lines = suggestions.map((item,index) => {
+      const sell = item.side==='sell';
+      const code = item.name && item.name!==item.code ? `<small>${esc(item.code)}</small>` : '';
+      return `<button type="button" aria-controls="rotation-order-${index}">
+        <span class="signal-label ${sell ? 'sell' : 'buy'}">${sell ? '减持' : '增持'}</span>
+        <span>${esc(item.name || item.code)}${code}</span><b>约 ${number(item.qty)} 份</b>
+        <span aria-hidden="true">↓</span></button>`;
+    });
+    return `<div class="brief-heading"><h2>${suggestions.length} 条待核对</h2><span>${date}</span></div>
+      ${lines.join('')}
+      ${status ? `<p>${esc(status)}</p>` : ''}`;
+  }
+
   function rotationPositionTable(strategy) {
     const suggestions = strategy.suggestions || [];
     const crossSection = strategy.cross_section || [];
@@ -317,12 +345,14 @@ export function createPortfolioView({
     }).join('')}</tbody></table></div></details>` : '';
 
     const codes = [...new Set([...strategy.positions.map(row=>row.code),...suggestions.map(row=>row.code)])];
-    const status = `<p class="subtle">${esc(strategy.advice_status || '等待交易日更新')}${strategy.signal_date ? ` · 信号日期 ${esc(strategy.signal_date)}` : ''}</p>`;
+    const status = `<p class="subtle${strategy.id==='rotation' ? ' rotation-status' : ''}">${esc(strategy.advice_status || '等待交易日更新')}${strategy.signal_date ? ` · 信号日期 ${esc(strategy.signal_date)}` : ''}</p>`;
     if (!codes.length) return `${status}<div class="empty">暂无持仓与调仓信号</div>${crossSectionPanel}`;
     const rows = sortRows(codes.map(code=>{
       const position = strategy.positions.find(row=>row.code===code);
       const index = suggestions.findIndex(row=>row.code===code);
       const item = suggestions[index];
+      const rotation = strategy.id==='rotation';
+      const anchor = rotation && item ? ` id="rotation-order-${index}" tabindex="-1"` : '';
       const metric = metricsByCode.get(code);
       const warnings = metric?.warnings || [];
       const r2Warn = warnings.some(w => w.includes('R²'));
@@ -332,7 +362,11 @@ export function createPortfolioView({
       const signal = item
         ? `<strong class="signal-label ${item.side}">${item.side==='sell' ? '减持' : '增持'}约 ${number(item.qty)} 份</strong><small>${money(item.amount)} 元 · ${esc(item.reason)}</small>${item.cash_note ? `<small class="cash-note">${esc(item.cash_note)}</small>` : ''}${riskHtml}`
         : (rankHint || riskHtml ? `${rankHint ? `<small class="subtle">${esc(rankHint)}</small>` : ''}${riskHtml}` : '<span class="subtle">—</span>');
-      const quote = finite(position?.close) ? position.close : (finite(item?.price) ? item.price : null);
+      const quote = rotation && finite(item?.price) ? item.price : (position?.close ?? item?.price);
+      const reference = rotation && finite(quote) ? `<br>参考价 ${price(quote)} 元` : '';
+      const mobileHolding = position
+        ? `持有 ${number(position.count)} 份 · ${amount(position.market_value)}${finite(position.market_value) ? ' 元' : ''}`
+        : '未持仓';
       const mobileMetrics = metric ? `<br>斜率 ${fmtScore(metric.score)} · R² ${fmtR2(metric.r2)} · 近5日 ${fmtRet5(metric.ret5)}` : '';
       return {
         name: position?.name || item?.name || code,
@@ -342,10 +376,10 @@ export function createPortfolioView({
         score: finite(metric?.score) ? metric.score : null,
         r2: finite(metric?.r2) ? metric.r2 : null,
         ret5: finite(metric?.ret5) ? metric.ret5 : null,
-        html: `<tr${item ? ' class="allocation-attention"' : ''}><td>${esc(position?.name || item?.name || code)}<small>${esc(code)}</small><span class="allocation-mobile-values">持有 ${number(position?.count || 0)} 份 · ${money(position?.market_value || 0)} 元${mobileMetrics}</span></td><td class="num">${number(position?.count || 0)}</td><td class="num">${quotePrice(position ?? {close:item?.price})}</td><td class="num">${position ? amount(position.market_value) : '—'}</td><td class="num">${fmtScore(metric?.score)}</td><td class="num${r2Warn ? ' is-warn' : ''}">${fmtR2(metric?.r2)}</td><td class="num${ret5Warn ? ' is-warn' : ''}">${fmtRet5(metric?.ret5)}</td><td>${signal}</td><td>${positionActions(code,strategy.id,(position?.count || 0)>0,item ? {...item,index} : null)}${item ? `<button type="button" class="text-button signal-dismiss" data-dismiss="${index}">本轮忽略</button>` : ''}</td></tr>`,
+        html: `<tr${anchor}${item ? ' class="allocation-attention"' : ''}><td>${esc(position?.name || item?.name || code)}<small>${esc(code)}</small><span class="allocation-mobile-values">${mobileHolding}${reference}${mobileMetrics}</span></td><td class="num">${number(position?.count || 0)}</td><td class="num">${quotePrice({close:quote})}</td><td class="num">${position ? amount(position.market_value) : '—'}</td><td class="num">${fmtScore(metric?.score)}</td><td class="num${r2Warn ? ' is-warn' : ''}">${fmtR2(metric?.r2)}</td><td class="num${ret5Warn ? ' is-warn' : ''}">${fmtRet5(metric?.ret5)}</td><td>${signal}</td><td>${positionActions(code,strategy.id,(position?.count || 0)>0,item ? {...item,index} : null)}${item ? `<button type="button" class="text-button signal-dismiss" data-dismiss="${index}">本轮忽略</button>` : ''}</td></tr>`,
       };
     }), sorts.rotation, (row,key)=>row[key]);
-    return `${status}<div class="table-wrap"><table class="allocation-table rotation-allocation-table"><thead><tr>${sortTh('标的','name',sorts.rotation)}${sortTh('持有份额','qty',sorts.rotation,true)}${sortTh('参考价 / 元','price',sorts.rotation,true)}${sortTh('持仓市值 / 元','amount',sorts.rotation,true)}${sortTh('20日斜率','score',sorts.rotation,true)}${sortTh('R²','r2',sorts.rotation,true)}${sortTh('近5日','ret5',sorts.rotation,true)}<th scope="col">本轮信号 / 提示</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}</tbody></table></div>${crossSectionPanel}`;
+    return `${status}<div class="table-wrap"><table class="allocation-table rotation-allocation-table${strategy.id==='rotation' ? ' rotation-orders' : ''}"><thead><tr>${sortTh('标的','name',sorts.rotation)}${sortTh('持有份额','qty',sorts.rotation,true)}${sortTh('参考价 / 元','price',sorts.rotation,true)}${sortTh('持仓市值 / 元','amount',sorts.rotation,true)}${sortTh('20日斜率','score',sorts.rotation,true)}${sortTh('R²','r2',sorts.rotation,true)}${sortTh('近5日','ret5',sorts.rotation,true)}<th scope="col">本轮信号 / 提示</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}</tbody></table></div>${crossSectionPanel}`;
   }
 
   function statusBar(account) {
@@ -568,5 +602,5 @@ export function createPortfolioView({
     return `<div class="table-wrap"><table class="allocation-table core-allocation-table"><thead><tr>${sortTh('产品与配置','name',sorts.core)}${sortTh('份额','qty',sorts.core,true)}${sortTh('价格 / 元','price',sorts.core,true)}${sortTh('当前金额 / 元','market_value',sorts.core,true)}${sortTh('目标金额 / 元','weight',sorts.core,true)}${sortTh('配比偏离','absolute_deviation',sorts.core,true)}<th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div><details class="calculation-note"><summary>配比说明</summary><p>${basisNote}未达到重点高亮阈值时，${allocationToleranceNote}。${thresholdNote} 多产品配置按组内合计金额判断偏离。</p></details>`;
   }
 
-  return { summaryPage, fundedStrategyPage, statusBar, bindSort, bindReconciliation };
+  return { summaryPage, fundedStrategyPage, rotationBrief, statusBar, bindSort, bindReconciliation };
 }

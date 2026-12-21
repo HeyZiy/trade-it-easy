@@ -22,21 +22,6 @@
     },
     {
       "method": "GET",
-      "path": "/research/rotation",
-      "kind": "action"
-    },
-    {
-      "method": "GET",
-      "path": "/research/rotation/",
-      "kind": "action"
-    },
-    {
-      "method": "GET",
-      "path": "/research/rotation/(?:rotation\\.css|(?:history|holdings|candles|time)\\.js)",
-      "kind": "action"
-    },
-    {
-      "method": "GET",
       "path": "/assets/.+\\.(?:js|css|svg)",
       "kind": "action"
     },

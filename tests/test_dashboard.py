@@ -2,7 +2,6 @@ import base64
 from datetime import datetime
 import gzip
 import json
-import re
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -369,23 +368,20 @@ def test_settings_routes_and_multi_product_config(tmp_path, monkeypatch):
         server.server_close()
 
 
-def test_rotation_replay_loads_its_offline_assets_through_dashboard(monkeypatch):
+def test_rotation_replay_is_offline_only(monkeypatch):
     monkeypatch.setenv("TRADE_DASHBOARD_PASSWORD", "secret")
     server = serve()
     base = f"http://127.0.0.1:{server.server_port}"
     headers = {"Authorization": basic("trader", "secret")}
     try:
         with urllib.request.urlopen(urllib.request.Request(base + "/", headers=headers)) as response:
-            assert b'href="/research/rotation/"' in response.read()
-        with urllib.request.urlopen(urllib.request.Request(base + "/research/rotation", headers=headers)) as response:
-            assert response.geturl() == base + "/research/rotation/"
-            assets = re.findall(r'(?:src|href)="([^"]+\.(?:js|css))"', response.read().decode())
-        assert "history.js" in assets
-        for asset in assets:
-            request = urllib.request.Request(base + "/research/rotation/" + asset, headers=headers)
-            with urllib.request.urlopen(request) as response:
-                assert response.headers.get_content_type() in {"text/javascript", "text/css"}
-                assert response.read(1)
+            home = response.read()
+            assert b"/research/rotation" not in home
+            assert b'href="/research/timing"' in home
+        for path in ("/research/rotation", "/research/rotation/", "/research/rotation/history.js"):
+            with pytest.raises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(urllib.request.Request(base + path, headers=headers))
+            assert missing.value.code == 404
     finally:
         server.shutdown()
         server.server_close()
@@ -398,8 +394,7 @@ def test_handler_requires_auth_before_routing(monkeypatch):
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         for path in ("/api/overview", "/api/etf/export", "/", "/report/nope.md", "/api/report/nope.md",
-                     "/assets/app.js", "/settings", "/settings/core", "/research/rotation/",
-                     "/research/rotation/history.js", "/unknown"):
+                     "/assets/app.js", "/settings", "/settings/core", "/research/timing", "/unknown"):
             with pytest.raises(urllib.error.HTTPError) as denied:
                 urllib.request.urlopen(base + path)
             assert denied.value.code == 401

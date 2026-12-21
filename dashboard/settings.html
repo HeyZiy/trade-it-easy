@@ -71,9 +71,14 @@
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="rotation" hidden disabled>
             <button id="config-pool-add" type="button" class="text-button">＋ 添加标的</button>
-            <p class="subtle">标的池以本页配置为唯一来源，留空保存则轮动建议暂停。被移出池子的持仓按最新现价兜底卖出；改池前请自行回测。</p>
+            <p class="subtle">策略按本页保存的标的池生成建议。移出仍持有的标的后，策略下次运行时会给出卖出建议，不会自动交易。清空并保存会暂停轮动建议。改池前请自行回测。</p>
             <div class="table-wrap"><table class="config-table"><thead><tr><th>代码</th><th>资产类别</th><th>名称</th><th></th></tr></thead><tbody id="config-pool"></tbody></table></div>
             <datalist id="pool-groups"><option value="国内权益"><option value="海外权益"><option value="商品"><option value="利率"></datalist>
+            <details id="pool-deletions" hidden>
+              <summary>查看已删除的行并撤销</summary>
+              <div id="pool-undo"></div>
+            </details>
+            <p id="pool-changes" class="entry-preview" role="status" hidden></p>
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="history" hidden disabled>
             <div class="entry-grid"><label>选择版本<select id="config-history" required></select></label></div>

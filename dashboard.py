@@ -556,10 +556,6 @@ def _serve_dashboard_asset(handler: "Handler", app: DashboardApp, _match) -> Non
     handler.serve_asset(app.app_root / "dashboard" / Path(handler.path).name)
 
 
-def _serve_rotation_asset(handler: "Handler", app: DashboardApp, _match) -> None:
-    handler.serve_asset(app.app_root / "dashboard/rotation" / Path(handler.path).name)
-
-
 def _serve_favicon(handler: "Handler", app: DashboardApp, _match) -> None:
     handler.serve_asset(app.app_root / "dashboard" / "favicon.svg")
 
@@ -700,10 +696,6 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"/settings(?:/(?:budgets|fees|accounts|core|rotation|history))?/?"),
           _serve_page("settings.html")),
     Route("GET", re.compile(re.escape(TIMING_URL) + r"(?:/[0-9]{6})?"), _serve_page("timing.html")),
-    Route("GET", "/research/rotation", _redirect("/research/rotation/")),
-    Route("GET", "/research/rotation/", _serve_page("rotation/index.html")),
-    Route("GET", re.compile(r"/research/rotation/(?:rotation\.css|(?:history|holdings|candles|time)\.js)"),
-          _serve_rotation_asset),
     Route("GET", re.compile(r"/assets/.+\.(?:js|css|svg)"), _serve_dashboard_asset),
     Route("GET", re.compile(r"/favicon\.(?:svg|ico)"), _serve_favicon),
     # 读端点

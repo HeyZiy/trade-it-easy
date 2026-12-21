@@ -26,7 +26,6 @@ export function createEntryDialog({
     let lastPreview = null;
     let previewSeq = 0;
     let previewTimer = null;
-    let pendingPreview = Promise.resolve();
     const referenceQty = options.edit ? null : suggestion?.qty;
 
     for (const option of form.elements.namedItem('side').options) option.disabled = false;
@@ -38,6 +37,7 @@ export function createEntryDialog({
     let requestId = crypto.randomUUID();
     let saving = false;
     const field = name => form.elements.namedItem(name);
+    let rowAccount = account.trading_accounts && options.tradingAccount;
     field('trading_account').replaceChildren();
     field('trading_account').value = '';
     field('side').value = 'buy';
@@ -104,8 +104,9 @@ export function createEntryDialog({
         });
         if (side === 'cash_transfer') payload.from_strategy = field('from_strategy').value;
       }
-      if (account.trading_accounts && side !== 'cash_transfer' && field('trading_account').value) {
-        payload.trading_account = field('trading_account').value;
+      const tradingAccount = rowAccount || field('trading_account').value;
+      if (account.trading_accounts && side !== 'cash_transfer' && tradingAccount) {
+        payload.trading_account = tradingAccount;
       }
       return payload;
     }
@@ -164,7 +165,14 @@ export function createEntryDialog({
       const internal = assign || cashTransfer;
       const holding = data.holding || {};
       const isFund = holding.kind === 'fund';
-      const location = renderCustodySelect(field('trading_account'), data.custody);
+      const accountSelect = field('trading_account');
+      const location = renderCustodySelect(accountSelect, data.custody);
+      // 来源账户不可用时，不能悄悄采用预览返回的默认账户。
+      const accountMismatch = rowAccount && location?.id !== rowAccount;
+      if (accountMismatch) {
+        if (!accountSelect.querySelector('option[value=""]')) accountSelect.prepend(new Option('请选择交易账户', ''));
+        accountSelect.value = '';
+      }
       kind.disabled = !holding.ambiguous;
       document.querySelector('#entry-kind-field').hidden = !holding.ambiguous;
       const shareStep = holding.share_step || (side === 'buy' ? '100' : '1');
@@ -193,14 +201,15 @@ export function createEntryDialog({
         if (option.value) option.textContent = internal ? strategyName(option.value) : `${strategyName(option.value)} · ${money(account.cash_by_strategy[option.value])} 元现金`;
       }
 
-      const held = holding.held || 0;
+      const held = accountMismatch ? 0 : holding.held || 0;
       document.querySelector('#entry-all').disabled = held <= 0;
       const shares = (isFund ? fundShares : number)(held);
       const context = document.querySelector('#entry-context');
       context.textContent = !ownerName ? '请选择本笔记账所属的策略。'
         : assign ? (code && !chooseKind ? `${ownerName}可划转 ${shares} 份` : '选择持仓后查看可划转份额。')
         : `${ownerName}现金 ${money(data.owner_cash)} 元${trade && code ? ` · 持有 ${shares} 份` : ''}`;
-      if (location?.id && !assign) context.textContent += ' · 账户现金 ' + money(location.cash) + ' 元';
+      if (accountMismatch) context.textContent = '原交易账户不适用于当前记录，请核对策略并重新选择交易账户。';
+      else if (location?.id && !assign) context.textContent += ` · ${accountSelect.selectedOptions[0].text} 现金 ${money(location.cash)} 元`;
       if (assign && held > 0) context.textContent += '。划转前的盈亏归转出策略，之后归转入策略。';
 
       const feeInput = field('fee');
@@ -209,7 +218,7 @@ export function createEntryDialog({
       feeInput.placeholder = data.automatic_fee && finite(data.amount) ? `${money(data.fee)} 元（自动）` : hasRule ? '按账户费率自动计算' : '0';
 
       const preview = document.querySelector('#event-preview');
-      preview.hidden = assign || !finite(data.amount) || !(data.amount > 0);
+      preview.hidden = accountMismatch || assign || !finite(data.amount) || !(data.amount > 0);
       const feeDetails = data.automatic_fee
         ? ` · 佣金 ${money(data.commission)} 元${data.fee_kind === 'stock' && side === 'sell' ? ` · 印花税 ${money(data.stamp_duty)} 元` : ''}`
         : '';
@@ -235,8 +244,8 @@ export function createEntryDialog({
 
     function requestPreview(immediate = false) {
       clearTimeout(previewTimer);
+      const mySeq = ++previewSeq;
       const run = async () => {
-        const mySeq = ++previewSeq;
         const side = field('side').value;
         const refPrice = ['buy', 'sell'].includes(side) && !options.edit && field('code').value === suggestion?.code && side === suggestion?.side
           ? suggestion?.price : null;
@@ -247,25 +256,23 @@ export function createEntryDialog({
             reference_price: finite(refPrice) ? Number(refPrice) : null,
             payload: buildDraftPayload(),
           });
-          if (mySeq === previewSeq && dialog.open) applyPreview(data);
+          if (mySeq !== previewSeq || !dialog.open || form.oninput !== handleInput) return false;
+          applyPreview(data);
+          return !rowAccount || data.custody?.selected === rowAccount;
         } catch (failure) {
-          if (mySeq === previewSeq && dialog.open) {
+          if (mySeq === previewSeq && dialog.open && form.oninput === handleInput) {
             error.textContent = failure.message;
             error.hidden = false;
           }
+          return false;
         }
       };
-      if (immediate) {
-        pendingPreview = run();
-        return pendingPreview;
-      }
-      pendingPreview = new Promise(resolve => {
-        previewTimer = setTimeout(() => { run().then(resolve); }, 80);
-      });
-      return pendingPreview;
+      if (immediate) return run();
+      previewTimer = setTimeout(run, 80);
     }
 
-    form.oninput = event => {
+    function handleInput(event) {
+      if (event?.target === field('trading_account')) rowAccount = field('trading_account').value;
       if (event?.target === field('code') || event?.target === field('from_strategy')) {
         kind.value = '';
         delete field('trading_account').dataset.context;
@@ -275,10 +282,11 @@ export function createEntryDialog({
       confirmedSubmitter = null;
       syncFormChrome();
       requestPreview();
-    };
-    form.onchange = form.oninput;
+    }
+    form.onchange = form.oninput = handleInput;
     document.querySelectorAll('[data-entry-mode]').forEach(button => button.onclick = () => {
       const mode = button.dataset.entryMode;
+      if (mode !== 'trade') rowAccount = '';
       const side = mode === 'trade' ? 'buy' : mode === 'cash' ? 'deposit' : mode;
       for (const option of field('side').options) option.disabled = false;
       field('side').value = side;
@@ -305,7 +313,7 @@ export function createEntryDialog({
       event.preventDefault();
       if (saving || fields.disabled) return;
       clearTimeout(previewTimer);
-      await requestPreview(true);
+      if (!await requestPreview(true)) return;
       if (!form.reportValidity()) return;
       const submitter = event.submitter === next ? next : save;
       const keepOpen = submitter === next;
