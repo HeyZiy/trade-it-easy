@@ -109,7 +109,7 @@ def test_equal_weight_trend_score_applies_r2_penalty_and_zero_for_flat(world):
     spiky = np.array([10.0] * 19 + [10.0 * (1.005 ** 10), 10.0 * (1.005 ** 20)])
     assert 0.0 < score_fn(spiky) < score_fn(smooth)
 
-    # 关闭 R² 惩罚后回到纯斜率口径，应与实盘 trend_slope 一致，且大于带 R² 惩罚得分
+    # 关闭 R² 惩罚后回到纯斜率口径，应与账户版 trend_slope 一致，且大于带 R² 惩罚得分
     from src.etf.rotation import trend_slope
     pure_slope = score_fn(spiky, use_r2_penalty=False)
     assert pure_slope == pytest.approx(trend_slope(spiky[:-1], float(spiky[-1])))

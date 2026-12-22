@@ -245,7 +245,8 @@ def run_signal(
         return "- 今日名单已生成，不重复本轮。"
 
     asof = trading_calendar.previous_trading_day(today).isoformat()
-    lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}"]
+    lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}",
+             f"- 扣非 V1.1 要求单季扣非归母净利润为正，且同比增长超过 {config.ADJUSTED_YOY_MIN:g}%。"]
     state["signal_retry"] = True
     state["pending_plan"] = None
     if not dry_run:
@@ -280,7 +281,7 @@ def run_signal(
             non_st = is_st.index[is_st.eq(False).fillna(False)]
             candidates = (universe - held).intersection(non_st)
             new_fundamentals = active_feed.fetch_fundamentals(
-                sorted(candidates), asof, min_profit_yoy=config.NP_YOY_MIN
+                sorted(candidates), asof, min_profit_yoy=config.ADJUSTED_YOY_MIN
             )
             quality_pool = passed | set(screener.build_pool(candidates, new_fundamentals, status))
             fundamentals = pd.concat([holdings, new_fundamentals])
@@ -338,6 +339,8 @@ def run_signal(
             action = 'keep'
         values = held_metrics.get(code, {})
         decisions.append(dict(code=code, action=action, rank=rank.get(code),
+                              adjusted_profit=values.get('adjusted_profit'),
+                              adjusted_yoy_pct=values.get('adjusted_yoy_pct'),
                               pe_used=values.get('pe_used'), normalized_pe=values.get('normalized_pe'),
                               pe_ttm=values.get('pe_ttm'), exit_reason=exits.get(code, ''),
                               pool_reason=audit.get(code, {}).get('pool_reason', '')))
@@ -372,6 +375,13 @@ def _used_pe_text(values):
     return text + '（TTM）' if text != '—' and pd.isna(values['normalized_pe']) else text
 
 
+def _adjusted_cells(values):
+    profit, growth = values.get('adjusted_profit'), values.get('adjusted_yoy_pct')
+    amount = '—' if pd.isna(profit) else f'{profit:,.2f}'
+    yoy = '—' if pd.isna(growth) else f'{growth:+.2f}%'
+    return f'{amount} | {yoy}'
+
+
 def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[str]:
     """按排名列出本轮持仓处置。"""
     ordered = sorted(decisions,
@@ -381,19 +391,20 @@ def render_decision_table(decisions: list[dict], names: dict[str, str]) -> list[
     actions = {"keep": "留存", "exit": "拟退出", "defer": "暂缓判断"}
     reasons = {
         "not_in_mainboard_universe": "不在主板范围", "roe_low": "ROE 未达标",
-        "profit_growth_low": "净利同比未达标", "pe_high": "采用 PE 达到上限",
+        "adjusted_growth_low": "单季扣非同比未达标", "adjusted_profit_nonpos": "单季扣非归母非正",
+        "pe_high": "采用 PE 达到上限",
         "pb_high": "PB 达到上限", "pe_nonpos": "PE 非正", "pb_nonpos": "PB 非正",
         "financial_missing": "财务数据缺失", "valuation_invalid": "估值数据缺失",
         "status_missing": "证券状态缺失", "st": "ST", "passed": "质量筛选通过",
         "out_of_pool": "退出质量池",
     }
-    lines = ["", "### 本轮持仓", "", "| 标的 | 决定 | 综合排名 | 采用 PE | TTM PE | 依据 |",
-             "| --- | --- | ---: | ---: | ---: | --- |"]
+    lines = ["", "### 本轮持仓", "", "| 标的 | 决定 | 综合排名 | 单季扣非归母（元） | 扣非同比 | 采用 PE | TTM PE | 依据 |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for d in ordered:
         basis = d["pool_reason"] or d["exit_reason"]
         note = "、".join(reasons.get(k, k) for k in basis.split("|")) if basis else "—"
         lines.append(f"| {_stock_label(d['code'], names)} | {actions[d['action']]} | {d['rank'] or '—'} | "
-                     f"{_used_pe_text(d)} | {_pe_text(d['pe_ttm'])} | {note} |")
+                     f"{_adjusted_cells(d)} | {_used_pe_text(d)} | {_pe_text(d['pe_ttm'])} | {note} |")
     return lines
 
 
@@ -411,8 +422,8 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
     if unranked:
         lines.append(f"另有 {len(unranked)} 只因停牌状态、波动率或价格历史未参与排名。")
     if eligible:
-        lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 净利同比 | 采用 PE | TTM PE | PB |",
-                  "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
+        lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 单季扣非归母（元） | 扣非同比 | 采用 PE | TTM PE | PB |",
+                  "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     # 顺位 = selected 的次序（保持排名与行业过滤后的候选顺序），已剔除 MA20 弱势与行业名额已满的候选。
     queue = {code: i for i, code in enumerate((c for c in selected if c not in held), 1)}
     for i, code in enumerate([*ranked, *unranked], 1):
@@ -429,6 +440,6 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
             status = "暂缓补位"
         values = metrics[code]
         lines.append(f"| {position} | {_stock_label(code, names)} | {score} | {momentum} | {status} | "
-                     f"{float(values['roe_ttm_pct']):.1f}% | {float(values['np_yoy_pct']):+.1f}% | "
+                     f"{float(values['roe_ttm_pct']):.1f}% | {_adjusted_cells(values)} | "
                      f"{_used_pe_text(values)} | {_pe_text(values['pe_ttm'])} | {float(values['pb']):.2f} |")
     return lines

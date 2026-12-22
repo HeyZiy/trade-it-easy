@@ -66,6 +66,7 @@ def main() -> int:
     closes = feeds.fetch_closes(codes, asof_str)
     raw_closes = feeds.raw_closes_at(codes, asof_str)
     fundamentals = feeds.fetch_fundamentals(codes, asof_str, raw_closes)
+    adjusted = fundamentals.reindex(columns=['adjusted_profit', 'adjusted_yoy_pct']).notna().sum()
     status = feeds.fetch_screening_status(codes, asof_str)
     industries = feeds.fetch_industries(codes, asof_str)
     pool = screener.build_pool(set(codes), fundamentals, status)
@@ -76,6 +77,8 @@ def main() -> int:
         "codes": len(codes), "asof": asof_str, "signal_day": signal_str,
         "close_shape": list(closes.shape), "raw_closes": len(raw_closes),
         "fundamentals": len(fundamentals), "status": len(status),
+        "adjusted_profit_known": int(adjusted.adjusted_profit),
+        "adjusted_yoy_known": int(adjusted.adjusted_yoy_pct),
         "industries": len(industries), "pool": len(pool), "ranked": len(ranked),
         "infodata_bytes_before": before, "infodata_bytes_after": after,
         "infodata_growth_bytes": after - before,
@@ -86,6 +89,8 @@ def main() -> int:
         raise RuntimeError("InfoData 缓存发生变化，停止恢复 cron 并核对服务器 SDK 版本")
     if closes.empty or not raw_closes or fundamentals.empty or status.empty:
         raise RuntimeError("必要数据为空，需确认日期、数据权限与字段口径后再恢复 cron")
+    if not adjusted.adjusted_yoy_pct:
+        raise RuntimeError("扣非同比全部缺失，请核对单季利润表 NET_PRO_AFTER_DED_NR_GL 及同期覆盖")
     return 0
 
 

@@ -118,6 +118,7 @@ def test_fundamentals_core_ratios(monkeypatch):
     row = frame.loc["600001"]
     assert row["roe_ttm_pct"] == pytest.approx(450.0 / 20_000.0 * 100)
     assert row["np_yoy_pct"] == pytest.approx(130.0 / 80.0 * 100 - 100)
+    assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
     # TTM = 110+120+130+90 = 450；总市值 = 10_000万股×1e4×20元 = 2e9
     assert row["pe_ttm"] == pytest.approx(2e9 / 450.0)
     assert row["pe_used"] == row["pe_ttm"] and pd.isna(row["normalized_pe"])
@@ -327,12 +328,58 @@ def test_fundamentals_batches_release_raw_frames_and_preserve_old_shares(monkeyp
     assert frame.loc["600001", "pb"] == pytest.approx(2e9 / 20_000.0)
 
 
+@pytest.mark.parametrize(('prior', 'current', 'growth'), [
+    (-80., 120., 250.), (0., -10., np.nan), (np.nan, 120., np.nan),
+    (80., np.nan, np.nan), (np.inf, 120., np.nan), (80., 0., -100.),
+])
+def test_adjusted_metrics_keep_current_independent_of_base(monkeypatch, prior, current, growth):
+    income = _income_rows(QUARTERS).assign(NET_PRO_AFTER_DED_NR_GL=[prior, 20., 10., 30., current])
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+    assert row.adjusted_profit == pytest.approx(current, nan_ok=True)
+    assert row.adjusted_yoy_pct == pytest.approx(growth, nan_ok=True)
+    assert row.np_yoy_pct == pytest.approx(62.5)
+
+
+def test_adjusted_metrics_use_visible_single_quarters_and_reject_conflicts(monkeypatch):
+    rows = QUARTERS + [
+        ('20260630', '2026-08-20', None, 1, 250.),
+        ('20260630', '2026-08-20', '2026-10-01', 2, 130.),
+        ('20250630', '2026-08-20', None, 2, 80.),
+    ]
+    income = _income_rows(rows).assign(NET_PRO_AFTER_DED_NR_GL=[10., 20., 30., 40., 60., 100., 75., 50.])
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+    assert row.adjusted_profit == 60. and row.adjusted_yoy_pct == pytest.approx(20.)
+    income.loc[6, 'ACTUAL_ANN_DATE'] = '2026-08-20'
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+    assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
+    assert row.np_yoy_pct == pytest.approx(62.5)
+
+
+def test_new_report_without_matching_single_quarter_cannot_reuse_old_growth(monkeypatch):
+    income = _income_rows(QUARTERS + [('20260930', '2026-10-22', None, 1, 300.)])
+    income['REPORTING_PERIOD'] = income['REPORTING_PERIOD'].astype(int)
+    income['NET_PRO_AFTER_DED_NR_GL'] = [10., 20., 30., 40., 60., 150.]
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+    def snapshot(day):
+        return feeds.fetch_fundamentals(['600001'], day, {'600001': 20.}).loc['600001']
+
+    assert snapshot('2026-10-21').adjusted_yoy_pct == pytest.approx(500.)
+    row = snapshot('2026-10-22')
+    assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
+
+
 def test_candidate_fundamentals_only_fetch_valuations_for_growth_survivors(monkeypatch):
     codes = ["600001", "600002", "600003", "600004", "600005", "600006"]
     survivors = ["600001", "600004", "600006"]
-    income = {code: _income_rows(QUARTERS) for code in codes}
-    for code, latest in [("600002", 85.0), ("600003", 88.0), ("600005", np.nan)]:
-        income[code].loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = latest
+    income = {code: _income_rows(QUARTERS).assign(NET_PRO_AFTER_DED_NR_GL=[80., 90., 110., 120., 130.])
+              for code in codes}
+    # 归母增速不达标仍可入选。扣非亏损收窄 50% 仍不可买。
+    income['600001'].loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = 70.
+    income['600002'].loc[0, 'NET_PRO_AFTER_DED_NR_GL'] = -100.
+    for code, latest in [("600002", -50.0), ("600003", 88.0), ("600005", np.nan)]:
+        income[code].loc[4, 'NET_PRO_AFTER_DED_NR_GL'] = latest
     calls = []
 
     def fetch(kind, batch, values):
@@ -359,7 +406,7 @@ def test_candidate_fundamentals_only_fetch_valuations_for_growth_survivors(monke
 
     calls.clear()
     assert feeds.fetch_fundamentals(['600003'], ASOF, min_profit_yoy=10.0).empty
-    with pytest.raises(RuntimeError, match='候选利润同比全部未知'):
+    with pytest.raises(RuntimeError, match='候选扣非同比全部未知'):
         feeds.fetch_fundamentals(['600005'], ASOF, min_profit_yoy=10.0)
     assert calls == [('income', ['600003']), ('income', ['600005'])]
 

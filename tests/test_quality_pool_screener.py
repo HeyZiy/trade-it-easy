@@ -38,7 +38,7 @@ def _status(spec: dict) -> pd.DataFrame:
          for col in ("is_st", "is_suspended")})
 
 
-PASS_FUND = dict(roe_ttm_pct=16.0, np_yoy_pct=20.0, pe_used=15.0, pb=2.0)
+PASS_FUND = dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0, pe_used=15.0, pb=2.0)
 
 
 # ── 一、股票池 ──
@@ -63,10 +63,10 @@ def test_roe_threshold_strictly_greater():
 
 def test_growth_threshold_and_combined_reason():
     audit = {}
-    fund = dict(PASS_FUND, roe_ttm_pct=2.0, np_yoy_pct=10.0)
+    fund = dict(PASS_FUND, roe_ttm_pct=2.0, adjusted_yoy_pct=10.0)
     screener.build_pool({"600001"}, _fundamentals({"600001": fund}),
                         _status({}), audit=audit)
-    assert audit["600001"]["pool_reason"] == "roe_low|profit_growth_low"
+    assert audit["600001"]["pool_reason"] == "roe_low|adjusted_growth_low"
 
 
 def test_financial_missing_reason():
@@ -158,6 +158,17 @@ def _window_closes(base: float, final_ratio: float, rows: int = SCORE_CLOSES) ->
               for i in range(SCORE_CLOSES - SCORE_SKIP_RECENT)]
     spike = [window[-1] * (1 + 0.012 * i) for i in range(1, SCORE_SKIP_RECENT + 1)]
     return window + spike
+
+
+def test_only_adjusted_yoy_contributes_one_sixth_to_growth_score():
+    fund = _fundamentals({
+        '600001': dict(PASS_FUND, adjusted_profit=1000., np_yoy_pct=90.),
+        '600002': dict(PASS_FUND, adjusted_profit=10., adjusted_yoy_pct=25., np_yoy_pct=-20.),
+    })
+    closes = _closes({code: [10.] for code in fund.index})
+    ranked, scores = screener.rank_pool(list(fund.index), closes, fund)
+    assert ranked == ['600002', '600001']
+    assert scores['600002']['entry_score'] - scores['600001']['entry_score'] == pytest.approx(100 / 6)
 
 
 def test_rank_score_skips_recent_21_days():

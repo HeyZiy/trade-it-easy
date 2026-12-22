@@ -10,9 +10,8 @@
   因子无需归一化）；
 - 财务可见性：报告期 ≤ 截止日 且 披露日 ≤ 截止日；同报告期多行取最晚披露；
 - ROE_TTM(%) = 四个连续已披露单季度归母净利之和 / 最新期末归母权益 ×100；
-- 净利同比(%) = (本期单季归母净利 − 去年同季归母净利) / 去年同季绝对值 ×100；
-  去年同季优先取截至截止日已披露的同合并范围单季调整数（STATEMENT_TYPE=3），
-  与聚宽 inc_net_profit_to_shareholders_year_on_year 对应，基数为0或缺失则未知；
+- 扣非同比(%) = (最新单季扣非归母 − 上年同季扣非归母) / 上年同季绝对值 ×100；
+  两期均取 T−1 可见的单季金额，基数为 0 或缺失则同比未知，归母同比只用于核对；
 - 常态 PE = 总市值 / (TTM 营业总收入 × 最近三份连续年报的归母净利率中位数)；
   常态利润不可计算时沿用 PE(TTM)；
   PB = 总市值 / 期末归母权益；总市值 = 总股本 × 截止日原始收盘。
@@ -33,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -53,6 +53,7 @@ FINANCIAL_LOOKBACK_QUARTERS = 8
 ANNUAL_MARGIN_YEARS = 3
 REVENUE_FIELD = 'TOT_OPERA_REV'
 PARENT_PROFIT_FIELD = 'NET_PRO_EXCL_MIN_INT_INC'
+ADJUSTED_PROFIT_FIELD = 'NET_PRO_AFTER_DED_NR_GL'
 # 股本按变动日期查询，需要包含多年未变动的最后一条记录。
 EQUITY_HISTORY_BEGIN = "1990-01-01"
 
@@ -384,10 +385,19 @@ def fetch_execution_status(codes: List[str], exec_date: str) -> pd.DataFrame:
     return frame
 
 
+@dataclass(frozen=True)
+class _Profits:
+    parent_ttm: Optional[float]
+    parent_yoy: float
+    normalized: Optional[float]
+    adjusted_profit: float
+    adjusted_yoy: float
+
+
 def fetch_fundamentals(codes: List[str], asof: str,
                        raw_closes: Optional[Dict[str, float]] = None, *,
                        min_profit_yoy: Optional[float] = None) -> pd.DataFrame:
-    """按披露截止日计算财务和估值，可先按利润同比筛掉新仓候选。
+    """按披露截止日计算财务和估值，可先按单季扣非金额和同比筛选新仓候选。
 
     未传入昨收时，只查询进入估值阶段的股票。
     """
@@ -395,18 +405,19 @@ def fetch_fundamentals(codes: List[str], asof: str,
     begin = (asof_ts.to_period("Q") - FINANCIAL_LOOKBACK_QUARTERS).start_time.date().isoformat()
     # 一季度未披露上一年年报时，最近三份年报仍需含四年前的年末。
     income_begin = f'{asof_ts.year - ANNUAL_MARGIN_YEARS - 1}-12-31'
-    profits: Dict[str, Tuple[Optional[float], float, Optional[float]]] = {}
+    profits: Dict[str, _Profits] = {}
     for start in range(0, len(codes), FUNDAMENTAL_BATCH_SIZE):
         batch = codes[start:start + FUNDAMENTAL_BATCH_SIZE]
         logger.info("[quality_pool] 利润表 %s/%s", start + len(batch), len(codes))
         profits.update(_profit_batch(batch, income_begin, asof, asof_ts))
 
     if min_profit_yoy is not None:
-        known = {code: profit for code, profit in profits.items() if math.isfinite(profit[1])}
+        known = {code: profit for code, profit in profits.items() if math.isfinite(profit.adjusted_yoy)}
         if codes and not known:
-            raise RuntimeError("候选利润同比全部未知")
-        profits = {code: profit for code, profit in known.items() if profit[1] > min_profit_yoy}
-        logger.info("[quality_pool] 利润同比通过 %s/%s，继续查询估值", len(profits), len(codes))
+            raise RuntimeError("候选扣非同比全部未知")
+        profits = {code: profit for code, profit in known.items()
+                   if profit.adjusted_profit > 0 and profit.adjusted_yoy > min_profit_yoy}
+        logger.info("[quality_pool] 扣非金额及同比通过 %s/%s，继续查询估值", len(profits), len(codes))
 
     survivors = list(profits)
     if not survivors:
@@ -420,38 +431,47 @@ def fetch_fundamentals(codes: List[str], asof: str,
         logger.info("[quality_pool] 估值所需权益和股本 %s/%s", start + len(batch), len(survivors))
         rows.update(_valuation_batch(batch, begin, asof, asof_ts, profits, raw_closes))
     frame = pd.DataFrame.from_dict(rows, orient="index")
-    fields = ['roe_ttm_pct', 'np_yoy_pct', 'pe_ttm', 'pb']
+    fields = ['roe_ttm_pct', 'np_yoy_pct', 'adjusted_profit', 'adjusted_yoy_pct', 'pe_ttm', 'pb']
     frame[fields] = frame[fields].replace([np.inf, -np.inf], np.nan)
     frame['pe_used'] = frame['normalized_pe'].fillna(frame['pe_ttm'])
     return frame
 
 
 def _profit_batch(codes: List[str], begin: str, asof: str,
-                  asof_ts: pd.Timestamp) -> Dict[str, Tuple[Optional[float], float, Optional[float]]]:
+                  asof_ts: pd.Timestamp) -> Dict[str, _Profits]:
     income = _raw_income(codes, begin, asof)
     profits = {}
     for code in codes:
         raw = income.get(code)
         quarters = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE, asof_ts,
-                            value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
-        adjusted_quarters = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, asof_ts,
-                                     value_fields=(PARENT_PROFIT_FIELD,))
+                            value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD, ADJUSTED_PROFIT_FIELD))
+        restated = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, asof_ts,
+                            value_fields=(PARENT_PROFIT_FIELD,))
+        reports = _visible(raw, FINANCIAL_STATEMENT_TYPE_CONSOL, asof_ts,
+                           value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
         parent = _income_series(quarters, PARENT_PROFIT_FIELD)
         revenue = _ttm_total(_income_series(quarters, REVENUE_FIELD))
-        normal_profit = _normalized_profit(raw, asof_ts, revenue)
-        profits[code] = (_ttm_total(parent), _profit_yoy(quarters, adjusted_quarters), normal_profit)
+        normal_profit = _normalized_profit(reports, revenue)
+        # 最新财报已经披露、单季表尚未更新时，不能沿用上一季扣非。
+        if reports is not None and (quarters is None or reports.period.iloc[-1] > quarters.period.iloc[-1]):
+            current, growth = np.nan, np.nan
+        else:
+            current, growth = _adjusted_metrics(quarters)
+        profits[code] = _Profits(_ttm_total(parent), _profit_yoy(quarters, restated),
+                                 normal_profit, current, growth)
     return profits
 
 
 def _valuation_batch(codes: List[str], begin: str, asof: str, asof_ts: pd.Timestamp,
-                     profits: Dict[str, Tuple[Optional[float], float, Optional[float]]],
+                     profits: Dict[str, _Profits],
                      raw_closes: Dict[str, float]) -> Dict[str, dict]:
     balances = _raw_balance_sheets(codes, begin, asof)
     structures = _raw_equity_structure(codes, EQUITY_HISTORY_BEGIN, asof)
 
     rows: Dict[str, dict] = {}
     for code in codes:
-        np_ttm, profit_yoy, normal_profit = profits[code]
+        profit = profits[code]
+        np_ttm, normal_profit = profit.parent_ttm, profit.normalized
         equity = _latest_visible_equity(balances.get(code), asof_ts)
         shares = _latest_total_shares(structures.get(code), asof_ts)
         close_raw = raw_closes.get(code)
@@ -465,7 +485,9 @@ def _valuation_batch(codes: List[str], begin: str, asof: str, asof_ts: pd.Timest
         row = {
             "roe_ttm_pct": (np_ttm / equity * 100.0
                             if np_ttm is not None and equity not in (None, 0) else np.nan),
-            "np_yoy_pct": profit_yoy,
+            "np_yoy_pct": profit.parent_yoy,
+            "adjusted_profit": profit.adjusted_profit,
+            "adjusted_yoy_pct": profit.adjusted_yoy,
             "pe_ttm": (total_mv / np_ttm
                        if total_mv is not None and np_ttm not in (None, 0) else np.nan),
             "normalized_pe": normalized_pe,
@@ -479,6 +501,8 @@ def _parse_period(value) -> pd.Timestamp:
     """报告期解析：日期串（20260331/2026-03-31）或 '2026Q1' 风格，非法返回 NaT。"""
     text = str(value).strip().lower()
     try:
+        if len(text) == 8 and text.isdigit():
+            return pd.Timestamp(text)
         if len(text) == 6 and text[:4].isdigit() and text[4] == "q" and text[5] in "1234":
             return pd.Period(text.upper(), freq="Q").end_time.normalize()
         ts = pd.Timestamp(value)
@@ -529,6 +553,22 @@ def _income_series(df: Optional[pd.DataFrame], field: str) -> Optional[pd.Series
     return np_series
 
 
+def _adjusted_metrics(quarters: Optional[pd.DataFrame]) -> tuple[float, float]:
+    """按最新可见报告期匹配去年同季。单季调整表指重述，不表示扣非。"""
+    amounts = _income_series(quarters, ADJUSTED_PROFIT_FIELD)
+    if amounts is None or amounts.empty:
+        return np.nan, np.nan
+    current = amounts.iloc[-1]
+    if pd.isna(current) or not math.isfinite(current):
+        return np.nan, np.nan
+    current = float(current)
+    prior = amounts.get(amounts.index[-1] - pd.DateOffset(years=1))
+    if pd.isna(prior) or not math.isfinite(prior) or prior == 0:
+        return current, np.nan
+    growth = (current - float(prior)) / abs(float(prior)) * 100.0
+    return current, growth if math.isfinite(growth) else np.nan
+
+
 def _prior_quarter_profit(quarters: Optional[pd.DataFrame],
                           adjusted: Optional[pd.DataFrame],
                           target: pd.Timestamp) -> Optional[float]:
@@ -577,12 +617,10 @@ def _ttm_total(quarters: Optional[pd.Series]) -> Optional[float]:
     return float(last4.sum())
 
 
-def _normalized_profit(income: Optional[pd.DataFrame], asof: pd.Timestamp,
+def _normalized_profit(reports: Optional[pd.DataFrame],
                        ttm_revenue: Optional[float]) -> Optional[float]:
     if ttm_revenue is None or ttm_revenue <= 0:
         return None
-    reports = _visible(income, FINANCIAL_STATEMENT_TYPE_CONSOL, asof,
-                       value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
     if reports is None or not {PARENT_PROFIT_FIELD, REVENUE_FIELD} <= set(reports.columns):
         return None
     annual = reports.loc[reports['period'].dt.month.eq(12)].tail(ANNUAL_MARGIN_YEARS)

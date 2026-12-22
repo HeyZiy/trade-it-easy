@@ -17,6 +17,7 @@ from dashboard import dashboard_data
 
 
 def test_report_retains_readable_formatting_without_active_html(tmp_path):
+    pytest.importorskip('markdown2')
     reports = tmp_path / "reports"
     reports.mkdir()
     name = "quality_pool_advice_20250102.md"
@@ -443,6 +444,7 @@ def test_serve_identity_replaces_password_for_reads_and_writes(monkeypatch):
 
 
 def test_report_api_requires_auth_and_returns_inline_content(tmp_path, monkeypatch):
+    pytest.importorskip('markdown2')
     reports = tmp_path / "reports"
     reports.mkdir()
     name = "quality_pool_advice_20250102.md"

@@ -1,4 +1,4 @@
-"""质量动量实际账户建议：复用策略判定，冻结本轮份额，只消费人工确认成交。"""
+"""质量动量账户版复用策略判定，冻结本轮份额，只根据人工确认的成交更新进度。"""
 
 from dataclasses import asdict, replace
 import hashlib

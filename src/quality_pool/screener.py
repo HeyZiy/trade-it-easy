@@ -8,11 +8,11 @@ from typing import Dict, List, Optional, Set, Tuple
 import pandas as pd
 
 from src.quality_pool.config import (
-    INDUSTRY_CAP, NP_YOY_MIN, PB_MAX, PE_MAX, ROE_TTM_MIN, SCORE_CLOSES,
+    INDUSTRY_CAP, ADJUSTED_YOY_MIN, PB_MAX, PE_MAX, ROE_TTM_MIN, SCORE_CLOSES,
     SCORE_SKIP_RECENT, TOP_N, VOL60_MAX, VOL_ANNUAL_DAYS, VOL_LOOKBACK,
 )
 
-RANK_WEIGHTS = {'momentum': 2, 'roe_ttm_pct': 1, 'np_yoy_pct': 1, 'pe_used': 1, 'pb': 1}
+RANK_WEIGHTS = {'momentum': 2, 'roe_ttm_pct': 1, 'adjusted_yoy_pct': 1, 'pe_used': 1, 'pb': 1}
 
 
 def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
@@ -31,7 +31,8 @@ def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
             failed.append('not_in_mainboard_universe')
         for field, low, high, reason in (
                 ('roe_ttm_pct', ROE_TTM_MIN, None, 'roe_low'),
-                ('np_yoy_pct', NP_YOY_MIN, None, 'profit_growth_low'),
+                ('adjusted_yoy_pct', ADJUSTED_YOY_MIN, None, 'adjusted_growth_low'),
+                ('adjusted_profit', 0, None, 'adjusted_profit_nonpos'),
                 ('pe_used', 0, PE_MAX, 'pe_high'),
                 ('pb', 0, PB_MAX, 'pb_high')):
             value = (fundamentals.at[code, field]
@@ -56,7 +57,7 @@ def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
             failed.append('st')
         state = 'failed' if failed else 'unknown' if missing else 'passed'
         if audit is not None:
-            # values（四个财务比率）仅供人工排查，判定消费方只读 pool_state/pool_reason。
+            # values仅供人工排查，判定消费方只读 pool_state/pool_reason。
             audit.setdefault(code, {}).update(
                 values, pool_state=state, pool_reason='|'.join(dict.fromkeys(failed or missing))
                 or 'passed')
@@ -92,7 +93,7 @@ def rank_pool(pool: List[str], closes: pd.DataFrame, fundamentals: pd.DataFrame
     if not momentum:
         return [], {}
 
-    factors = fundamentals.loc[list(momentum), ['roe_ttm_pct', 'np_yoy_pct', 'pe_used', 'pb']].copy()
+    factors = fundamentals.loc[list(momentum), ['roe_ttm_pct', 'adjusted_yoy_pct', 'pe_used', 'pb']].copy()
     factors[['pe_used', 'pb']] *= -1
     factors['momentum'] = pd.Series(momentum) * 100
     ranks = factors.rank(method='average')

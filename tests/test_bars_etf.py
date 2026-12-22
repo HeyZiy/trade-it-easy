@@ -4,7 +4,7 @@
 import pandas as pd
 import pytest
 
-import akshare as ak
+ak = pytest.importorskip('akshare')
 from data_provider.bars import get_etf_daily, get_etf_daily_em
 from data_provider.codes import is_etf_code, is_sh_lof_code, market_suffix
 

@@ -59,6 +59,7 @@ def kline():
 
 
 def test_technical_returns_full_series_and_preserves_sdk_initial_values(kline):
+    pytest.importorskip('AmazingData')
     result = analyze_technical(kline, indicator='MA')['MA']
     pd.testing.assert_index_equal(result.index, kline.index)
     # SDK MA uses the available initial window, unlike a full-window-only MA.
@@ -71,6 +72,7 @@ def test_technical_returns_full_series_and_preserves_sdk_initial_values(kline):
 
 
 def test_all_technical_indicators_include_volume_weighted_xs(kline):
+    pytest.importorskip('AmazingData')
     kline['volume'] = np.arange(len(kline)) * 50. + 1000.
     result = analyze_technical(kline)
     assert len(result) == 56

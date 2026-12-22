@@ -167,7 +167,7 @@ def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
     from src.quality_pool import screener
 
     stub, _, codes, cal = start(world)
-    strategy = stub.load_script(BASE / 'pool_rotation_five_factor.py')
+    strategy = stub.load_script(BASE / 'pool_rotation_adjusted_v1_1.py')
     stocks = codes[:4]
     asof = cal[269]
     for code, rise in zip(stocks, [0.012, 0.006, 0.004, 0.004]):
@@ -178,7 +178,7 @@ def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
     names = {code: code.split('.')[0] for code in stocks}
     closes = pd.DataFrame({names[code]: stub.closes[code].loc[:asof].tail(253) for code in stocks})
     fundamentals = values.rename(index=names, columns={
-        'roe': 'roe_ttm_pct', 'growth': 'np_yoy_pct', 'pb_ratio': 'pb'})
+        'roe': 'roe_ttm_pct', 'growth': 'adjusted_yoy_pct', 'pb_ratio': 'pb'})
 
     ranked, local = screener.rank_pool(list(closes), closes, fundamentals)
 
@@ -491,7 +491,45 @@ def test_adjusted_equal_groups_ignore_growth_after_qualification(world, version)
     assert strategy._rank_entries(cal[269], {a, b, c}, values) == (entries, ranks)
 
 
-@pytest.mark.parametrize('version', [1, 2, 4, 5])
+def test_adjusted_v1_1_requires_positive_profit_for_entry_and_hold(world):
+    stub, strategy, codes, cal, _ = adjusted_world(world, '1_1')
+    a, b, c = codes[:3]
+    history = strategy.get_history_fundamentals
+    amounts = {code: (120., 100.) for code in codes}
+    amounts.update({a: (-50., -100.), b: (150., 100.), c: (120., 100.)})
+
+    def custom_history(batch, fields, watch_date, count, interval, stat_by_year):
+        if fields[0]._table == 'indicator':
+            assert count == 5 and not stat_by_year
+            return pd.DataFrame([
+                (code, period, pub, value)
+                for code in batch
+                for period, pub, value in [
+                    ('2024-03-31', '2024-04-01', amounts[code][0]),
+                    ('2023-03-31', '2023-04-01', amounts[code][1]),
+                ]
+            ], columns=['code', 'statDate', 'pubDate', 'adjusted_profit'])
+        return history(batch, fields, watch_date, count, interval, stat_by_year)
+
+    strategy.get_history_fundamentals = custom_history
+    stub.run_days(cal[270:271])
+    assert strategy._held(stub.ctx) == {b, c, *codes[3:7]}, stub.logs
+    passed, failed, values = strategy._quality(cal[269], set(codes), set(codes), set())
+    assert a not in passed
+    assert 'adjusted_profit_nonpos' in failed[a]
+    assert (values.loc[a, 'growth'], values.loc[a, 'adjusted_profit']) == (50., -50.)
+
+    amounts[codes[3]] = (-50., -100.)
+    stub.run_days(cal[271:272])
+    assert codes[3] not in strategy._held(stub.ctx)
+    assert 'adjusted_profit_nonpos' in stub.g.audit_decisions[cal[271].date(), codes[3]][-1]
+    strategy.on_strategy_end(stub.ctx)
+    assert 'quality_momentum_adjusted_v1_1_decisions.csv' in stub.exports
+    assert 'quality_momentum_adjusted_v1_1_adjusted_coverage.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+@pytest.mark.parametrize('version', [1, '1_1', 2, 4, 5])
 def test_adjusted_exact_period_visibility_and_base(world, version):
     stub, strategy, codes, cal, _ = adjusted_world(world, version)
     stub.g.last_signal_day = cal[270]

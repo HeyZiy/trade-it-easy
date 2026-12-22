@@ -2,6 +2,14 @@
 
 A personal portfolio management and quantitative execution system tracking multi-strategy allocations, cash and custody balances, fund subscriptions and redemptions, and daily net-asset-value records.
 
+## Strategy versions
+
+**账户版** uses the Portfolio Ledger and Portfolio Config to generate recommendations. The user confirms trades before recording them. See [账户版策略规则](docs/ALLOCATION.md).
+
+**研究版** runs experiments, backtests and comparisons. Its results do not change the Portfolio Ledger. See [研究版入口](research/README.md).
+
+These names describe how a strategy is used. Report local changes and server deployments separately.
+
 ## Language
 
 **Portfolio Ledger**:

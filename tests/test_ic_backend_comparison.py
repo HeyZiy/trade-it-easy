@@ -3,6 +3,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+pytest.importorskip('scipy')
+
 from research.tools.factor_analysis import clean, evaluate_period
 
 

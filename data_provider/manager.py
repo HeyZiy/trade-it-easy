@@ -116,7 +116,7 @@ class DataFetcherManager:
            0. AkshareFetcher
            1. EfinanceFetcher
 
-        Tushare 不在此列：它只声明个股日线（`KIND_STOCK_DAILY`），实盘链当前
+        Tushare 不在此列：它只声明个股日线（`KIND_STOCK_DAILY`），账户版当前
         无个股日线消费方，且账号积分不足以覆盖 ETF 日线与实时 Pro 接口，
         留在列表里就是一个每次必失败的占位。`TushareFetcher` 类保留，
         要启用时在 REALTIME_SOURCE_PRIORITY / 本列表显式加入即可。

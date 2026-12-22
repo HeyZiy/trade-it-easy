@@ -16,7 +16,7 @@ Python 标准库单文件服务（`dashboard.py`，ThreadingHTTPServer + Basic �
 
 ## Product Purpose
 
-个人 A 股交易策略系统的操作看板。把不同策略与待定组合的持仓、建议、流水集中呈现，供用户核对并执行。
+交易工作台展示[账户版](ALLOCATION.md)的持仓、建议和流水，供用户核对并执行。[研究版](../research/README.md)用于策略实验和回测，结果不写入账户。
 成功 = 建议核对成本低、记账准确、与策略研究页口径一致；所有买卖指令仅是建议，确认成交后才记账。
 
 ## Positioning
@@ -34,8 +34,8 @@ Python 标准库单文件服务（`dashboard.py`，ThreadingHTTPServer + Basic �
 
 - 页面：交易工作台（账户总览/持仓（按标的 × 交易账户列示，含在途申购与各账户现金）/赎回进度/流水/建议/研究报告）、ETF 择时研究页（`/research/timing`）、账户设置（目标占比、交易账户、费用、长期配置配比、标的池、历史配置）。
 - 记账事件类型见 `src/account_replay.py`（`make_event` 白名单 + `_Replay.apply`），新增类型必须走全触点（见 skill trade-it-easy-dev 的 ledger-event-types 参考）。
-- 四个组合：长期配置（allocation）、跨资产动量（signal）、质量动量（signal）、待定组合（holding，承接正式策略外全部持仓与现金）。
-- 未决：不做多账户共享、不接实盘自动下单（已确认，2026-11）。
+- 四个组合：长期配置（allocation）、跨资产动量（signal）、质量动量（signal）、待定组合（holding，承接三个策略以外的持仓与现金）。
+- 账户版不支持多账户共享，也不自动向券商下单（2026-11 确认）。
 
 ## Brand Commitments
 

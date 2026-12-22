@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
+
+pytest.importorskip('akshare')
 
 from research.studies.timing.assets import ASSETS, AssetSpec, ValuationSource
 from research.studies.timing import scan as l1

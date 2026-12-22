@@ -377,6 +377,21 @@ def strategy_facts(
     }
 
 
+def _outside_sale_value(product: dict[str, Any], view: dict[str, Any], key: str) -> float | None:
+    """目标外持仓只计算已确认且尚未申请赎回的市值，不含在途申购。"""
+    value = product["market_value"]
+    if not value or product["kind"] != "fund":
+        return value
+    reserved = sum(
+        order["qty"] for order in view.get("fund_redeem_pending", {}).values()
+        if order["strategy"] == key and order["code"] == product["code"]
+    )
+    if not reserved:
+        return value
+    remaining = max(0, round(product["qty"] - reserved, 6))
+    return round(remaining * product["nav"], 2)
+
+
 def allocation_view(
     state: dict[str, Any],
     view: dict[str, Any],
@@ -404,6 +419,10 @@ def allocation_view(
             relative_review=deviation.relative_review,
             trade_eligible=deviation.trade_eligible,
         )
+        if group.get("outside"):
+            value = _outside_sale_value(group["products"][0], view, key)
+            group["sale_value"] = value
+            group["trade_eligible"] = value is not None and value >= MIN_TRADE_AMOUNT
     row["allocation_groups"] = groups
     # 现金是残差、不能单独交易；现金破带时改走全量再平衡，让其余行把现金带回目标。
     cash_deviation = deviations.get("CASH")
@@ -666,7 +685,7 @@ def publish_quality_cycle(
         )
         published = account_advice.make_signal(day, state, execution_snapshot, plan=plan)
     except Exception as exc:
-        logger.exception("质量动量实际账户建议更新失败")
+        logger.exception("质量动量账户版建议更新失败")
         published = {"date": day, "issues": str(exc)}
     commit(state, published)
     rows, status = account_advice.advice(

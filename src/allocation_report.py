@@ -36,6 +36,16 @@ def allocation_actions(valuation: PortfolioValuation):
         orders = {order["code"]: order for order in strategy["suggestions"]}
         for group in strategy["allocation_groups"]:
             code = group["id"]
+            if group.get("outside"):
+                if group["trade_eligible"]:
+                    product = group["products"][0]
+                    label = group["name"]
+                    if product["kind"] == "fund":
+                        label = product.get("name") or names.get(product["code"]) or "场外基金"
+                    actions[f"{key}:{code}:卖出"] = (
+                        name, f"清仓 {label}（{product['code']}）约 {group['sale_value']:,.2f} 元｜目标外持仓"
+                    )
+                continue
             order = orders.get(code)
             if order:
                 direction = "卖出" if order["side"] == "sell" else "买入"
@@ -89,7 +99,7 @@ def deferred_sell_actions(valuation: PortfolioValuation, suppressed: dict[str, d
         if strategy["status"] != "已分配":
             continue
         for group in strategy["allocation_groups"]:
-            if not (group["trade_eligible"] and group["gap_amount"] > 0):
+            if not group["trade_eligible"] or not (group.get("outside") or group["gap_amount"] > 0):
                 continue
             codes = [row["code"] for row in group["products"] if row.get("kind") == "fund"]
             if group["id"].startswith(portfolio_config.FUND_PREFIX):
@@ -121,7 +131,7 @@ def render_sell_reminders_section(reminders, *, actions=None, valuation=None, ne
         for action_key in actions:
             parts = action_key.split(":")
             if parts[0] == "core" and parts[-1] == "卖出":
-                if len(parts) >= 4 and parts[1] == "FUND":
+                if len(parts) >= 4 and parts[1] in {"FUND", "outside-fund"}:
                     rebalance_sell_codes.add(parts[2])
                 elif valuation is not None:
                     group_id = parts[1]

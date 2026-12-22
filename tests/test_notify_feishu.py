@@ -4,6 +4,10 @@
 import json
 import types
 
+import pytest
+
+pytest.importorskip('markdown2')
+
 from src.notify.email import EmailChannel
 from src.notify.service import FeishuChannel, NotificationService
 

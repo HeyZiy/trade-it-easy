@@ -1,4 +1,4 @@
-"""聚宽跨资产轮动：20 日等权对数斜率（可选 × R²），严格正值准入。"""
+"""聚宽跨资产轮动研究版采用 20 日等权对数斜率（可选 × R²），严格正值准入。"""
 
 from jqdata import *
 import builtins
@@ -8,7 +8,7 @@ import numpy as np
 LOOKBACK_DAYS = 20
 TARGET_COUNT = 2
 POOL_MODE = 'A'          # 可选: 'BASE'(原16只) / 'A'(精简宏观跨资产12只) / 'B'(银河8分类扩池32只)
-USE_R2_PENALTY = True    # True: slope * R²；False: 纯对数回归斜率（与当前实盘口径一致）
+USE_R2_PENALTY = True    # True: slope * R²；False: 纯对数回归斜率（与账户版一致）
 COMMISSION = 0.0002
 MIN_COMMISSION = 5.0
 ROUND_LOT = 100

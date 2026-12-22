@@ -85,7 +85,7 @@ def test_old_holding_missing_momentum_does_not_pause_round(env):
 def test_known_quality_failure_wins_over_missing_valuation():
     code = '600001'
     audit = {code: {}}
-    fund = pd.DataFrame({'roe_ttm_pct': [5.], 'np_yoy_pct': [20.],
+    fund = pd.DataFrame({'roe_ttm_pct': [5.], 'adjusted_profit': [120.], 'adjusted_yoy_pct': [20.],
                          'pe_used': [np.nan], 'pb': [2.]}, index=[code])
     status = pd.DataFrame({'is_st': [False]}, index=[code])
     screener.build_pool({code}, fund, status, audit=audit)

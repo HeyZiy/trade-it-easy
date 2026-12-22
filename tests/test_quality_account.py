@@ -1,4 +1,4 @@
-"""质量动量实际账户闭环：真实选股核、独立持仓状态、人工成交及共享账户边界。"""
+"""验证质量动量账户版的选股、独立持仓状态、人工成交及共享账户边界。"""
 
 from datetime import date
 import json
@@ -380,7 +380,7 @@ def test_quality_cycle_runs_through_single_injected_feed_adapter(tmp_path, env):
 
         def fetch_fundamentals(self, codes, asof, raw_closes=None, *, min_profit_yoy=None):
             return pd.DataFrame.from_dict(
-                {c: dict(roe_ttm_pct=16.0, np_yoy_pct=20.0, pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
+                {c: dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0, pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
                  for c in codes},
                 orient="index",
             )

@@ -42,7 +42,7 @@ def _patch_signal_data(monkeypatch, universe={"600001", "600002"},
     monkeypatch.setattr(feeds, "raw_closes_at", lambda codes, asof: {c: 10.0 for c in codes})
     monkeypatch.setattr(feeds, "fetch_fundamentals",
                         lambda codes, asof, raw_closes=None, *, min_profit_yoy=None: pd.DataFrame.from_dict(
-                            {c: dict(roe_ttm_pct=16.0, np_yoy_pct=20.0,
+                            {c: dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0,
                                      pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
                              for c in codes},
                             orient="index"))
@@ -131,7 +131,7 @@ def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
                                held_codes=set(), state_writer=lambda _: None)
     table = report.split(signal.POOL_HEADING)[1]
     assert "通过质量筛选 9 只，参与五因子排名 8 只" in table
-    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 补位第 1 顺位 | 16.0% | +20.0% | 14.00 | 15.00 | 2.00 |" in table
+    assert "| 1 | 样例股票（600001） | 50.00 | +0.00% | 补位第 1 顺位 | 16.0% | 120.00 | +20.00% | 14.00 | 15.00 | 2.00 |" in table
     assert "| 7 | 600007 | 50.00 | +0.00% | 补位第 7 顺位 |" in table and "| — | 600009 |" in table
     assert industry_requests == [codes[:-1]]
     assert current["pending_plan"]["selected"] == codes[:-1]
@@ -174,9 +174,41 @@ def test_signal_prefilters_candidate_st_and_missing_status(env):
     signal.run_signal(date(2026, 10, 2), state=current,
                       held_codes={'600001'}, state_writer=lambda _: None)
 
-    assert calls == [(['600001'], None), (['600003'], config.NP_YOY_MIN)]
+    assert calls == [(['600001'], None), (['600003'], config.ADJUSTED_YOY_MIN)]
     assert current['exit_queue'] == {'600001': 'out_of_pool'}
     assert current['pending_plan']['selected'] == ['600003']
+
+
+def test_v11_holding_exits_unknowns_and_recovered_eligibility(env):
+    held = {'600001', '600002', '600003', '600004', '600005'}
+    _patch_signal_data(env, universe=held | {'600006', '600007'})
+    original = feeds.fetch_fundamentals
+
+    def financials(codes, *args, **kwargs):
+        frame = original(codes, *args, **kwargs)
+        frame['np_yoy_pct'] = 50.
+        for code, profit, growth in [
+            ('600001', -10., 50.), ('600002', 0., None), ('600003', 110., 10.),
+            ('600004', 100., None), ('600005', 120., 20.),
+            ('600006', None, None), ('600007', 130., 30.),
+        ]:
+            if code in codes:
+                frame.loc[code, ['adjusted_profit', 'adjusted_yoy_pct']] = [profit, growth]
+        if '600005' in codes:
+            frame.at['600005', 'np_yoy_pct'] = -10.
+        return frame
+
+    env.setattr(feeds, 'fetch_fundamentals', financials)
+    env.setattr(signal, 'names_for', lambda _: {})
+    state = signal.empty_state()
+    state['exit_queue'] = {'600005': 'out_of_pool'}
+    report = signal.run_signal(date(2026, 10, 2), state=state, held_codes=held, state_writer=lambda _: None)
+    assert set(state['exit_queue']) == {'600001', '600002', '600003'}
+    assert state['pending_plan']['deferred'] == ['600004']
+    assert set(state['pending_plan']['kept']) == {'600004', '600005'}
+    assert set(state['pending_plan']['selected']) == {'600004', '600005', '600007'}
+    assert '单季扣非归母非正' in report and '单季扣非同比未达标' in report
+    assert '| 600004 | 暂缓判断 | — | 100.00 | — |' in report
 
 
 def test_restore_keeps_exit_queue_and_ignores_legacy_state_version():

@@ -11,7 +11,7 @@ import { chartSection } from './performance.js';
 import { custodyName } from './trading-accounts.js';
 
 const ALLOCATION_TOLERANCE = 0.01;
-const allocationToleranceNote = `${ALLOCATION_TOLERANCE*100} 个百分点内视为配平`;
+const allocationToleranceNote = `目标权重大于零的配置项在偏离不超过 ${ALLOCATION_TOLERANCE*100} 个百分点时视为配平。目标权重为零时，差额为零才视为配平`;
 const isAllocationBalanced = deviation => Math.abs(deviation) <= ALLOCATION_TOLERANCE + Number.EPSILON;
 
 const pendingNote = amount => amount > 0 ? `<small>${includedPending(amount)}</small>` : '';
@@ -544,7 +544,7 @@ export function createPortfolioView({
     const pct=value=>finite(value)?`${(value*100).toFixed(2)}%`:'—';
     const thresholds = strategy.rebalance_thresholds;
     const suggestions = strategy.suggestions || [];
-    const thresholdNote = thresholds ? `偏离达到 ${(thresholds.single*100).toFixed(0)} 个百分点或该项目标权重的 ${(thresholds.relative*100).toFixed(0)}%（先达先触发）时重点高亮；破带且缺口≥${thresholds.trade_amount.toFixed(0)} 元、可换算整手时，提供参考份额。` : '偏离提醒阈值暂不可用。';
+    const thresholdNote = thresholds ? `偏离达到 ${(thresholds.single*100).toFixed(0)} 个百分点或该项目标权重的 ${(thresholds.relative*100).toFixed(0)}% 时重点高亮。达到任一阈值且缺口≥${thresholds.trade_amount.toFixed(0)} 元、可换算整手时，提供参考份额。目标外持仓单独判断，可卖市值达到 ${thresholds.trade_amount.toFixed(0)} 元就提醒清仓。已预约卖出的基金按预约日期提醒。` : '偏离提醒阈值暂不可用。';
     let basisNote = '请先在账户设置中填写策略目标占比。';
     if (budget > 0) {
       basisNote = '目标金额 = 配置目标资产 × 配置项权重。配比偏离按配置目标资产计算。';
@@ -572,7 +572,7 @@ export function createPortfolioView({
       if (!finite(gap)) {
         const status = finite(strategy.budget_pct) ? '待估值' : '待设置目标';
         difference = `<span class="subtle">${status}</span>`;
-      } else if (!review && isAllocationBalanced(deviation)) {
+      } else if (!review && (weight === 0 ? gap === 0 : isAllocationBalanced(deviation))) {
         difference = '<span class="subtle">已配平</span>';
       } else {
         const deviationText = finite(relative) ? `相对偏离 ${pct(relative)}` : `偏离 ${(deviation*100).toFixed(2)} 个百分点`;

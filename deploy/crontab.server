@@ -40,7 +40,7 @@
 #     不要把锁放回 /tmp，否则系统服务与 cron 看不到同一文件。
 # =============================================
 
-# ── 卫星仓：每交易日 14:40 先跨资产动量、后质量动量，各自更新实际账户建议并推送 ──
+# ── 卫星仓：每交易日 14:40 先跨资产动量、后质量动量，依次更新账户版建议并推送 ──
 40 14 * * 1-5 cd /root/trade-it-easy && { /root/miniconda/envs/rt/bin/python -m src.strategy_jobs run rotation --trigger cron; /root/miniconda/envs/rt/bin/python -m src.strategy_jobs run quality --trigger cron; } > /dev/null 2>> logs/cron_error.log
 
 # ── 收盘成绩：当日18:30（北京时间）采集投资账户当日收盘估值，并回补最近5个交易日不完整记录；

@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+pytest.importorskip('scipy')
+
 from research.tools.factor_analysis import (
     analyze_factor, analyze_factors, combine_factors, evaluate_period, rank_ic, render_report,
 )

@@ -8,7 +8,7 @@ import portfolio_report as entry
 from data_provider import fund_names, security_names
 from data_provider.closing_prices import ClosingPrices
 from src import allocation_report, portfolio_config
-from src.portfolio_ledger import PortfolioLedger
+from src.portfolio_ledger import PortfolioLedger, RecordEvent, SaveSellReminder
 from src.portfolio_ledger._store import read_ledger_raw
 
 NOW = datetime(2026, 9, 24, 8, 30, tzinfo=timezone(timedelta(hours=8)))
@@ -136,9 +136,66 @@ def test_close_reports_allocation_actions_and_reprices_pending_suggestions(accou
     assert (tmp_path / "reports/allocation_rebalance_20260925.md").read_text(encoding="utf-8") == sent[1]
 
 
-def test_close_report_names_an_existing_off_exchange_fund(tmp_path, monkeypatch):
-    from src.portfolio_ledger import RecordEvent
+def test_outside_fund_clearance_respects_reservations_and_reminders(account, tmp_path, monkeypatch):
+    monkeypatch.setattr("src.portfolio_ledger._ports.ShanghaiClock.today", lambda self: date(2026, 9, 30))
+    path = tmp_path / "outside.json"
+    ledger = PortfolioLedger.initialize(
+        path, asof="2026-09-21", cash=80000,
+        positions=[dict(code="510300", count=8000, price=10, strategy="core")],
+        budgets={"core": 1}, targets={"510300": 0.5}, cash_allocations={"core": 80000},
+    )
+    monkeypatch.setattr(entry, "DEFAULT_PATH", path)
+    monkeypatch.setattr(fund_names, "names_for", lambda codes: {c: "鹏华成长先锋混合A" for c in codes})
+    monkeypatch.chdir(tmp_path)
+    sent = []
+    monkeypatch.setattr(allocation_report, "notify", lambda report: sent.append(report) or True)
+    code = "020884"
 
+    def record(side, day="2026-09-22", **fields):
+        ledger.apply(RecordEvent(
+            dict(date=day, side=side, strategy="core", code=code, **fields),
+            request_id=side, revision=ledger.snapshot().revision,
+        ))
+
+    record("fund_buy", qty=434.98, amount=634.85, nav=1.4595, nav_date="2026-09-22")
+    close = NOW.replace(hour=18)
+    preview, errors = entry.run(now=close, dry_run=True)
+    assert not errors and "清仓 鹏华成长先锋混合A（020884）" in preview
+    assert "634.85 元" in preview and "目标外持仓" in preview
+    ledger.apply(SaveSellReminder(dict(
+        code=code, strategy="core", buy_date="2026-09-22", target_days=7, planned_scope="all",
+    )))
+    assert entry.run(now=close)[1] == 0 and not sent
+    assert "已预约延后" in (tmp_path / "reports/allocation_rebalance_20260924.md").read_text(encoding="utf-8")
+
+    due = close.replace(day=28)
+    assert entry.run(now=due)[1] == 0
+    assert entry.run(now=due)[1] == 0 and len(sent) == 1
+    assert "清仓" in sent[0] and "当前仍触发再平衡卖出" in sent[0]
+    record("fund_redeem_pending", day="2026-09-29", qty=200)
+    record("fund_pending", day="2026-09-29", amount=500, nav_date="2026-09-29",
+           subscription_fee={"kind": "none", "value": 0})
+    assert entry.run(now=close.replace(day=29))[1] == 0 and len(sent) == 1
+
+
+@pytest.mark.parametrize("price,expected", [(3.9999, False), (4, True), (50, True)])
+def test_outside_listed_clearance_uses_amount_only(account, tmp_path, monkeypatch, price, expected):
+    path = tmp_path / "listed.json"
+    ledger = PortfolioLedger.initialize(
+        path, asof="2026-09-21", cash=80000,
+        positions=[dict(code="588000", count=100, price=price, strategy="core")],
+        budgets={"core": 1}, targets={"510300": 0.5}, cash_allocations={"core": 80000},
+    )
+    monkeypatch.setattr(ClosingPrices, "close_prices", lambda _, codes, day: {c: price for c in codes})
+    ledger.reconcile({"close"}, asof="2026-09-22")
+    val = ledger.valuation("2026-09-22", now=NOW.replace(day=22, hour=19))
+    actions = allocation_report.allocation_actions(val)
+    assert ("core:588000:卖出" in actions) is expected
+    if expected:
+        assert "清仓" in actions["core:588000:卖出"][1]
+
+
+def test_close_report_names_an_existing_off_exchange_fund(tmp_path, monkeypatch):
     path = tmp_path / "fund_account.json"
     ledger = PortfolioLedger.initialize(
         path,

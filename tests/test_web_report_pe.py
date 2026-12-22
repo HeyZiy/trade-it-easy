@@ -6,6 +6,8 @@ import pandas as pd
 import pytest
 import requests
 
+pytest.importorskip('akshare')
+
 from research.studies.timing import web_report as wrp
 from research.tools.etf_data import fetch_em
 from akshare.stock_feature.stock_a_indicator import get_cookie_csrf  # noqa: F401  (patch target)
