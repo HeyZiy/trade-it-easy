@@ -351,3 +351,159 @@ def test_history_gate_refill_and_cutoff(world, tmp_path):
     calls.clear()
     strategy._history_filter(asof, codes, {c: {} for c in codes})
     assert calls == [asof.date()]
+
+
+def adjusted_world(world, version):
+    stub, _, codes, cal = start(world)
+    strategy = stub.load_script(BASE / f'pool_rotation_adjusted_v{version}.py')
+    stub.initialize()
+    stub.date_tables['valuation']['market_cap'] = 1.
+    strategy.income = type(stub._module.indicator)('income')
+    strategy._update_paths = lambda *args: None
+    amounts = dict.fromkeys(codes, 120.)
+
+    def history(batch, fields, watch_date, count, interval, stat_by_year):
+        assert watch_date == cal[cal.get_loc(stub.today) - 1].date()
+        assert interval == ('1y' if stat_by_year else '1q')
+        if fields[0]._table == 'indicator':
+            assert count == 5 and not stat_by_year
+            return pd.DataFrame([
+                (code, period, pub, value)
+                for code in batch
+                for period, pub, value in [('2024-03-31', '2024-04-01', amounts[code]),
+                                           ('2023-03-31', '2023-04-01', 100.)]
+            ], columns=['code', 'statDate', 'pubDate', 'adjusted_profit'])
+        dates = (['2021-12-31', '2022-12-31', '2023-12-31'] if stat_by_year else
+                 ['2023-06-30', '2023-09-30', '2023-12-31', '2024-03-31'])
+        assert count == len(dates)
+        return pd.DataFrame([
+            (code, period, '2024-04-01', 10e6, 2e6) for code in batch for period in dates
+        ], columns=['code', 'statDate', 'pubDate', 'total_operating_revenue', 'np_parent_company_owners'])
+
+    strategy.get_history_fundamentals = history
+    return stub, strategy, codes, cal, amounts
+
+
+def test_adjusted_v1_replaces_filter_score_and_exit(world):
+    stub, strategy, codes, cal, amounts = adjusted_world(world, 1)
+    a, b, c = codes[:3]
+    stub.date_tables['indicator'].loc[0, strategy.GROWTH_FIELD] = -5.
+    amounts.update({a: 150., b: 110., c: None})
+    stub.run_days(cal[270:271])
+    assert strategy._held(stub.ctx) == {a, *codes[3:]}, stub.logs
+    row = dict(zip(strategy.AUDIT_COLUMNS['decisions'],
+                   stub.g.audit_decisions[cal[270].date(), a], strict=True))
+    assert (row['parent_yoy'], row['adjusted_yoy'], row['growth_score']) == (-5., 50., 100.)
+    assert row['pe_used'] == pytest.approx(12.5)
+    amounts.update({a: None, b: 125.})
+    stub.run_days(cal[271:272])
+    assert a in strategy._held(stub.ctx) and not stub.g.exit_pending
+    amounts[a] = 110.
+    stub.run_days(cal[272:273])
+    assert strategy._held(stub.ctx) == {b, *codes[3:]}
+    assert stub.g.audit_decisions[cal[272].date(), a][-2:] == ('sell_plan', 'adjusted_growth_low')
+    strategy.on_strategy_end(stub.ctx)
+    assert 'quality_momentum_adjusted_v1_adjusted_coverage.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+@pytest.mark.parametrize('version', [2, 4])
+def test_adjusted_floor_gates_only_new_entries_after_ranking(world, version):
+    stub, strategy, codes, cal, amounts = adjusted_world(world, version)
+    a, b, c = codes[:3]
+    stub.date_tables['indicator'].loc[:2, strategy.GROWTH_FIELD] = [90., 80., 70.]
+    amounts.update({a: 100., b: None, c: 101.})
+    stub.run_days(cal[270:271])
+    assert strategy._held(stub.ctx) == set(codes[2:]), stub.logs
+
+    def decision(code):
+        return dict(zip(strategy.AUDIT_COLUMNS['decisions'],
+                        stub.g.audit_decisions[cal[270].date(), code], strict=True))
+
+    assert decision(a)['reason'] == 'adjusted_nonpositive'
+    assert decision(b)['reason'] == 'adjusted_missing'
+    assert decision(c)['score_rank'] == 3 and decision(c)['decision'] == 'buy_plan'
+    if version == 4:
+        assert decision(c)['growth_score'] is None and decision(c)['parent_yoy'] == 70.
+    amounts.update({a: 105., c: 80.})
+    stub.run_days(cal[271:272])
+    assert c in strategy._held(stub.ctx) and len(stub.g.audit_rows['adjusted_coverage']) == 1
+    stub.date_tables['indicator'].loc[2, strategy.GROWTH_FIELD] = 10.
+    stub.run_days(cal[272:273])
+    assert strategy._held(stub.ctx) == {a, *codes[3:]}
+    assert stub.g.audit_decisions[cal[272].date(), c][-1] == 'profit_growth_low'
+    strategy.on_strategy_end(stub.ctx)
+    assert f'quality_momentum_adjusted_v{version}_decisions.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+def test_adjusted_v5_swaps_primary_exit_and_entry_floor(world):
+    stub, strategy, codes, cal, amounts = adjusted_world(world, 5)
+    a, b, c = codes[:3]
+    parent = stub.date_tables['indicator']
+    parent.loc[:2, strategy.GROWTH_FIELD] = [0., float('nan'), 8.]
+    amounts[c] = 125.
+    stub.run_days(cal[270:271])
+    assert strategy._held(stub.ctx) == set(codes[2:]), stub.logs
+
+    def decision(code):
+        return dict(zip(strategy.AUDIT_COLUMNS['decisions'],
+                        stub.g.audit_decisions[cal[270].date(), code], strict=True))
+
+    assert decision(a)['reason'] == 'parent_nonpositive'
+    assert decision(b)['reason'] == 'parent_missing'
+    row = decision(c)
+    assert (row['score_rank'], row['decision'], row['growth_score']) == (3, 'buy_plan', None)
+    assert (row['parent_yoy'], row['adjusted_yoy']) == (8., 25.)
+
+    # 归母在 0% 至 10% 之间、转负、缺失均不会触发持仓退出。
+    stub.run_days(cal[271:272])
+    parent.loc[2, strategy.GROWTH_FIELD] = -5.
+    stub.run_days(cal[272:273])
+    parent.loc[2, strategy.GROWTH_FIELD] = float('nan')
+    amounts[c] = None
+    stub.run_days(cal[273:274])
+    assert c in strategy._held(stub.ctx) and not stub.g.exit_pending
+    assert len(stub.orders) == 6
+
+    parent.loc[:2, strategy.GROWTH_FIELD] = [1., 30., 50.]
+    amounts.update({a: None, b: 111., c: 110.})
+    stub.run_days(cal[274:275])
+    assert strategy._held(stub.ctx) == {b, *codes[3:]}
+    assert stub.g.audit_decisions[cal[274].date(), c][-2:] == ('sell_plan', 'adjusted_growth_low')
+    strategy.on_strategy_end(stub.ctx)
+    assert 'quality_momentum_adjusted_v5_decisions.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+@pytest.mark.parametrize('version', [4, 5])
+def test_adjusted_equal_groups_ignore_growth_after_qualification(world, version):
+    stub, strategy, codes, cal, _ = adjusted_world(world, version)
+    a, b, c = codes[:3]
+    stub.closes[b].loc[cal[150]:] *= 1.1
+    values = pd.DataFrame(dict(roe=[25., 16., 17.], growth=[11., 50., 500.],
+                               pe_used=[15., 20., 10.], pb_ratio=[2., 1., 3.]), index=[a, b, c])
+    entries, ranks = strategy._rank_entries(cal[269], {a, b, c}, values)
+    assert entries == [a, b, c]
+    for code, score in [(a, 350 / 6), (b, 300 / 6), (c, 250 / 6)]:
+        assert ranks[code]['entry_score'] == pytest.approx(score)
+    values['growth'] = [500., 11., 50.]
+    assert strategy._rank_entries(cal[269], {a, b, c}, values) == (entries, ranks)
+
+
+@pytest.mark.parametrize('version', [1, 2, 4, 5])
+def test_adjusted_exact_period_visibility_and_base(world, version):
+    stub, strategy, codes, cal, _ = adjusted_world(world, version)
+    stub.g.last_signal_day = cal[270]
+    rows = []
+    for code, prior in zip(codes, [-100., 0., 100., 100., 100.]):
+        rows.append((code, '2023q1', '2023-04-01', prior))
+        rows.append((code, '2024q1', '2024-04-01', -80.))
+    rows[5] = (codes[2], '2024q1', str(cal[270].date()), 200.)
+    rows[6] = (codes[3], '2022q4', '2023-02-01', 100.)
+    rows.append((codes[4], '2024q1', '2024-04-01', 150.))
+    strategy.get_history_fundamentals = lambda *a, **kw: pd.DataFrame(
+        rows, columns=['code', 'statDate', 'pubDate', 'adjusted_profit'])
+    reports = pd.Series(pd.Timestamp('2024-03-31'), index=codes[:5])
+    growth = strategy._adjusted_growth(cal[269], reports, 'test')
+    assert growth.dropna().to_dict() == {codes[0]: 20.}

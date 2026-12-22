@@ -81,6 +81,21 @@
 
 将五因子脚本复制到聚宽，设为日频、2016-01-04 至 2026-09-01、初始资金 100 万元，基准中证 800，滑点和手续费由脚本设置。[五因子聚宽脚本](pool_rotation_five_factor.py) · [双闸门开关对照脚本](pool_rotation_no_gates.py) · [版本对照与回测结论](STATUS.md)
 
+### 单季扣非同比对照
+
+各脚本独立运行，参数同上。V1、V2 与五因子顺延基线对照，V4 与扣非 V2 对照，V5 与扣非 V4 对照。常态 PE、ROE 的计算口径和两个入场闸门均不变。
+
+| 脚本 | 利润增长规则 | 文件前缀 |
+|---|---|---|
+| [扣非 V1](pool_rotation_adjusted_v1.py) | 入池要求扣非同比 > 10%，按扣非同比评分，持仓降至 10% 及以下退出。归母同比仅记录 | `quality_momentum_adjusted_v1_` |
+| [扣非 V2](pool_rotation_adjusted_v2.py) | 沿用归母同比资格、排名和退出规则。通过 MA20 后只检查新买候选，扣非同比 ≤ 0 或未知则跳过并顺延 | `quality_momentum_adjusted_v2_` |
+| [扣非 V4](pool_rotation_adjusted_v4.py) | 保留 V2 的买入和退出门槛，归母同比的 1/6 权重全部转给 ROE。动量和 ROE 各占 1/3，常态 PE 和 PB 各占 1/6 | `quality_momentum_adjusted_v4_` |
+| [扣非 V5](pool_rotation_adjusted_v5.py) | 保留 V4 四项评分。入池要求扣非同比 > 10%，持仓降至 10% 及以下退出。通过 MA20 后仅对新买候选要求归母同比 > 0，否则顺延 | `quality_momentum_adjusted_v5_` |
+
+沿用旧版增长口径实验的聚宽 `indicator.adjusted_profit` 单季金额，按 T−1 可见的最新财报匹配上年同季，差额除以上年同季绝对值。同期为零或缺少任一期时视为未知，禁止新买，单凭未知不触发持仓退出。该字段与本地扣非归母金额的一致性待核对。
+
+各版在下列五类文件外另存 `adjusted_coverage.csv`，记录查询范围、请求数、缺失数、同比非正数和超过 10% 的数量。V1、V5 区分持仓复核与全市场筛选，V2、V4 仅统计补位候选。`decisions.csv` 的 `parent_yoy`、`adjusted_yoy` 单位均为百分数，`quality_pass` 表示该版排名前的财务及 ST 资格。V2、V4 未检查的股票扣非列留空，实际拦截原因见 `adjusted_missing` 或 `adjusted_nonpositive`。V5 新买拦截原因见 `parent_missing` 或 `parent_nonpositive`，扣非不达标退出记为 `adjusted_growth_low`。V4、V5 的 `growth_score` 列始终留空。
+
 ### 行业相对估值对照
 
 同一脚本顶部的 `VALUATION_VERSION` 控制补位排序。每次回测选一个版本，两个闸门均保持开启，日期和资金沿用上文。已有同区间顺延基线可直接复用。三版买卖资格、行业上限、交易成本和估值组总权重均不变。
