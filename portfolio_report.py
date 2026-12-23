@@ -178,11 +178,13 @@ def run(*, asof=None, dry_run=False, now=None, backfill=False, no_notify=False, 
             else:
                 logger.warning("收盘记录待重新估值，跳过再平衡报告")
 
+            custody_view = active_ledger.snapshot(target).raw if due_reminders else None
             reminder_section = allocation_report.render_sell_reminders_section(
                 due_reminders,
                 actions=actions,
                 valuation=val,
                 next_trade_day=next_trade_day,
+                view=custody_view,
             )
             if actions is not None:
                 if dry_run:

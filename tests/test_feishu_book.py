@@ -45,6 +45,51 @@ def test_feishu_buy_sell_and_redelivery_use_shared_ledger(tmp_path):
     assert snap.positions[0]["count"] == 100
 
 
+def test_trade_command_requires_price(tmp_path):
+    path = tmp_path / "etf_account.json"
+    PortfolioLedger.initialize(
+        path,
+        asof="2025-01-06",
+        cash=500,
+        positions=[dict(code="510300", count=100, price=2, strategy="core")],
+        cash_allocations={"core": 500},
+    )
+    reply = handle_message(message("buy c 510300 100", message_id="om_noprice"), path=path, allowed_open_id="ou_owner")
+    assert "未记账" in reply
+
+
+def test_fund_commands_book_pending_purchase_and_redemption(tmp_path):
+    path = tmp_path / "etf_account.json"
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-06",
+        cash=5000,
+        cash_allocations={"core": 5000},
+    )
+    config_path = portfolio_config.path_for(path)
+    config = portfolio_config.load(config_path)
+    config["fund_subscription_fee"] = {"kind": "none", "value": 0}
+    portfolio_config.save_config(config_path, config, portfolio_config.current_revision(config_path))
+    ledger.apply(RecordEvent(
+        dict(date="2025-01-06", side="fund_buy", strategy="core", code="110020",
+             qty=1000, amount=1000, nav=1, nav_date="2025-01-06"),
+        request_id="seed-fund", revision=ledger.snapshot().revision,
+    ))
+    options = dict(path=path, allowed_open_id="ou_owner")
+    buy = handle_message(message("buy c 110020 500", message_id="om_fund_buy"), **options)
+    assert "已记账　2025-01-07　长期配置" in buy
+    assert "场外申购 110020 500.00 元" in buy
+    sell = handle_message(message("sell c 110020 300.5", message_id="om_fund_sell"), **options)
+    assert "已记账" in sell
+    assert "场外赎回 110020 300.5 份" in sell
+    too_much = handle_message(message("sell c 110020 800", message_id="om_fund_over"), **options)
+    assert "未记账" in too_much and "可用份额" in too_much
+    snap = ledger.snapshot("2025-01-07")
+    assert [e["side"] for e in snap.events[-2:]] == ["fund_pending", "fund_redeem_pending"]
+    assert snap.events[-2]["amount"] == 500 and snap.events[-2]["nav_date"] == "2025-01-07"
+    assert snap.events[-1]["qty"] == 300.5 and snap.events[-1]["auto_confirm"] is True
+
+
 def test_position_query_reads_book_by_owner_and_trading_account(tmp_path):
     path = tmp_path / "etf_account.json"
     day = "2025-01-06"

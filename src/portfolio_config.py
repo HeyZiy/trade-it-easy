@@ -64,6 +64,7 @@ OWNERS = {
     HOLDING_AREA: PortfolioOwner("待定组合", "holding", accepts_funds=True),
 }
 OWNER_NAMES = {key: owner.name for key, owner in OWNERS.items()}
+OWNER_SHORTCUTS = {"core": "c", "rotation": "r", "quality": "q", HOLDING_AREA: "h"}
 STRATEGY_NAMES = {key: owner.name for key, owner in OWNERS.items() if owner.kind != "holding"}
 FUND_OWNERS = {key for key, owner in OWNERS.items() if owner.accepts_funds}
 ALLOCATION_NAMES = {key: owner.name for key, owner in OWNERS.items() if owner.kind == "allocation"}
@@ -81,6 +82,18 @@ def fund_only(row):
 
 def grouped(row):
     return fund_only(row) or bool(row.get("etf_codes") or row.get("fund_codes"))
+
+
+def _member_refs(row):
+    listed = [] if row["code"] == "CASH" or fund_only(row) else [row["code"], *row.get("etf_codes", ())]
+    return [f"listed:{code}" for code in listed] + [f"fund:{code}" for code in row.get("fund_codes", ())]
+
+
+def member_sell_order(row):
+    """Return member refs in sell order: configured sells first, then list order."""
+    refs = _member_refs(row)
+    explicit = [ref for ref in row.get("sell_order", ()) if ref in refs]
+    return explicit + [ref for ref in refs if ref not in explicit]
 
 
 def allocation_rows(config):
@@ -205,7 +218,7 @@ def _normalize_allocation(rows, name, valid_weight):
     used_listed, used_funds = set(), set()
     cash = None
     required_fields = {"code", "weight", "asset_type", "tracked_index", "valuation_kind", "dividend_style", "volatility_rank"}
-    allowed_fields = required_fields | {"label", "etf_codes", "fund_codes"}
+    allowed_fields = required_fields | {"label", "etf_codes", "fund_codes", "sell_order"}
     for row in rows:
         if not isinstance(row, dict) or not required_fields <= row.keys() <= allowed_fields:
             raise ValueError("资产配置字段不完整或包含未知字段")
@@ -229,6 +242,15 @@ def _normalize_allocation(rows, name, valid_weight):
             if len(set(members)) != len(members) or used.intersection(members):
                 raise ValueError("同一产品只能归入一个配置，且组内不能重复")
             used.update(members)
+        member_refs = _member_refs(row)
+        if "sell_order" in row:
+            order = row["sell_order"]
+            if (
+                not isinstance(order, list)
+                or any(not isinstance(ref, str) or ref not in member_refs for ref in order)
+                or len(set(order)) != len(order)
+            ):
+                raise ValueError("组内卖出顺序须填写本配置内的产品，且不能重复")
         if not valid_weight(row["weight"]):
             raise ValueError("资产权重须在0至100%之间")
         if row["asset_type"] not in {"equity", "bond", "gold", "cash"}:

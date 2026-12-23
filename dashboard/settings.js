@@ -218,6 +218,7 @@ function editSection(result) {
     row.original=structuredClone(asset);
     const options=(values,current)=>values.map(([value,label])=>`<option value="${value}" ${value===current?'selected':''}>${label}</option>`).join('');
     const listed = !asset.code || asset.code.startsWith('FUND:') ? [] : [asset.code, ...(asset.etf_codes || [])];
+    const orderMap = new Map((asset.sell_order || []).map((ref, index) => [ref, index + 1]));
     row.innerHTML = `
       <div class="entry-grid config-asset-head">
         <label>配置名称<input data-field="label" value="${esc(asset.label || '')}" maxlength="40" placeholder="如创业板"></label>
@@ -253,9 +254,11 @@ function editSection(result) {
       function append(code) {
         const member=document.createElement('div');
         member.className='config-member';
-        member.innerHTML=`<input type="text" inputmode="numeric" required placeholder="六位代码" aria-label="${title}代码" data-member="${kind}"><small></small><button type="button" class="text-button" aria-label="移除${title}">移除</button>`;
+        member.innerHTML=`<input type="text" inputmode="numeric" required placeholder="六位代码" aria-label="${title}代码" data-member="${kind}"><small></small><label class="member-order">卖出顺序<input type="number" min="1" max="99" step="1" data-member-order aria-label="${title}卖出顺序" placeholder="—"></label><button type="button" class="text-button" aria-label="移除${title}">移除</button>`;
         const input=member.querySelector('input');
         input.value=code;
+        const order=orderMap.get(`${kind}:${code}`);
+        if (order) member.querySelector('[data-member-order]').value=order;
         member.querySelector('button').onclick=()=>{
           const next=member.nextElementSibling || member.previousElementSibling;
           member.remove();
@@ -438,6 +441,18 @@ function editSection(result) {
       if (label) asset.label = label;
       if (etfs.length) asset.etf_codes = etfs;
       if (funds.length) asset.fund_codes = funds;
+      const explicitOrder = [...row.querySelectorAll('[data-member]')]
+        .map((input, index) => ({
+          ref: `${input.dataset.member}:${input.value.trim()}`,
+          order: input.closest('.config-member').querySelector('[data-member-order]').value,
+          index,
+        }))
+        .filter(entry => entry.order !== '');
+      if (explicitOrder.length) {
+        asset.sell_order = explicitOrder
+          .sort((a, b) => Number(a.order) - Number(b.order) || a.index - b.index)
+          .map(entry => entry.ref);
+      }
       return asset;
     });
     const cashIndex=draft[key]?.findIndex(row=>row.code==='CASH') ?? -1;

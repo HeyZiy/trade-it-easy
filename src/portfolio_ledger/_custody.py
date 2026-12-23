@@ -95,18 +95,21 @@ def reserved_redemption_shares(
     view: dict[str, Any],
     owner: str | None,
     code: str | None,
-    trading_account: str = UNKNOWN,
+    trading_account: str | None = UNKNOWN,
     *,
     exclude_pending_id: str | None = None,
 ) -> Decimal:
-    """Total share quantity currently reserved by pending Redemption Orders."""
+    """Total share quantity currently reserved by pending Redemption Orders.
+
+    Pass trading_account=None to sum across all Custody Accounts.
+    """
     return sum(
         (
             Decimal(str(row["qty"]))
-            for order_id, row in view["fund_redeem_pending"].items()
+            for order_id, row in view.get("fund_redeem_pending", {}).items()
             if order_id != exclude_pending_id
-            and (row["strategy"], row["code"], row.get("trading_account", UNKNOWN))
-            == (owner, code, trading_account)
+            and (row["strategy"], row["code"]) == (owner, code)
+            and (trading_account is None or row.get("trading_account", UNKNOWN) == trading_account)
         ),
         Decimal(0),
     )

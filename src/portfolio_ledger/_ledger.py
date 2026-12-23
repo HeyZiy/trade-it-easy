@@ -316,7 +316,8 @@ class LedgerSnapshot:
         accounts = (self.config.get("trading_accounts") or {}).get("accounts", {})
         matches = [key for key, row in accounts.items() if row["channel"] == channel and row["name"].strip() == name]
         if not matches:
-            raise ValidationError("请填写看板中显示的场内交易账户名称。")
+            label = "场内" if channel == "listed" else "场外"
+            raise ValidationError(f"请填写看板中显示的{label}交易账户名称。")
         return matches[0]
 
 

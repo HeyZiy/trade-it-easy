@@ -127,6 +127,9 @@ def test_close_reports_allocation_actions_and_reprices_pending_suggestions(accou
     assert entry.run(now=close)[1] == entry.run(now=close)[1] == 0
     assert len(sent) == 1
     assert "长期配置" in sent[0] and "400 份，约 4,000.00 元" in sent[0]
+    assert "记账指令：sell c 510300 400 〔成交价〕" in sent[0]
+    assert "记账指令：buy c 110020 2500.00" in sent[0]
+    assert sent[0].count("记账指令") == 2
     assert "买入 场外固收（110020）约 2,500.00 元" in sent[0]
     assert "仍待处理" not in sent[0]
 
@@ -162,6 +165,7 @@ def test_outside_fund_clearance_respects_reservations_and_reminders(account, tmp
     preview, errors = entry.run(now=close, dry_run=True)
     assert not errors and "清仓 鹏华成长先锋混合A（020884）" in preview
     assert "634.85 元" in preview and "目标外持仓" in preview
+    assert "记账指令：sell c 020884 434.98" in preview
     ledger.apply(SaveSellReminder(dict(
         code=code, strategy="core", buy_date="2026-09-22", target_days=7, planned_scope="all",
     )))
@@ -172,6 +176,7 @@ def test_outside_fund_clearance_respects_reservations_and_reminders(account, tmp
     assert entry.run(now=due)[1] == 0
     assert entry.run(now=due)[1] == 0 and len(sent) == 1
     assert "清仓" in sent[0] and "当前仍触发再平衡卖出" in sent[0]
+    assert "记账指令：sell c 020884 434.98" in sent[0]
     record("fund_redeem_pending", day="2026-09-29", qty=200)
     record("fund_pending", day="2026-09-29", amount=500, nav_date="2026-09-29",
            subscription_fee={"kind": "none", "value": 0})
@@ -193,6 +198,62 @@ def test_outside_listed_clearance_uses_amount_only(account, tmp_path, monkeypatc
     assert ("core:588000:卖出" in actions) is expected
     if expected:
         assert "清仓" in actions["core:588000:卖出"][1]
+        assert "记账指令：sell c 588000 100 〔成交价〕" in actions["core:588000:卖出"][1]
+
+
+def test_grouped_target_sells_follow_member_order_with_commands(tmp_path, monkeypatch):
+    monkeypatch.setattr(ClosingPrices, "close_prices", lambda _, codes, day: {code: 1.0 for code in codes})
+    monkeypatch.setattr("src.portfolio_ledger._ports.TradingCalendarAdapter.trading_dates", lambda self, s, e: calendar(s, e))
+    path = tmp_path / "group.json"
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2026-09-21",
+        cash=1000,
+        positions=[
+            dict(code="510300", count=3000, price=1, strategy="core"),
+            dict(code="510500", count=3000, price=1, strategy="core"),
+        ],
+        budgets={"core": 1},
+        cash_allocations={"core": 1000},
+    )
+    ledger.apply(RecordEvent(
+        {"date": "2026-09-22", "side": "fund_buy", "strategy": "core", "code": "110020",
+         "qty": 1000, "amount": 1000, "nav": 1.0, "nav_date": "2026-09-22"},
+        request_id="group-fund", revision=ledger.snapshot().revision,
+    ))
+    config_path = portfolio_config.path_for(path)
+    config = portfolio_config.load(config_path)
+    expected = portfolio_config.revision(config)
+    config["core"] = [
+        {
+            "code": "510300", "etf_codes": ["510500"], "fund_codes": ["110020"],
+            "label": "宽基组合", "weight": 0.3, "asset_type": "equity",
+            "tracked_index": None, "valuation_kind": "none",
+            "dividend_style": False, "volatility_rank": 0,
+            "sell_order": ["fund:110020", "listed:510500"],
+        }
+    ]
+    portfolio_config.save_config(config_path, config, expected)
+    ledger.reconcile({"close"}, asof="2026-09-22")
+    val = ledger.valuation("2026-09-22", now=NOW.replace(day=22, hour=19))
+    action = allocation_report.allocation_actions(val)["core:510300:卖出"][1]
+    assert "按组内卖出顺序" in action and "需确认交易品种" not in action
+    plan_text = action.split("按组内卖出顺序", 1)[1]
+    assert "先卖 （" not in plan_text and "再卖 （" not in plan_text
+    assert plan_text.index("110020") < plan_text.index("510500") < plan_text.index("510300")
+    assert "记账指令：sell c 110020 1000" in action
+    assert "记账指令：sell c 510500 3000 〔成交价〕" in action
+    assert "记账指令：sell c 510300 900 〔成交价〕" in action
+    assert "可卖份额不足" not in action
+
+    current = portfolio_config.load(config_path)
+    updated = portfolio_config.validate(current)
+    updated["core"][0].pop("sell_order")
+    portfolio_config.save_config(config_path, updated, portfolio_config.revision(current))
+    val = ledger.valuation("2026-09-22", now=NOW.replace(day=22, hour=19))
+    action = allocation_report.allocation_actions(val)["core:510300:卖出"][1]
+    plan_text = action.split("按组内卖出顺序", 1)[1]
+    assert plan_text.index("510300") < plan_text.index("510500") and "110020" not in plan_text
 
 
 def test_close_report_names_an_existing_off_exchange_fund(tmp_path, monkeypatch):
@@ -249,6 +310,7 @@ def test_close_report_names_an_existing_off_exchange_fund(tmp_path, monkeypatch)
     security_names.remember({code: name}, path=fund_names._cache_path())
     val = ledger.valuation(target, now=datetime(2026, 9, 22, 19, 0, tzinfo=NOW.tzinfo))
     assert f"买入 {name}（{code}）" in allocation_report.allocation_actions(val)[action_key][1]
+    assert f"记账指令：buy c {code} 2900.00" in allocation_report.allocation_actions(val)[action_key][1]
 
 
 def test_close_report_stays_quiet_without_actions_and_retries_failed_delivery(tmp_path, monkeypatch):
@@ -291,3 +353,45 @@ def test_expired_close_outside_five_day_window_is_replayed(account, monkeypatch)
     assert old["nav"] == pytest.approx(2100 / 2000)
     assert old["revision"] == ledger_revision(saved, asof=old["date"])
     assert calls and "2026-09-22" not in calls
+
+
+def test_sell_reminder_command_scopes_held_and_reserved_to_same_custody_account(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(allocation_report.fund_names, "lookup", lambda codes: {code: "测试基金" for code in codes})
+    val = SimpleNamespace(
+        fund_names={"020884": "测试基金"},
+        _config_snap=SimpleNamespace(config={"trading_accounts": {"accounts": {
+            "acc_a": {"name": "账户A"},
+            "acc_b": {"name": "账户B"},
+        }}}),
+        payload={
+            "strategy_fund_positions": {"core": {"020884": {"qty": 300.0}}},
+            "fund_redeem_pending": {
+                "p1": {"strategy": "core", "code": "020884", "trading_account": "acc_a", "qty": 100.0},
+                "p2": {"strategy": "core", "code": "020884", "trading_account": "acc_b", "qty": 50.0},
+            },
+        },
+    )
+    custody_view = {
+        **val.payload,
+        "custody_positions": [
+            {"kind": "fund", "strategy": "core", "code": "020884", "account": "acc_a", "qty": 100.0},
+            {"kind": "fund", "strategy": "core", "code": "020884", "account": "acc_b", "qty": 200.0},
+        ],
+    }
+    reminders = [
+        {"code": "020884", "strategy": "core", "trading_account": "acc_a",
+         "remind_date": "2026-09-23", "buy_date": "2026-09-10", "target_days": 7, "planned_scope": "all"},
+        {"code": "020884", "strategy": "core", "trading_account": "acc_b",
+         "remind_date": "2026-09-23", "buy_date": "2026-09-10", "target_days": 7, "planned_scope": "all"},
+    ]
+    scoped = allocation_report.render_sell_reminders_section(reminders, valuation=val, view=custody_view)
+    assert "记账指令：sell c 020884 150" in scoped
+    assert "记账指令：sell c 020884 200" not in scoped
+    assert "记账指令：sell c 020884 250" not in scoped
+
+    # Stripped payload without custody_positions must still subtract all-account reserved shares (300 - 150 = 150).
+    fallback = allocation_report.render_sell_reminders_section([reminders[0]], valuation=val)
+    assert "记账指令：sell c 020884 150" in fallback
+    assert "记账指令：sell c 020884 200" not in fallback

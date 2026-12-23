@@ -230,6 +230,25 @@ def test_same_day_shares_do_not_fund_new_purchase(account):
     assert "当日不可卖" in strategy(account)["advice_status"]
 
 
+def test_render_includes_booking_command_template_with_price_placeholder():
+    from src.etf.rotation_advice import render
+
+    text = render(
+        [
+            {"side": "sell", "code": "588000", "name": "科创50ETF", "qty": 3300, "amount": 4375.8},
+            {"side": "buy", "code": "159981", "name": "能源化工ETF", "qty": 2400, "amount": 4531.2},
+        ],
+        "先卖后买",
+        strategy="rotation",
+    )
+    assert "记账指令：sell r 588000 3300 〔成交价〕" in text
+    assert "记账指令：buy r 159981 2400 〔成交价〕" in text
+    assert "记账指令" not in render(
+        [{"side": "buy", "code": "159981", "name": "能源化工ETF", "qty": 2400, "amount": 4531.2}],
+        "建议已更新",
+    )
+
+
 def test_dismiss_and_new_target(account):
     update(account)
     buy, = strategy(account)["suggestions"]

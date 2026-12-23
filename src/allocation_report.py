@@ -9,8 +9,75 @@ from data_provider import fund_names
 from src import json_store, portfolio_config
 from src.account_advice import MIN_TRADE_AMOUNT, allocation_view
 from src.portfolio_ledger import PortfolioValuation
-from src.portfolio_ledger._custody import UNKNOWN
+from src.portfolio_ledger._custody import UNKNOWN, reserved_redemption_shares
 from src.task_io import notify, save_report
+
+
+def _booking_command(key, side, code, qty):
+    shortcut = portfolio_config.OWNER_SHORTCUTS.get(key)
+    if not shortcut or not isinstance(qty, (int, float)) or qty <= 0 or not float(qty).is_integer():
+        return ""
+    command = "sell" if side == "sell" else "buy"
+    return f"\n记账指令：{command} {shortcut} {code} {int(qty)} 〔成交价〕"
+
+
+def _fund_command(key, side, code, value):
+    shortcut = portfolio_config.OWNER_SHORTCUTS.get(key)
+    if not shortcut or not isinstance(value, (int, float)) or value <= 0:
+        return ""
+    command = "sell" if side == "sell" else "buy"
+    text = f"{value:.2f}" if side == "buy" else f"{round(value, 6):g}"
+    return f"\n记账指令：{command} {shortcut} {code} {text}"
+
+
+def _fund_sell_command(key, product, amount, view):
+    nav, qty = product.get("nav"), product.get("qty")
+    if not nav or nav <= 0 or not qty:
+        return ""
+    reserved = float(reserved_redemption_shares(view, key, product["code"], None))
+    available = max(0, round(qty - reserved, 6))
+    shares = min(available, round(abs(amount) / nav, 2))
+    return _fund_command(key, "sell", product["code"], shares)
+
+
+def _member_ref(product):
+    return f"{product['kind']}:{product['code']}"
+
+
+def _group_sell_plan(key, group, amount, view):
+    """Split a group sell amount across members in configured order, then report shortfall."""
+    products = {_member_ref(product): product for product in group["products"]}
+    order = group.get("sell_order") or list(products)
+    remaining = round(float(amount), 2)
+    plan = []
+    for ref in order:
+        if remaining < 0.01:
+            break
+        product = products.get(ref)
+        if not product:
+            continue
+        if product["kind"] == "fund":
+            nav, qty = product.get("nav"), product.get("qty")
+            if not nav or nav <= 0 or not qty:
+                continue
+            reserved = float(reserved_redemption_shares(view, key, product["code"], None))
+            available = max(0, round(qty - reserved, 6))
+            shares = min(available, round(remaining / nav, 2))
+            if shares <= 0:
+                continue
+            value = round(shares * nav, 2)
+        else:
+            count = product.get("count") or 0
+            price = product.get("current_price") or (view.get("prices") or {}).get(product["code"])
+            if not count or not price or price <= 0:
+                continue
+            shares = int(min(count, remaining / price) // 100) * 100
+            if shares <= 0:
+                continue
+            value = round(shares * price, 2)
+        plan.append({"product": product, "qty": shares, "amount": value})
+        remaining = round(remaining - value, 2)
+    return plan, max(0.0, remaining)
 
 
 def allocation_actions(valuation: PortfolioValuation):
@@ -42,29 +109,75 @@ def allocation_actions(valuation: PortfolioValuation):
                     label = group["name"]
                     if product["kind"] == "fund":
                         label = product.get("name") or names.get(product["code"]) or "场外基金"
+                    command = ""
+                    qty = group.get("sale_qty")
+                    if qty:
+                        command = (
+                            _fund_command(key, "sell", product["code"], qty)
+                            if product["kind"] == "fund"
+                            else _booking_command(key, "sell", product["code"], qty)
+                        )
                     actions[f"{key}:{code}:卖出"] = (
-                        name, f"清仓 {label}（{product['code']}）约 {group['sale_value']:,.2f} 元｜目标外持仓"
+                        name, f"清仓 {label}（{product['code']}）约 {group['sale_value']:,.2f} 元｜目标外持仓{command}"
                     )
                 continue
             order = orders.get(code)
+            command = ""
             if order:
                 direction = "卖出" if order["side"] == "sell" else "买入"
                 note = f"，{order['cash_note']}" if order["cash_note"] else ""
                 detail = f"{group['name']}（{code}）{order['qty']:,} 份，约 {order['amount']:,.2f} 元{note}"
+                command = _booking_command(key, order["side"], code, order["qty"])
             elif code in grouped and (
                 group["trade_eligible"]
                 or (strategy.get("cash_review") and group["gap_amount"] is not None
                     and abs(group["gap_amount"]) >= MIN_TRADE_AMOUNT)
             ):
                 direction = "卖出" if group["gap_amount"] > 0 else "买入"
-                products = "、".join(row["code"] for row in group["products"])
+                members = group["products"]
+                codes = "、".join(row["code"] for row in members)
                 label = group["name"]
-                if group["name_fund_code"] and not group["products"][0].get("name"):
+                if group["name_fund_code"] and not members[0].get("name"):
                     fund_code = group["name_fund_code"]
                     label = fund_names.lookup({fund_code}).get(fund_code, "场外基金")
-                detail = f"{label}（{products}）约 {abs(group['gap_amount']):,.2f} 元"
-                if len(group["products"]) > 1:
-                    detail += "，需确认交易品种"
+                detail = f"{label}（{codes}）约 {abs(group['gap_amount']):,.2f} 元"
+                extra_lines = []
+                if len(members) > 1:
+                    if direction == "卖出":
+                        plan, shortfall = _group_sell_plan(key, group, group["gap_amount"], view)
+                        if plan:
+                            detail += "，按组内卖出顺序"
+                            for index, item in enumerate(plan):
+                                product = item["product"]
+                                member_name = product.get("name") or names.get(product["code"]) or ""
+                                member_text = f"{member_name}（{product['code']}）" if member_name else product["code"]
+                                if product["kind"] == "fund":
+                                    qty_text = f"{item['qty']:g} 份"
+                                    member_command = _fund_command(key, "sell", product["code"], item["qty"])
+                                else:
+                                    qty_text = f"{int(item['qty']):,} 份"
+                                    member_command = _booking_command(key, "sell", product["code"], item["qty"])
+                                lead = "先卖" if index == 0 else "再卖"
+                                extra_lines.append(
+                                    f"{lead} {member_text} {qty_text}，约 {item['amount']:,.2f} 元"
+                                )
+                                if member_command:
+                                    extra_lines.append(member_command.lstrip("\n"))
+                            if shortfall >= MIN_TRADE_AMOUNT:
+                                extra_lines.append(f"可卖份额不足，尚差约 {shortfall:,.2f} 元")
+                        else:
+                            detail += "，暂无可卖份额"
+                    else:
+                        detail += "，需确认交易品种"
+                elif members[0]["kind"] == "fund":
+                    product = members[0]
+                    command = (
+                        _fund_command(key, "buy", product["code"], abs(group["gap_amount"]))
+                        if direction == "买入"
+                        else _fund_sell_command(key, product, group["gap_amount"], view)
+                    )
+                if extra_lines:
+                    command = "".join(f"\n{line}" for line in extra_lines)
             else:
                 continue
             triggers = []
@@ -74,7 +187,7 @@ def allocation_actions(valuation: PortfolioValuation):
                 triggers.append(f"相对偏离 {group['relative_deviation']:.2%}")
             if not triggers and strategy.get("cash_review"):
                 triggers.append("现金破带，全量再平衡")
-            actions[f"{key}:{code}:{direction}"] = (name, f"{direction} {detail}｜{'、'.join(triggers)}")
+            actions[f"{key}:{code}:{direction}"] = (name, f"{direction} {detail}｜{'、'.join(triggers)}{command}")
     return actions
 
 
@@ -110,7 +223,7 @@ def deferred_sell_actions(valuation: PortfolioValuation, suppressed: dict[str, d
     return deferred
 
 
-def render_sell_reminders_section(reminders, *, actions=None, valuation=None, next_trade_day=None):
+def render_sell_reminders_section(reminders, *, actions=None, valuation=None, next_trade_day=None, view=None):
     """Render due sell reminders with rebalance cross-check notes."""
     if not reminders:
         return ""
@@ -164,6 +277,29 @@ def render_sell_reminders_section(reminders, *, actions=None, valuation=None, ne
         if row.get("note"):
             parts.append(f"备注：{row['note']}")
         lines.append("- " + "｜".join(parts))
+        strategy = row.get("strategy", "core")
+        qty = row.get("planned_qty")
+        source_view = view if view is not None else (valuation.payload if valuation is not None else None)
+        if qty is None and row.get("planned_scope", "all") == "all" and source_view is not None:
+            if acc != UNKNOWN and "custody_positions" in source_view:
+                held = sum(
+                    pos["qty"]
+                    for pos in source_view["custody_positions"]
+                    if (pos["kind"], pos["strategy"], pos["code"], pos["account"]) == ("fund", strategy, code, acc)
+                )
+                reserved = float(reserved_redemption_shares(source_view, strategy, code, acc))
+            else:
+                held = (
+                    source_view.get("strategy_fund_positions", {})
+                    .get(strategy, {})
+                    .get(code, {})
+                    .get("qty", 0) or 0
+                )
+                reserved = float(reserved_redemption_shares(source_view, strategy, code, None))
+            qty = max(0, round(held - reserved, 6)) or None
+        cmd = _fund_command(strategy, "sell", code, qty).lstrip("\n") if qty else ""
+        if cmd:
+            lines.append(cmd)
     return "## 基金预约卖出提醒\n\n" + "\n".join(lines)
 
 

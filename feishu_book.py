@@ -17,7 +17,7 @@ from src.trading_calendar import SHANGHAI
 
 logger = logging.getLogger(__name__)
 TRADE_COMMANDS = {"buy", "sell"}
-OWNER_SHORTCUTS = {"c": "core", "r": "rotation", "q": "quality", "h": portfolio_config.HOLDING_AREA}
+OWNER_SHORTCUTS = {shortcut: key for key, shortcut in portfolio_config.OWNER_SHORTCUTS.items()}
 OWNERS = {name: key for key, name in portfolio_config.OWNER_NAMES.items()}
 RUN_TARGETS = {
     "q": "quality", "quality": "quality", "质量": "quality", "质量动量": "quality",
@@ -33,9 +33,12 @@ USAGE = (
     "pos 510300　查询账面持仓\n"
     "buy r 510300 100 4.200　登记已成交的场内买入\n"
     "sell r 510300 100 4.200　登记已成交的场内卖出\n"
+    "buy c 110020 2500　登记场外基金申购金额\n"
+    "sell c 110020 434.98　登记场外基金赎回份额\n"
     "run q　启动质量动量，run r 启动跨资产动量\n"
     "status　查看策略任务状态\n"
-    "买卖参数依次为策略、证券代码、份额、成交价和可选的交易账户。\n"
+    "场内买卖参数依次为策略、证券代码、份额、成交价和可选的交易账户；\n"
+    "场外基金依次为策略、基金代码、申购金额或赎回份额和可选的交易账户。\n"
     "策略简称：" + "、".join(f"{shortcut} {portfolio_config.OWNER_NAMES[key]}"
                               for shortcut, key in OWNER_SHORTCUTS.items())
 )
@@ -43,15 +46,28 @@ USAGE = (
 
 def _trade_fields(content):
     fields = content.strip().split(maxsplit=5)
-    if len(fields) < 5 or len(content) > 200 or len(content.strip().splitlines()) != 1:
+    if len(fields) < 4 or len(content) > 200 or len(content.strip().splitlines()) != 1:
         raise ValueError(USAGE)
-    side, owner, code, qty, price, *account = fields
+    side, owner, code, value, *rest = fields
     strategy = OWNER_SHORTCUTS.get(owner.lower()) or OWNERS.get(owner)
-    if side not in TRADE_COMMANDS or not strategy or not is_listed_code(code):
+    if side not in TRADE_COMMANDS or not strategy or not re.fullmatch(r"[0-9]{6}", code):
         raise ValueError(USAGE)
-    if not re.fullmatch(r"[0-9]{1,12}", qty) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?", price):
-        raise ValueError("份额请填正整数，成交价请填正数。")
-    return dict(side=side, strategy=strategy, code=code, qty=int(qty), price=float(price)), account
+    if is_listed_code(code):
+        if not rest:
+            raise ValueError(USAGE)
+        qty, price, *account = [value, *rest]
+        if not re.fullmatch(r"[0-9]{1,12}", qty) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?", price):
+            raise ValueError("份额请填正整数，成交价请填正数。")
+        return dict(side=side, strategy=strategy, code=code, qty=int(qty), price=float(price)), account
+    if len(rest) > 1:
+        raise ValueError(USAGE)
+    if side == "buy":
+        if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value):
+            raise ValueError("申购金额请填正数，最多两位小数。")
+        return dict(side="fund_pending", strategy=strategy, code=code, amount=float(value)), rest
+    if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", value):
+        raise ValueError("赎回份额请填正数，最多六位小数。")
+    return dict(side="fund_redeem_pending", strategy=strategy, code=code, qty=float(value)), rest
 
 
 def _existing(snap, request_id):
@@ -118,13 +134,18 @@ def _book(path, request_id, create_time, content):
     if existing := _existing(snap, request_id):
         return existing
     fields, account = _trade_fields(content)
+    if fields["side"] == "fund_pending" and "fund_subscription_fee" not in snap.config:
+        raise ValueError("账户未设置场外申购费，请先在账户设置中填写，或使用看板记账。")
     try:
         day = datetime.fromtimestamp(int(create_time) / 1000, SHANGHAI).date().isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         raise ValueError("无法识别消息日期，请在看板记账。") from None
     payload = dict(fields, date=day)
+    if fields["side"] == "fund_redeem_pending":
+        payload.update(auto_confirm=True, nav_date=day)
     if account:
-        payload["trading_account"] = snap.resolve_custody_account(account[0], channel="listed")
+        channel = "fund" if fields["side"].startswith("fund_") else "listed"
+        payload["trading_account"] = snap.resolve_custody_account(account[0], channel=channel)
     try:
         return ledger.apply(RecordEvent(payload, request_id=request_id, revision=snap.revision))
     except StaleRevisionError:
@@ -186,10 +207,18 @@ def handle_message(event, *, path, allowed_open_id, identify=False, jobs=None):
         return f"未记账。{exc}"
     except FileNotFoundError:
         return "未记账。请检查投资账户和账户配置是否已初始化。"
+    owner = portfolio_config.OWNER_NAMES[trade["strategy"]]
+    if trade["side"] == "fund_pending":
+        return (f"已记账　{trade['date']}　{owner}\n"
+                f"场外申购 {trade['code']} {trade['amount']:,.2f} 元 · 净值日 {trade['nav_date']}\n"
+                "份额待公布净值后自动确认")
+    if trade["side"] == "fund_redeem_pending":
+        return (f"已记账　{trade['date']}　{owner}\n"
+                f"场外赎回 {trade['code']} {trade['qty']:g} 份 · 净值日 {trade['nav_date']}\n"
+                "待到账后在看板补记实收")
     if trade["side"] not in TRADE_COMMANDS:
         return "原消息已记账，流水已在看板更正。"
     side = "买入" if trade["side"] == "buy" else "卖出"
-    owner = portfolio_config.OWNER_NAMES[trade["strategy"]]
     return (f"已记账　{trade['date']}　{owner}\n"
             f"{side} {trade['code']} {trade['qty']} 份 @ {trade['price']} 元\n"
             f"手续费 {trade['fee']:.2f} 元")

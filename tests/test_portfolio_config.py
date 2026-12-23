@@ -243,6 +243,23 @@ def test_grouped_targets_include_fund_once_in_account(account):
         ("listed", "512010"), ("listed", "510300"), ("fund", "512010")]
     assert not core["suggestions"]
 
+def test_grouped_sell_order_round_trips_and_rejects_unknown_members(account):
+    active = config.data(account)
+    draft = deepcopy(active["config"])
+    draft["core"][0].update(etf_codes=["510300"], fund_codes=["512010"],
+                            sell_order=["fund:512010", "listed:510300"])
+    config.update(account, {"revision": active["revision"], "config": draft})
+    saved = config.load(config.path_for(account))["core"][0]
+    assert saved["sell_order"] == ["fund:512010", "listed:510300"]
+    assert config.member_sell_order(saved) == ["fund:512010", "listed:510300", "listed:512010"]
+    for bad in (["listed:999999"], ["fund:510300"], ["listed:510300", "listed:510300"], ["510300"], "listed:510300"):
+        current = config.data(account)
+        broken = deepcopy(current["config"])
+        broken["core"][0]["sell_order"] = bad
+        with pytest.raises(ValueError, match="组内卖出顺序"):
+            config.update(account, {"revision": current["revision"], "config": broken})
+
+
 def test_fund_only_target_remains_in_config_after_position_is_removed(account):
     active = config.data(account)
     draft = active["config"]

@@ -26,6 +26,7 @@ from src.portfolio_ledger import (
     display_event,
     valid_records,
 )
+from src.portfolio_ledger._custody import reserved_redemption_shares
 from src.portfolio_ledger._replay import replay_snapshot
 from src.portfolio_ledger._store import ledger_revision
 
@@ -256,6 +257,7 @@ def allocation_groups(
                 "weight": asset["weight"],
                 "market_value": None if None in values else round(sum(values), 2),
                 "products": products,
+                "sell_order": portfolio_config.member_sell_order(asset),
                 "reference_price_missing": not portfolio_config.grouped(asset) and code not in prices,
             }
         )
@@ -382,14 +384,24 @@ def _outside_sale_value(product: dict[str, Any], view: dict[str, Any], key: str)
     value = product["market_value"]
     if not value or product["kind"] != "fund":
         return value
-    reserved = sum(
-        order["qty"] for order in view.get("fund_redeem_pending", {}).values()
-        if order["strategy"] == key and order["code"] == product["code"]
-    )
+    reserved = float(reserved_redemption_shares(view, key, product["code"], None))
     if not reserved:
         return value
     remaining = max(0, round(product["qty"] - reserved, 6))
     return round(remaining * product["nav"], 2)
+
+
+def _outside_sale_qty(product: dict[str, Any], view: dict[str, Any], key: str) -> float | int | None:
+    """目标外持仓可卖份额：场外扣除预登记赎回占用，场内取账面份额。"""
+    if product["kind"] != "fund":
+        count = product.get("count")
+        return int(count) if isinstance(count, (int, float)) and count > 0 and float(count).is_integer() else None
+    qty = product.get("qty")
+    if qty is None:
+        return None
+    reserved = float(reserved_redemption_shares(view, key, product["code"], None))
+    remaining = max(0, round(qty - reserved, 6))
+    return remaining or None
 
 
 def allocation_view(
@@ -422,6 +434,7 @@ def allocation_view(
         if group.get("outside"):
             value = _outside_sale_value(group["products"][0], view, key)
             group["sale_value"] = value
+            group["sale_qty"] = _outside_sale_qty(group["products"][0], view, key)
             group["trade_eligible"] = value is not None and value >= MIN_TRADE_AMOUNT
     row["allocation_groups"] = groups
     # 现金是残差、不能单独交易；现金破带时改走全量再平衡，让其余行把现金带回目标。
@@ -567,7 +580,7 @@ def publish_rotation(
                 if attempt == 2:
                     raise
                 continue
-        return rotation_advice.render(suggestions_list, status)
+        return rotation_advice.render(suggestions_list, status, strategy="rotation")
     raise RuntimeError("unreachable")
 
 
@@ -633,7 +646,7 @@ def publish_quality_cycle(
             dismissed=list(snap.signals.dismissed),
             fee_rule=fee_rule,
         )
-        advice_section = f"## 投资账户建议\n\n{render(rows, status)}"
+        advice_section = f"## 投资账户建议\n\n{render(rows, status, strategy='quality')}"
         full_text = (
             f"{advice_section}\n\n## 持有资格与候选\n\n{cached_screening}"
             if cached_screening
@@ -695,7 +708,7 @@ def publish_quality_cycle(
         dismissed=list(snap.signals.dismissed),
         fee_rule=fee_rule,
     )
-    advice_report = render(rows, status)
+    advice_report = render(rows, status, strategy='quality')
     screening_text = (
         signal_report
         if signal_report and not signal_report.startswith("- 今日名单已生成")
