@@ -10,8 +10,8 @@
   因子无需归一化）；
 - 财务可见性：报告期 ≤ 截止日 且 披露日 ≤ 截止日；同报告期多行取最晚披露；
 - ROE_TTM(%) = 四个连续已披露单季度归母净利之和 / 最新期末归母权益 ×100；
-- 扣非同比(%) = (最新单季扣非归母 − 上年同季扣非归母) / 上年同季绝对值 ×100；
-  两期均取 T−1 可见的单季金额，基数为 0 或缺失则同比未知，归母同比只用于核对；
+- 单季扣非金额与同比优先用东财按需返回的截至 T−1 配对；东财不可用或未配齐时
+  用同年度相邻 AD 累计值还原单季（Q1 直接取累计）。去年同季不可比、缺失或为 0 时同比未知；
 - 常态 PE = 总市值 / (TTM 营业总收入 × 最近三份连续年报的归母净利率中位数)；
   常态利润不可计算时沿用 PE(TTM)；
   PB = 总市值 / 期末归母权益；总市值 = 总股本 × 截止日原始收盘。
@@ -32,14 +32,17 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
 
+from src.quality_pool import eastmoney_profits
 from src.quality_pool.config import (
-    FINANCIAL_STATEMENT_TYPE_CONSOL, FINANCIAL_STATEMENT_TYPE_SINGLE,
+    FINANCIAL_STATEMENT_TYPE_CONSOL, FINANCIAL_STATEMENT_TYPE_CONSOL_ADJUSTED,
+    FINANCIAL_STATEMENT_TYPE_SINGLE,
     FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, SCORE_CLOSES,
 )
 
@@ -392,6 +395,7 @@ class _Profits:
     normalized: Optional[float]
     adjusted_profit: float
     adjusted_yoy: float
+    adjusted_source: str
 
 
 def fetch_fundamentals(codes: List[str], asof: str,
@@ -405,11 +409,21 @@ def fetch_fundamentals(codes: List[str], asof: str,
     begin = (asof_ts.to_period("Q") - FINANCIAL_LOOKBACK_QUARTERS).start_time.date().isoformat()
     # 一季度未披露上一年年报时，最近三份年报仍需含四年前的年末。
     income_begin = f'{asof_ts.year - ANNUAL_MARGIN_YEARS - 1}-12-31'
+    eastmoney: dict[str, eastmoney_profits.Quarter] = {}
+    if codes:
+        try:
+            eastmoney = eastmoney_profits.fetch(codes, asof_ts.date())
+        except Exception as exc:  # 东财故障只降级，不阻断 AD 取数
+            logger.warning('[quality_pool] 东财单季扣非不可用，全部走 AD：%s', exc)
     profits: Dict[str, _Profits] = {}
     for start in range(0, len(codes), FUNDAMENTAL_BATCH_SIZE):
         batch = codes[start:start + FUNDAMENTAL_BATCH_SIZE]
         logger.info("[quality_pool] 利润表 %s/%s", start + len(batch), len(codes))
-        profits.update(_profit_batch(batch, income_begin, asof, asof_ts))
+        profits.update(_profit_batch(batch, income_begin, asof, asof_ts, eastmoney))
+    if profits:
+        sources = Counter(profit.adjusted_source for profit in profits.values())
+        logger.info('[quality_pool] 扣非同比来源：东财 %s，AD %s，未知 %s',
+                    sources['eastmoney'], sources['ad'], sources['unknown'])
 
     if min_profit_yoy is not None:
         known = {code: profit for code, profit in profits.items() if math.isfinite(profit.adjusted_yoy)}
@@ -438,27 +452,31 @@ def fetch_fundamentals(codes: List[str], asof: str,
 
 
 def _profit_batch(codes: List[str], begin: str, asof: str,
-                  asof_ts: pd.Timestamp) -> Dict[str, _Profits]:
+                  asof_ts: pd.Timestamp,
+                  eastmoney: dict[str, eastmoney_profits.Quarter]) -> Dict[str, _Profits]:
     income = _raw_income(codes, begin, asof)
     profits = {}
     for code in codes:
         raw = income.get(code)
         quarters = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE, asof_ts,
-                            value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD, ADJUSTED_PROFIT_FIELD))
+                            value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
         restated = _visible(raw, FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED, asof_ts,
                             value_fields=(PARENT_PROFIT_FIELD,))
         reports = _visible(raw, FINANCIAL_STATEMENT_TYPE_CONSOL, asof_ts,
-                           value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD))
+                           value_fields=(PARENT_PROFIT_FIELD, REVENUE_FIELD, ADJUSTED_PROFIT_FIELD))
         parent = _income_series(quarters, PARENT_PROFIT_FIELD)
         revenue = _ttm_total(_income_series(quarters, REVENUE_FIELD))
         normal_profit = _normalized_profit(reports, revenue)
-        # 最新财报已经披露、单季表尚未更新时，不能沿用上一季扣非。
-        if reports is not None and (quarters is None or reports.period.iloc[-1] > quarters.period.iloc[-1]):
-            current, growth = np.nan, np.nan
+        em = eastmoney.get(code)
+        cached = _eastmoney_metrics(em, reports, quarters) if em is not None else None
+        if cached is None:
+            current, growth = _adjusted_metrics(raw, asof_ts, reports, quarters, restated)
+            source = 'ad' if math.isfinite(growth) else 'unknown'
         else:
-            current, growth = _adjusted_metrics(quarters)
+            current, growth = cached
+            source = 'eastmoney' if math.isfinite(growth) else 'unknown'
         profits[code] = _Profits(_ttm_total(parent), _profit_yoy(quarters, restated),
-                                 normal_profit, current, growth)
+                                 normal_profit, current, growth, source)
     return profits
 
 
@@ -553,19 +571,90 @@ def _income_series(df: Optional[pd.DataFrame], field: str) -> Optional[pd.Series
     return np_series
 
 
-def _adjusted_metrics(quarters: Optional[pd.DataFrame]) -> tuple[float, float]:
-    """按最新可见报告期匹配去年同季。单季调整表指重述，不表示扣非。"""
-    amounts = _income_series(quarters, ADJUSTED_PROFIT_FIELD)
-    if amounts is None or amounts.empty:
+def _report_at(frame: Optional[pd.DataFrame], period: pd.Timestamp) -> Optional[pd.Series]:
+    if frame is None:
+        return None
+    rows = frame.loc[frame['period'].eq(period)]
+    return None if rows.empty else rows.iloc[0]
+
+
+def _eastmoney_metrics(row: eastmoney_profits.Quarter, reports: Optional[pd.DataFrame],
+                       quarters: Optional[pd.DataFrame]) -> tuple[float, float] | None:
+    """返回 None 才可降级：已知有更新的报告或版本时不能使用较旧的 AD 数据。"""
+    ad_latest = max(((frame.period.iat[-1].date(), frame.ann.iat[-1].date())
+                     for frame in (reports, quarters) if frame is not None), default=None)
+    if ad_latest is not None and row.period < ad_latest[0]:
+        return None
+    if (row.metrics is not None and (ad_latest is None or row.period > ad_latest[0]
+            or (row.updated is not None and row.updated >= ad_latest[1]))):
+        return row.metrics
+    if ad_latest is None or (row.period, row.updated or row.published) > ad_latest:
         return np.nan, np.nan
-    current = amounts.iloc[-1]
-    if pd.isna(current) or not math.isfinite(current):
+    return None
+
+
+def _report_amount(row: pd.Series, field: str) -> float:
+    return float(pd.to_numeric(row.get(field), errors='coerce'))
+
+
+def _conflicting_restatement(original: Optional[pd.Series], revised: Optional[pd.Series]) -> bool:
+    if revised is None:
+        return False
+    if original is None:
+        return True
+    if revised['ann'] < original['ann']:
+        return False
+    # 归母只用于识别明确的口径变化，不能充当扣非。重述如带扣非也必须对得上。
+    for field in (PARENT_PROFIT_FIELD, ADJUSTED_PROFIT_FIELD):
+        restated_amount = _report_amount(revised, field)
+        if field == ADJUSTED_PROFIT_FIELD and not math.isfinite(restated_amount):
+            continue
+        if not math.isclose(_report_amount(original, field), restated_amount, rel_tol=0, abs_tol=0.02):
+            return True
+    return False
+
+
+def _cumulative_quarter_profit(period: pd.Timestamp, reports: pd.DataFrame,
+                               quarters: Optional[pd.DataFrame], restated: Optional[pd.DataFrame],
+                               restated_totals: Optional[pd.DataFrame]) -> float:
+    report = _report_at(reports, period)
+    single = _report_at(quarters, period)
+    if (report is None or (single is not None and single['ann'] > report['ann'])
+            or _conflicting_restatement(single, _report_at(restated, period))
+            or _conflicting_restatement(report, _report_at(restated_totals, period))):
+        return np.nan
+    amount = _report_amount(report, ADJUSTED_PROFIT_FIELD)
+    if not math.isfinite(amount):
+        return np.nan
+    if period.month == 3:
+        return amount
+    previous_period = period - pd.offsets.QuarterEnd()
+    previous = _report_at(reports, previous_period)
+    if (previous is None or previous['ann'] > report['ann']
+            or _conflicting_restatement(previous, _report_at(restated_totals, previous_period))):
+        return np.nan
+    earlier_amount = _report_amount(previous, ADJUSTED_PROFIT_FIELD)
+    return amount - earlier_amount if math.isfinite(earlier_amount) else np.nan
+
+
+def _adjusted_metrics(raw: Optional[pd.DataFrame], asof: pd.Timestamp,
+                      reports: Optional[pd.DataFrame], quarters: Optional[pd.DataFrame],
+                      restated: Optional[pd.DataFrame]) -> tuple[float, float]:
+    if reports is None or ADJUSTED_PROFIT_FIELD not in reports:
         return np.nan, np.nan
-    current = float(current)
-    prior = amounts.get(amounts.index[-1] - pd.DateOffset(years=1))
-    if pd.isna(prior) or not math.isfinite(prior) or prior == 0:
+    period = reports.period.iloc[-1]
+    if quarters is not None and period < quarters.period.iloc[-1]:
+        return np.nan, np.nan
+    restated_totals = _visible(raw, FINANCIAL_STATEMENT_TYPE_CONSOL_ADJUSTED, asof,
+                              value_fields=(PARENT_PROFIT_FIELD, ADJUSTED_PROFIT_FIELD))
+    current = _cumulative_quarter_profit(period, reports, quarters, restated, restated_totals)
+    if not math.isfinite(current):
+        return np.nan, np.nan
+    prior = _cumulative_quarter_profit(period - pd.DateOffset(years=1), reports,
+                                       quarters, restated, restated_totals)
+    if not math.isfinite(prior) or prior == 0:
         return current, np.nan
-    growth = (current - float(prior)) / abs(float(prior)) * 100.0
+    growth = (current - prior) / abs(prior) * 100.0
     return current, growth if math.isfinite(growth) else np.nan
 
 

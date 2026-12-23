@@ -90,7 +90,7 @@ def main() -> int:
     if closes.empty or not raw_closes or fundamentals.empty or status.empty:
         raise RuntimeError("必要数据为空，需确认日期、数据权限与字段口径后再恢复 cron")
     if not adjusted.adjusted_yoy_pct:
-        raise RuntimeError("扣非同比全部缺失，请核对单季利润表 NET_PRO_AFTER_DED_NR_GL 及同期覆盖")
+        raise RuntimeError("扣非同比全部缺失，请核对东财单季扣非或 AD 累计扣非及同口径的同期报表")
     return 0
 
 
