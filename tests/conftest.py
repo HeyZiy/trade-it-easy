@@ -35,3 +35,10 @@ def isolate_core_account(tmp_path, tmp_path_factory, monkeypatch):
     config_path = tmp_path_factory.mktemp("settings") / "etf_config.json"
     monkeypatch.setattr(portfolio_config, "DEFAULT_PATH", config_path)
     config_path.write_text(portfolio_config.EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def isolate_eastmoney_profits(monkeypatch):
+    """单元测试默认不请求东财按需接口；专项用例自行覆盖。"""
+    monkeypatch.setattr("src.quality_pool.eastmoney_profits.fetch",
+                        lambda codes, asof, **kwargs: {})

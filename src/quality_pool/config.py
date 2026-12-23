@@ -32,3 +32,4 @@ EXIT_OUT_OF_POOL = "out_of_pool"          # 附 pool_reason：全部已确认失
 FINANCIAL_STATEMENT_TYPE_SINGLE = 2           # 合并报表(单季度)
 FINANCIAL_STATEMENT_TYPE_SINGLE_ADJUSTED = 3  # 合并报表(单季度调整)
 FINANCIAL_STATEMENT_TYPE_CONSOL = 1           # 合并报表
+FINANCIAL_STATEMENT_TYPE_CONSOL_ADJUSTED = 4  # 合并报表（累计调整）

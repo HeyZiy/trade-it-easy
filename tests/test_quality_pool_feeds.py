@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """质量池取数装配测试 — 财务可见性/口径换算/前复权（feeds.py）。"""
 
+from datetime import date
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.quality_pool import feeds
+from src.quality_pool import eastmoney_profits, feeds
 
 ASOF = "2026-09-30"
 
@@ -328,12 +331,24 @@ def test_fundamentals_batches_release_raw_frames_and_preserve_old_shares(monkeyp
     assert frame.loc["600001", "pb"] == pytest.approx(2e9 / 20_000.0)
 
 
+def _income_with_adjusted_cumulative(prior, current, *, current_parent=130.):
+    ordinary_quarters = _income_rows(QUARTERS)
+    ordinary_quarters.loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = current_parent
+    cumulative = _income_rows([
+        ('20250331', '2025-04-25', None, 1, 60.),
+        ('20250630', '2025-08-20', None, 1, 140.),
+        ('20260331', '2026-04-25', None, 1, 120.),
+        ('20260630', '2026-08-20', None, 1, 120. + current_parent),
+    ]).assign(NET_PRO_AFTER_DED_NR_GL=[100., 100. + prior, 140., 140. + current])
+    return pd.concat([ordinary_quarters, cumulative], ignore_index=True)
+
+
 @pytest.mark.parametrize(('prior', 'current', 'growth'), [
     (-80., 120., 250.), (0., -10., np.nan), (np.nan, 120., np.nan),
     (80., np.nan, np.nan), (np.inf, 120., np.nan), (80., 0., -100.),
 ])
 def test_adjusted_metrics_keep_current_independent_of_base(monkeypatch, prior, current, growth):
-    income = _income_rows(QUARTERS).assign(NET_PRO_AFTER_DED_NR_GL=[prior, 20., 10., 30., current])
+    income = _income_with_adjusted_cumulative(prior, current)
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
     assert row.adjusted_profit == pytest.approx(current, nan_ok=True)
@@ -341,45 +356,187 @@ def test_adjusted_metrics_keep_current_independent_of_base(monkeypatch, prior, c
     assert row.np_yoy_pct == pytest.approx(62.5)
 
 
-def test_adjusted_metrics_use_visible_single_quarters_and_reject_conflicts(monkeypatch):
-    rows = QUARTERS + [
-        ('20260630', '2026-08-20', None, 1, 250.),
-        ('20260630', '2026-08-20', '2026-10-01', 2, 130.),
-        ('20250630', '2026-08-20', None, 2, 80.),
-    ]
-    income = _income_rows(rows).assign(NET_PRO_AFTER_DED_NR_GL=[10., 20., 30., 40., 60., 100., 75., 50.])
+def test_adjusted_metrics_use_visible_cumulative_quarters_and_reject_conflicts(monkeypatch):
+    correction = _income_rows([
+        ('20260630', '2026-08-20', '2026-10-01', 1, 250.),
+    ]).assign(NET_PRO_AFTER_DED_NR_GL=[215.])
+    income = pd.concat([_income_with_adjusted_cumulative(50., 60.), correction], ignore_index=True)
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
     assert row.adjusted_profit == 60. and row.adjusted_yoy_pct == pytest.approx(20.)
-    income.loc[6, 'ACTUAL_ANN_DATE'] = '2026-08-20'
+    income.loc[income.index[-1], 'ACTUAL_ANN_DATE'] = '2026-08-20'
     row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
     assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
     assert row.np_yoy_pct == pytest.approx(62.5)
 
 
-def test_new_report_without_matching_single_quarter_cannot_reuse_old_growth(monkeypatch):
-    income = _income_rows(QUARTERS + [('20260930', '2026-10-22', None, 1, 300.)])
+def test_amazingdata_fallback_derives_quarter_and_yoy_from_cumulative_deducted_profit(monkeypatch):
+    income = _income_with_adjusted_cumulative(-80., 120.)
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
+    assert row.adjusted_profit == pytest.approx(120.)
+    assert row.adjusted_yoy_pct == pytest.approx(250.)
+    assert row.np_yoy_pct == pytest.approx(62.5)
+
+
+def test_new_report_without_comparable_base_cannot_reuse_old_growth(monkeypatch):
+    report = _income_rows([('20260930', '2026-10-22', None, 1, 300.)]).assign(NET_PRO_AFTER_DED_NR_GL=[290.])
+    income = pd.concat([_income_with_adjusted_cumulative(10., 60.), report], ignore_index=True)
     income['REPORTING_PERIOD'] = income['REPORTING_PERIOD'].astype(int)
-    income['NET_PRO_AFTER_DED_NR_GL'] = [10., 20., 30., 40., 60., 150.]
     _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
     def snapshot(day):
         return feeds.fetch_fundamentals(['600001'], day, {'600001': 20.}).loc['600001']
 
     assert snapshot('2026-10-21').adjusted_yoy_pct == pytest.approx(500.)
     row = snapshot('2026-10-22')
+    assert row.adjusted_profit == pytest.approx(90.)
+    assert pd.isna(row.adjusted_yoy_pct)
+
+
+def test_ad_cannot_reuse_prior_deducted_profit_after_visible_single_quarter_restatement(monkeypatch):
+    restated = _income_rows([('20250630', '2026-09-30', None, 3, 96.)])
+    income = pd.concat([_income_with_adjusted_cumulative(80., 120.), restated], ignore_index=True)
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+
+    before = feeds.fetch_fundamentals(['600001'], '2026-09-29', {'600001': 20.}).loc['600001']
+    after = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
+    assert before.adjusted_yoy_pct == pytest.approx(50.)
+    assert after.adjusted_profit == pytest.approx(120.)
+    assert pd.isna(after.adjusted_yoy_pct)
+    assert after.np_yoy_pct == pytest.approx((130. - 96.) / 96. * 100.)
+
+
+@pytest.mark.parametrize(('statement_type', 'actual_ann', 'revised_parent'), [
+    (4, '2026-08-20', 125.),  # 可见的累计重述，扣非缺失
+    (1, '2026-08-25', 120.),  # 上一季更正晚于本期累计报表，不能混减
+])
+def test_ad_cannot_subtract_known_incompatible_cumulative_amount(monkeypatch, statement_type, actual_ann, revised_parent):
+    restated = _income_rows([('20260331', '2026-04-25', actual_ann, statement_type, revised_parent)])
+    restated['NET_PRO_AFTER_DED_NR_GL'] = np.nan if statement_type == 4 else 160.
+    income = pd.concat([_income_with_adjusted_cumulative(80., 120.), restated], ignore_index=True)
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
     assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
+
+
+@pytest.mark.parametrize(('reports', 'expected_amount', 'expected_growth'), [
+    ([('20241231', '2025-04-01', 900.), ('20250331', '2025-04-25', 50.),
+      ('20251231', '2026-04-01', 180.), ('20260331', '2026-04-25', 75.)], 75., 50.),
+    ([('20240930', '2024-10-25', 80.), ('20241231', '2025-04-01', 120.),
+      ('20250930', '2025-10-25', 180.), ('20251231', '2026-04-01', 240.)], 60., 50.),
+    ([('20240930', '2024-10-25', 80.), ('20241231', '2025-04-01', 120.),
+      ('20250630', '2025-08-20', 140.), ('20251231', '2026-04-01', 240.)], np.nan, np.nan),
+])
+def test_ad_q1_q4_and_missing_preceding_quarter(monkeypatch, reports, expected_amount, expected_growth):
+    income = _income_rows([(p, d, None, 1, amount) for p, d, amount in reports])
+    income['NET_PRO_AFTER_DED_NR_GL'] = [amount for _, _, amount in reports]
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
+    assert row.adjusted_profit == pytest.approx(expected_amount, nan_ok=True)
+    assert row.adjusted_yoy_pct == pytest.approx(expected_growth, nan_ok=True)
+
+
+def _stub_eastmoney_quarter(monkeypatch, **fields):
+    record = eastmoney_profits.Quarter(**{
+        'period': date(2026, 6, 30), 'published': date(2026, 8, 20),
+        'updated': date(2026, 8, 20), 'metrics': (110., 9.), **fields,
+    })
+    calls = []
+
+    def fetch(codes, asof, **kwargs):
+        calls.append((list(codes), asof))
+        return {'600001': record} if '600001' in codes else {}
+
+    monkeypatch.setattr(eastmoney_profits, 'fetch', fetch)
+    return calls
+
+
+def test_visible_eastmoney_pair_wins_over_ad(monkeypatch):
+    _patch_frames(monkeypatch, income=_income_with_adjusted_cumulative(80., 120.),
+                  balance=_balance(), structure=_structure())
+    calls = _stub_eastmoney_quarter(monkeypatch)
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
+    # 东财 9% 不过资格门槛，不能用 AD 的 50% 替代，也不能用来重新计算东财同比。
+    assert (row.adjusted_profit, row.adjusted_yoy_pct) == pytest.approx((110., 9.))
+    assert feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}, min_profit_yoy=10.).empty
+    assert calls == [(['600001'], pd.Timestamp(ASOF).date())] * 2
+
+
+@pytest.mark.parametrize('stub', ['empty', 'raises', 'unpaired_same_version'])
+def test_unavailable_or_unpaired_eastmoney_falls_back_to_ad(monkeypatch, stub):
+    _patch_frames(monkeypatch, income=_income_with_adjusted_cumulative(80., 120.),
+                  balance=_balance(), structure=_structure())
+    if stub == 'empty':
+        pass  # 自动 fixture 已让东财查询返回空
+    elif stub == 'raises':
+        def boom(codes, asof, **kwargs):
+            raise RuntimeError('东财不可用')
+        monkeypatch.setattr(eastmoney_profits, 'fetch', boom)
+    else:
+        _stub_eastmoney_quarter(monkeypatch, metrics=None)
+
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+
+    assert (row.adjusted_profit, row.adjusted_yoy_pct) == pytest.approx((120., 50.))
+
+
+def test_known_newer_eastmoney_disclosure_cannot_fall_back_to_ad_old_report(monkeypatch):
+    signal_asof = '2026-10-23'
+    _patch_frames(monkeypatch, income=_income_with_adjusted_cumulative(80., 120.),
+                  balance=_balance(), structure=_structure())
+    _stub_eastmoney_quarter(monkeypatch, period=date(2026, 9, 30), published=date(2026, 10, 22),
+                            updated=date(2026, 10, 22), metrics=None)
+
+    row = feeds.fetch_fundamentals(['600001'], signal_asof, {'600001': 20.}).loc['600001']
+
+    assert pd.isna(row.adjusted_profit) and pd.isna(row.adjusted_yoy_pct)
+
+
+def test_newer_valid_eastmoney_pair_wins_over_ad_previous_quarter(monkeypatch):
+    signal_asof = '2026-10-23'
+    _patch_frames(monkeypatch, income=_income_with_adjusted_cumulative(80., 120.),
+                  balance=_balance(), structure=_structure())
+    _stub_eastmoney_quarter(monkeypatch, period=date(2026, 9, 30), published=date(2026, 10, 22),
+                            updated=date(2026, 10, 22), metrics=(100., 20.))
+
+    row = feeds.fetch_fundamentals(['600001'], signal_asof, {'600001': 20.}).loc['600001']
+
+    assert (row.adjusted_profit, row.adjusted_yoy_pct) == pytest.approx((100., 20.))
+
+
+def test_single_eastmoney_fetch_covers_all_codes_before_ad_batches(monkeypatch):
+    codes = ['600001', '600002', '600003', '600004', '600005']
+    calls = []
+    monkeypatch.setattr(feeds, 'FUNDAMENTAL_BATCH_SIZE', 2)
+    monkeypatch.setattr(feeds, '_raw_income', lambda batch, b, e: {})
+    monkeypatch.setattr(feeds, '_raw_balance_sheets', lambda batch, b, e: {})
+    monkeypatch.setattr(feeds, '_raw_equity_structure', lambda batch, b, e: {})
+    monkeypatch.setattr(feeds, 'raw_closes_at', lambda batch, day: {code: 20.0 for code in batch})
+    monkeypatch.setattr(eastmoney_profits, 'fetch',
+                        lambda batch, day, **kwargs: calls.append((list(batch), day)) or {})
+
+    feeds.fetch_fundamentals(codes, ASOF)
+
+    assert calls == [(codes, pd.Timestamp(ASOF).date())]
 
 
 def test_candidate_fundamentals_only_fetch_valuations_for_growth_survivors(monkeypatch):
     codes = ["600001", "600002", "600003", "600004", "600005", "600006"]
     survivors = ["600001", "600004", "600006"]
-    income = {code: _income_rows(QUARTERS).assign(NET_PRO_AFTER_DED_NR_GL=[80., 90., 110., 120., 130.])
-              for code in codes}
+    income = {code: _income_with_adjusted_cumulative(80., 130.) for code in codes}
     # 归母增速不达标仍可入选。扣非亏损收窄 50% 仍不可买。
-    income['600001'].loc[4, 'NET_PRO_EXCL_MIN_INT_INC'] = 70.
-    income['600002'].loc[0, 'NET_PRO_AFTER_DED_NR_GL'] = -100.
-    for code, latest in [("600002", -50.0), ("600003", 88.0), ("600005", np.nan)]:
-        income[code].loc[4, 'NET_PRO_AFTER_DED_NR_GL'] = latest
+    income['600001'] = _income_with_adjusted_cumulative(80., 130., current_parent=70.)
+    income['600002'] = _income_with_adjusted_cumulative(-100., -50.)
+    income['600003'] = _income_with_adjusted_cumulative(80., 88.)
+    income['600005'] = _income_with_adjusted_cumulative(80., np.nan)
     calls = []
 
     def fetch(kind, batch, values):
