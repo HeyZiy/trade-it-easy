@@ -58,9 +58,9 @@ export function createFundDialogs({
     const rows = orders.map(order => {
       const confirmed = !!order.confirmed_date;
       const status = confirmed ? `在途 · ${money(order.amount)} 元`
-        : !order.auto_confirm ? '待补记实收' : order.redemption_rate == null ? '费率未知' : '待净值确认';
+        : order.auto_confirm && order.redemption_rate != null ? '待净值确认' : '待补记实收';
       const details = confirmed ? (order.expected_cash_date ? `预计 ${order.expected_cash_date}，到日结转` : '未设预计到账日')
-        : order.auto_confirm && order.nav_date ? `净值日 ${order.nav_date}` : '';
+        : [order.nav_date && `净值日 ${order.nav_date}`, order.auto_confirm && order.redemption_rate != null && `费率 ${order.redemption_rate}%`].filter(Boolean).join(' · ');
       const button = (action, label, extra = '') => `<button type="button" class="text-button${extra}" data-redeem-${action}="${esc(order.id)}">${label}</button>`;
       return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${confirmed && order.auto_confirm ? button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日') : ''}${button('receipt', '补记实收')}${!confirmed ? button('void', '撤销登记', ' fund-void-action') : ''}</div></td></tr>`;
     }).join('');
@@ -435,9 +435,9 @@ export function createFundDialogs({
         payload._receipt_mode = true;
       }
       if (registerRedemption) {
-        payload.auto_confirm = true;
         payload.nav_date = redemptionNav.value;
         if (field('redemption_rate').value !== '') {
+          payload.auto_confirm = true;
           payload.redemption_rate = Number(field('redemption_rate').value);
           payload.expected_cash_date = redemptionNav.value || field('date').value;
         }
