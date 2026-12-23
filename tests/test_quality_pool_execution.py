@@ -202,3 +202,46 @@ def test_sell_proceeds_fund_later_buys():
     plan = plan_round(["600002"], {"600001": "out_of_pool"}, 50_000.0, snap)
     buy = [t for t in plan.trades if t.side == "buy" and t.code == "600002"]
     assert buy and buy[0].qty > 0
+
+
+# ── B(V) 阶梯开仓预算 ──
+
+@pytest.mark.parametrize(("total_value", "expected"), [
+    (0.0, 0.0),
+    (-1000.0, 0.0),
+    (12_000.0, 7_500.0),
+    (30_000.0, 7_500.0),
+    (45_000.0, 7_500.0),
+    (90_000.0, 15_000.0),
+    (120_000.0, 20_000.0),
+    (140_000.0, 20_000.0),
+    (160_000.0, 20_000.0),
+    (200_000.0, 25_000.0),
+])
+def test_entry_budget_piecewise_curve(total_value, expected):
+    from src.quality_pool.config import entry_budget
+
+    assert entry_budget(total_value) == pytest.approx(expected)
+
+
+def test_min_cash_expansion_allows_buying_beyond_six_and_stops_below_target():
+    codes = [f"60000{i}" for i in range(1, 10)]
+    # B(200000)=25000；每股 36 元每只买 600 股=21600，8 只后现金约 27157 >= 25000，自然买进第 9 只。
+    snap = _snap(cash=200_000.0, equity=200_000.0, prices=dict.fromkeys(codes, 36.0))
+    plan = plan_round(
+        codes, {}, 25_000.0, snap,
+        headroom=200_000.0, max_holdings=None, min_cash=25_000.0,
+    )
+    buys = [t for t in plan.trades if t.side == "buy"]
+    assert len(buys) == 9
+    assert all(t.qty == 600 for t in buys)
+
+
+def test_min_cash_stops_before_buying_when_cash_short():
+    snap = _snap(cash=19_999.0, equity=120_000.0, prices={"600001": 10.0})
+    plan = plan_round(
+        ["600001"], {}, 20_000.0, snap,
+        headroom=120_000.0, max_holdings=None, min_cash=20_000.0,
+    )
+    assert plan.trades == []
+    assert plan.blocked[0].blocked_by == "cash_below_target"

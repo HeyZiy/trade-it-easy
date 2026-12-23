@@ -233,6 +233,8 @@ def run_signal(
     state_writer,
     observe_full_pool: bool = False,
     feed: QualityFeed | None = None,
+    total_budget: float | None = None,
+    position_values: dict[str, float | None] | None = None,
 ) -> str:
     """同日有效名单可复用，失败或过期的名单重新生成。"""
     active_feed = feed or DefaultQualityFeed()
@@ -274,7 +276,17 @@ def run_signal(
     ranked, scores, industries = [], {}, {}
     eligible = None
     entry_error = None
-    has_vacancy = len(kept) < config.TOP_N
+    if total_budget is not None and position_values is not None:
+        kept_values = [position_values.get(c) for c in kept]
+        if any(v is None for v in kept_values):
+            has_vacancy = True
+        else:
+            open_room = total_budget - sum(kept_values)
+            has_vacancy = open_room >= config.entry_budget(total_budget) - 1e-9
+        allow_expansion = has_vacancy
+    else:
+        has_vacancy = len(kept) < config.TOP_N
+        allow_expansion = False
     if has_vacancy or observe_full_pool:
         try:
             is_st = status.get("is_st", pd.Series(dtype="boolean"))
@@ -314,7 +326,8 @@ def run_signal(
                     if industry_codes:
                         industries = active_feed.fetch_industries(sorted(industry_codes), asof)
                     selected, kept = screener.select_candidates(
-                        candidates, held, passed, industries, unknown - exits.keys()
+                        candidates, held, passed, industries, unknown - exits.keys(),
+                        allow_expansion=allow_expansion,
                     )
         except Exception as exc:
             logger.exception("新仓排序失败")
@@ -355,7 +368,10 @@ def run_signal(
         lines += render_pool_table(eligible, ranked, scores, names, held, selected, metrics,
                                    observation_only=not has_vacancy)
     elif entry_error is None:
-        lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
+        if total_budget is not None and position_values is not None:
+            lines.append("- 可开仓空间不足单笔开仓目标，本轮仅检查持有资格，未重算全池排名。")
+        else:
+            lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
     return "\n".join(lines)
 
 
@@ -416,7 +432,8 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
     heading = '### 观察全榜（满仓）' if observation_only else POOL_HEADING
     lines = ["", heading, "",
              f"通过质量筛选 {len(eligible)} 只，参与五因子排名 {len(ranked)} 只。"
-             f"有空位时沿全榜补位，最多持有 {config.TOP_N} 只。",
+             f"现金不低于单笔开仓目标 B(V) 时沿全榜补位（单笔目标 max(min(max(V/{config.TOP_N}, "
+             f"{config.MIN_ENTRY_BUDGET:g}), {config.MAX_ENTRY_BUDGET:g}), V/{config.SCALE_HOLDINGS})）。",
              "采用 PE 优先取常态 PE，缺少连续财务历史时取 TTM PE。"
              "综合排名只用于决定顺位；实际补位按「顺位」从小到大。"]
     if unranked:

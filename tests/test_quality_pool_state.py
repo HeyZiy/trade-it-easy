@@ -113,6 +113,31 @@ def test_full_portfolio_reviews_only_holdings_and_skips_entry_data(env):
     assert current["exit_queue"] == {}
 
 
+def test_signal_skips_scan_when_open_room_below_entry_budget(env):
+    held = {str(600001 + i) for i in range(config.TOP_N)}
+    _patch_signal_data(env, universe=held | {"600099"})
+    current = signal.empty_state()
+    env.setattr(feeds, "fetch_closes", lambda *a, **kw: pytest.fail("空间不足不拉排名行情"))
+    report = signal.run_signal(
+        date(2026, 10, 2), state=current, held_codes=held, state_writer=lambda _: None,
+        total_budget=120_000.0, position_values=dict.fromkeys(held, 19_000.0),
+    )
+    assert "可开仓空间不足单笔开仓目标" in report and signal.POOL_HEADING not in report
+
+
+def test_signal_scans_beyond_six_when_open_room_meets_entry_budget(env):
+    held = {str(600001 + i) for i in range(config.TOP_N)}
+    extra = "600099"
+    _patch_signal_data(env, universe=held | {extra})
+    current = signal.empty_state()
+    report = signal.run_signal(
+        date(2026, 10, 2), state=current, held_codes=held, state_writer=lambda _: None,
+        total_budget=145_000.0, position_values=dict.fromkeys(held, 20_000.0),
+    )
+    assert signal.POOL_HEADING in report
+    assert extra in current["pending_plan"]["selected"]
+
+
 def test_full_pool_report_preserves_ranked_candidates_and_lists_unranked(env):
     codes = [str(600001 + i) for i in range(9)]
     _patch_signal_data(env, universe=set(codes))

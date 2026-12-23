@@ -3,7 +3,18 @@
 
 # ── 池与轮转（策略概述、持有资格） ──
 TOP_N = 6
+MIN_ENTRY_BUDGET = 7500.0
+MAX_ENTRY_BUDGET = 20000.0
+SCALE_HOLDINGS = 8
 INDUSTRY_CAP = 2      # 申万一级行业，新仓最多补到同业2只
+
+
+def entry_budget(total_value: float) -> float:
+    """单只新开仓目标预算：max(min(max(V / 6, 7500), 20000), V / 8)。"""
+    if total_value <= 0:
+        return 0.0
+    return max(min(max(total_value / TOP_N, MIN_ENTRY_BUDGET), MAX_ENTRY_BUDGET),
+               total_value / SCALE_HOLDINGS)
 
 # ── 一、股票池筛选阈值 ──
 ROE_TTM_MIN = 12.0       # TTM归母净利润 / 最新可见期末归母权益 × 100

@@ -23,17 +23,29 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
     state["exit_queue"] = exits
     if any(c not in snapshot.prices for c in snapshot.counts):
         raise ValueError("质量动量实际持仓价格缺失，暂停建议")
+    per_budget = None
     if plan:
-        per_budget = snapshot.equity / config.TOP_N
+        per_budget = config.entry_budget(snapshot.equity)
         invested = sum(qty * snapshot.prices[code] for code, qty in snapshot.counts.items())
-        funded = execution.plan_round(plan.entries, exits, per_budget, snapshot,
-                                      plan.deferred, plan.industries, headroom=snapshot.equity - invested)
+        funded = execution.plan_round(
+            plan.entries, exits, per_budget, snapshot,
+            plan.deferred, plan.industries,
+            headroom=snapshot.equity - invested,
+            max_holdings=None,
+            min_cash=per_budget,
+        )
         funded_entries = [trade.code for trade in funded.trades if trade.side == "buy"]
         funded_codes = set(funded_entries)
         entries = funded_entries + [code for code in plan.entries if code not in funded_codes]
         # 实际买得起的候选优先。预算内的剩余目标可在当日分配现金后激活。
         planning = replace(snapshot, cash=max(snapshot.cash, snapshot.equity))
-        result = execution.plan_round(entries, exits, per_budget, planning, plan.deferred, plan.industries)
+        result = execution.plan_round(
+            entries, exits, per_budget, planning,
+            plan.deferred, plan.industries,
+            headroom=snapshot.equity - invested,
+            max_holdings=None,
+            min_cash=per_budget,
+        )
     else:
         result = execution.plan_exit_retry(exits, snapshot)
     counts = dict(snapshot.counts)
@@ -45,6 +57,8 @@ def make_signal(day: str, state: dict, snapshot: execution.ExecSnapshot, *,
     signal = {"date": day, "prices": snapshot.prices, "orders": orders,
               "budget": snapshot.equity, "issues": None,
               "blocked": [asdict(b) for b in result.blocked]}
+    if per_budget is not None:
+        signal["entry_budget"] = round(per_budget, 2)
     signal["id"] = hashlib.sha256(json.dumps(signal, sort_keys=True).encode()).hexdigest()[:24]
     return signal
 
@@ -70,6 +84,7 @@ def advice(signal, strategy, today, *, dismissed,
     invested = sum(p["count"] * prices[c] for c, p in held.items())
     # 同一轮不能因资金转入或目标预算上调而扩大；预算下调立即收紧买入。
     budget = min(signal["budget"], strategy["budget"])
+    entry_budget = signal.get("entry_budget")
     result = []
     available = strategy["cash"]
     sale_value = 0
@@ -83,7 +98,10 @@ def advice(signal, strategy, today, *, dismissed,
             qty = min(qty, execution.closeable_qty(count, position.get("avail_count", 0)))
         else:
             headroom = max(0, budget - invested + sale_value)
-            qty = min(qty, execution.affordable_shares(min(available, headroom), price, fee_rule)) // 100 * 100
+            spendable = min(available, headroom)
+            if entry_budget is not None and count == 0 and spendable < entry_budget - 1e-9:
+                continue
+            qty = min(qty, execution.affordable_shares(spendable, price, fee_rule)) // 100 * 100
         if qty <= 0:
             continue
         amount = round(qty * price, 2)
@@ -103,10 +121,12 @@ def advice(signal, strategy, today, *, dismissed,
                        "cash_note": "需先卖出回款" if side == "buy" and sale_value else None})
     if result:
         return result, "先卖后买" if sale_value and any(r["side"] == "buy" for r in result) else "建议已更新"
+    if any(o["side"] == "buy" and o["remaining"] > 0 for o in orders):
+        if entry_budget is not None:
+            return [], f"可用资金或预算不足单笔开仓目标（{entry_budget:,.0f} 元），请分配现金或调整目标比例；建议仅当日有效"
+        return [], "可用资金或预算不足一手，请分配现金或调整目标比例；建议仅当日有效"
     if signal["blocked"]:
         return [], "部分标的受交易状态、行业名额或资金限制，等待下轮更新"
-    if any(o["side"] == "buy" and o["remaining"] > 0 for o in orders):
-        return [], "可用资金或预算不足一手，请分配现金或调整目标比例；建议仅当日有效"
     return [], "今日无剩余交易建议"
 
 

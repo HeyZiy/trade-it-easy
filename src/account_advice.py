@@ -683,6 +683,8 @@ def publish_quality_cycle(
             held_codes={p["code"] for p in strategy["positions"]},
             state_writer=commit,
             feed=feed,
+            total_budget=strategy["budget"],
+            position_values={p["code"]: p.get("market_value") for p in strategy["positions"]},
         )
         if state.get("signal_retry"):
             raise ValueError("质量动量数据不完整，本轮暂停，等待重试")

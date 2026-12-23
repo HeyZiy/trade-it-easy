@@ -84,7 +84,7 @@ def test_plan_uses_ten_percent_budget_and_ignores_old_simulated_positions(accoun
     account_advice.publish_quality(DAY.isoformat(), path=account)
     row = quality(account)
     assert row["budget"] == 12000 and row["cash"] == 12000
-    assert {o["code"]: o["qty"] for o in row["suggestions"]} == {"600001": 200, "600002": 100}
+    assert {o["code"]: o["qty"] for o in row["suggestions"]} == {"600001": 700}
     assert not row["positions"] and [e["side"] for e in row["trades"]] == ["deposit"]
     after = PortfolioLedger(account).valuation().to_dict()
     assert (after["equity"], after["cash"], after["history"]) == (initial["equity"], initial["cash"], initial["history"])
@@ -96,14 +96,14 @@ def test_plan_uses_ten_percent_budget_and_ignores_old_simulated_positions(accoun
 def test_partial_fill_consumes_only_remaining_plan_and_keeps_realized_pnl(account):
     account_advice.publish_quality(DAY.isoformat(), path=account)
     event(account, "buy", code="600001", qty=100, price=10, fee=5)
-    assert next(o for o in quality(account)["suggestions"] if o["code"] == "600001")["qty"] == 100
-    event(account, "buy", code="600001", qty=100, price=10, fee=5)
+    assert next(o for o in quality(account)["suggestions"] if o["code"] == "600001")["qty"] == 600
+    event(account, "buy", code="600001", qty=600, price=10, fee=5)
     assert all(o["code"] != "600001" for o in quality(account)["suggestions"])
-    event(account, "sell", code="600001", qty=200, price=11, fee=5)
+    event(account, "sell", code="600001", qty=700, price=11, fee=5)
     event(account, "deposit", amount=1000)
     assert all(o["code"] != "600001" for o in quality(account)["suggestions"])
-    assert quality(account)["pnl"] == 185
-    assert quality(account)["cash"] == 13185
+    assert quality(account)["pnl"] == 685
+    assert quality(account)["cash"] == 13685
     assert PortfolioLedger(account).valuation().cash_by_strategy["core"] == 100000
 
 
@@ -119,7 +119,7 @@ def test_actual_old_position_drives_exit_and_next_day_rechecks_entries(account, 
     account_advice.publish_quality("2026-10-06", path=account)
     orders = quality(account)["suggestions"]
     assert (orders[0]["side"], orders[0]["code"]) == ("sell", "600003")
-    assert {o["code"] for o in orders if o["side"] == "buy"} == {"600001", "600002"}
+    assert {o["code"] for o in orders if o["side"] == "buy"} == {"600001"}
     assert read_ledger_raw(account)["quality_state"]["last_signal_date"] == "2026-10-06"
 
 
@@ -158,7 +158,7 @@ def test_dry_run_does_not_write_account(account):
 def test_same_day_reuses_advice_and_next_day_rebuilds_it(account, env, has_legacy_version):
     account_advice.publish_quality(DAY.isoformat(), path=account)
     original = quality(account)["suggestions"]
-    assert {order["code"] for order in original} == {"600001", "600002"}
+    assert {order["code"] for order in original} == {"600001"}
     if has_legacy_version:
         old = read_ledger_raw(account)
         old["quality_signal"]["strategy_version"] = 6
@@ -239,7 +239,7 @@ def test_same_day_cash_assignment_activates_budget_plan_without_new_round(accoun
     assert not quality(account)["suggestions"]
     assert "分配现金" in quality(account)["advice_status"]
     event(account, "cash_assign", cash_allocations={"core": 100000, "rotation": 7000, "quality": 12000})
-    assert {o["code"]: o["qty"] for o in quality(account)["suggestions"]} == {"600001": 200, "600002": 100}
+    assert {o["code"]: o["qty"] for o in quality(account)["suggestions"]} == {"600001": 700}
 
 
 @pytest.mark.parametrize("seventh_paused", [False, True])
@@ -247,6 +247,9 @@ def test_vacancy_looks_beyond_six_when_held_rank_and_industry_block_buy(account,
     codes = [f"60000{i}" for i in range(1, 9)]
     for code in codes[:5]:
         event(account, "buy", code=code, qty=100, price=10, fee=0)
+    # 提高策略预算与现金以达到单笔开仓目标 B(V)=7500。
+    portfolio_config.set_budgets(account, {"core": 0.8, "rotation": 0.05, "quality": 0.15})
+    event(account, "deposit", amount=1000)
     _patch_signal_data(env, universe=set(codes))
     shared = {codes[0], codes[1], codes[5]}
     env.setattr(
@@ -264,15 +267,18 @@ def test_vacancy_looks_beyond_six_when_held_rank_and_industry_block_buy(account,
     assert {p["code"] for p in quality(account)["positions"]} == set(codes[:5])
 
 
-def test_vacancy_uses_current_cash_to_pick_affordable_rank(account, env):
+def test_cash_below_entry_budget_waits_and_skips_overpriced_lots(account, env):
     codes = [f"60000{i}" for i in range(1, 8)]
-    event(account, "cash_assign", cash_allocations={"core": 110900, "rotation": 7000, "quality": 1100})
+    event(account, "cash_assign", cash_allocations={"core": 105000, "rotation": 7000, "quality": 7000})
     _patch_signal_data(env, universe=set(codes))
-    _patch_execute_data(env, dict.fromkeys(codes[:6], 15) | {codes[-1]: 10})
+    _patch_execute_data(env, dict.fromkeys(codes[:6], 80) | {codes[-1]: 10})
 
     account_advice.publish_quality(DAY.isoformat(), path=account)
+    assert not quality(account)["suggestions"]
+    assert "单笔开仓目标" in quality(account)["advice_status"]
 
-    assert [(o["code"], o["qty"]) for o in quality(account)["suggestions"]] == [(codes[-1], 100)]
+    event(account, "cash_assign", cash_allocations={"core": 100000, "rotation": 7000, "quality": 12000})
+    assert [(o["code"], o["qty"]) for o in quality(account)["suggestions"]] == [(codes[-1], 700)]
 
 
 def test_entry_publishes_account_advice_and_reports_candidates(account, env):
@@ -309,16 +315,53 @@ def test_quality_shares_transfer_keeps_account_nav_and_cash(account):
     assert quality(account)["pnl"] == -5 and not quality(account)["positions"]
 
 
-def test_six_stock_plan_reserves_fees_and_respects_lower_budget(account, env):
+def test_entry_budget_plan_reserves_fees_and_respects_lower_budget(account, env):
     codes = {f"60000{i}" for i in range(1, 7)}
     _patch_signal_data(env, universe=codes)
     _patch_execute_data(env, dict.fromkeys(codes, 10))
     account_advice.publish_quality(DAY.isoformat(), path=account)
     orders = quality(account)["suggestions"]
-    assert len(orders) == 6
+    assert [(o["code"], o["qty"]) for o in orders] == [("600001", 700)]
     assert sum(o["amount"] + DEFAULT_STOCK_FEE.fee(o["amount"]) for o in orders) <= 12000
     portfolio_config.set_budgets(account, {"core": 0.83, "rotation": 0.07, "quality": 0.01})
-    assert sum(o["amount"] for o in quality(account)["suggestions"]) <= 1200
+    assert not quality(account)["suggestions"]
+    assert "单笔开仓目标" in quality(account)["advice_status"]
+
+
+def test_partial_fill_finishes_even_when_cash_drops_below_entry_budget(account):
+    event(account, "cash_assign", cash_allocations={"core": 104000, "rotation": 7000, "quality": 8000})
+    account_advice.publish_quality(DAY.isoformat(), path=account)
+    assert [(o["code"], o["qty"]) for o in quality(account)["suggestions"]] == [("600001", 700)]
+    event(account, "buy", code="600001", qty=200, price=10, fee=5)
+    assert quality(account)["cash"] < 7500
+    assert [(o["code"], o["qty"]) for o in quality(account)["suggestions"]] == [("600001", 500)]
+
+
+def test_full_six_holdings_expand_to_seventh_when_budget_and_cash_cover_target(env, tmp_path):
+    env.setattr("src.portfolio_ledger._ports.ShanghaiClock.today", lambda self: DAY)
+    codes = [f"60000{i}" for i in range(1, 8)]
+    path = tmp_path / "data" / "etf_account.json"
+    adapters = build_production_adapters(
+        path,
+        clock=FixedClock(DAY),
+        close_prices=_CloseFeed(dict.fromkeys(codes[:6], 20)),
+    )
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2026-09-30",
+        cash=25000,
+        positions=[dict(code=c, count=1000, price=20, strategy="quality") for c in codes[:6]],
+        budgets={"quality": 1.0},
+        cash_allocations={"quality": 25000},
+        adapters=adapters,
+    )
+    ledger.reconcile({"close"}, asof="2026-10-01")
+    _patch_signal_data(env, universe=set(codes))
+    _patch_execute_data(env, dict.fromkeys(codes, 20))
+
+    account_advice.publish_quality(DAY.isoformat(), path=path)
+    # V=145000 -> B(V)=20000；满6只且现金25000 >= 20000，直接开第7只（20000/20=1000股）。
+    assert [(o["side"], o["code"], o["qty"]) for o in quality(path)["suggestions"]] == [("buy", "600007", 1000)]
 
 
 def test_position_change_after_signal_commit_forces_reselection_on_retry(account, env):

@@ -134,7 +134,8 @@ def industry_buy_block_reason(key: Optional[str], occupied,
 
 
 def select_candidates(ranked: List[str], held: Set[str], pool: Set[str],
-                      industries: Dict[str, str], deferred: Set[str] = frozenset()
+                      industries: Dict[str, str], deferred: Set[str] = frozenset(),
+                      *, allow_expansion: bool = False
                       ) -> Tuple[List[str], List[str]]:
     """保留旧仓及有机会补位的完整候选序列，由执行层确定实际入选。"""
     if len(set(ranked)) != len(ranked):
@@ -142,7 +143,7 @@ def select_candidates(ranked: List[str], held: Set[str], pool: Set[str],
     rank = {c: i + 1 for i, c in enumerate(ranked)}
     kept = sorted(held & (set(pool) | set(deferred)),
                   key=lambda c: (rank.get(c, len(ranked) + 1), c))
-    if len(kept) >= TOP_N:
+    if not allow_expansion and len(kept) >= TOP_N:
         return list(kept), kept
     candidates = [code for code in ranked if code not in held
                   and industry_buy_block_reason(industries.get(code), kept, industries) is None]

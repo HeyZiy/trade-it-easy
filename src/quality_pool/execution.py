@@ -159,7 +159,9 @@ def plan_exit_retry(exit_queue: Dict[str, str], snap: ExecSnapshot) -> ExecPlan:
 
 def plan_round(selected: List[str], exit_reasons: Dict[str, str],
                per_budget: float, snap: ExecSnapshot, deferred=(), industries=None, *,
-               headroom: float = float('inf'), fee_rule: FeeRule | None = None) -> ExecPlan:
+               headroom: float = float('inf'), fee_rule: FeeRule | None = None,
+               max_holdings: Optional[int] = TOP_N,
+               min_cash: Optional[float] = None) -> ExecPlan:
     """先执行退出意图，再用剩余名额和现金补新仓。"""
     rule = snap.fee_rule if fee_rule is None else fee_rule
     result = plan_exit_retry(exit_reasons, snap)
@@ -176,8 +178,11 @@ def plan_round(selected: List[str], exit_reasons: Dict[str, str],
     for code in selected:
         if snap.counts.get(code, 0) > 0 or code in deferred or code in reserved:
             continue
-        if len(reserved) >= TOP_N:
+        if max_holdings is not None and len(reserved) >= max_holdings:
             result.blocked.append(BlockedEvent(code, "buy", "entry", "slot"))
+            break
+        if min_cash is not None and min(cash, headroom) < min_cash - 1e-9:
+            result.blocked.append(BlockedEvent(code, "buy", "entry", "cash_below_target"))
             break
         px = snap.prices.get(code)
         blocked = _buy_block(code, snap)
@@ -198,7 +203,7 @@ def plan_round(selected: List[str], exit_reasons: Dict[str, str],
         cash -= amount + commission(amount, rule)
         headroom -= amount
         reserved.add(code)
-        if len(reserved) >= TOP_N:
+        if max_holdings is not None and len(reserved) >= max_holdings:
             break
 
     return result
