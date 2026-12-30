@@ -8,7 +8,7 @@
 |---|---|
 | `client.py` | 默认 `client` 管理认证、重试及 BaseData/InfoData/MarketData 对象 |
 | `basics.py` | 交易日历、股票/ETF/可转债代码列表、历史代码表、股票基础信息 |
-| `market.py` | 分批原始 K 线、价格矩阵、近期及执行快照、单次复权因子及 ETF 后复权行情 |
+| `market.py` | 分批原始 K 线、价格矩阵、近期及执行快照、单次复权因子、股票前复权收盘和 ETF 后复权行情 |
 | `fundamentals.py` | 财务、股本、证券状态、解禁事件，以及历史流通/总市值 |
 | `industries.py` | 行业基础表、成员变更记录、指定日期的行业映射与哑变量 |
 | `announcements.py` | 股票、基金、可转债的公告列表与原文下载 |
@@ -26,7 +26,9 @@ float_value = fundamentals.get_float_market_value(codes[:10], 20260101, 20261030
 
 基础信息的 `get_code_list/get_hist_code_list` 及行情的 `get_raw_kline/get_kline/get_close_price` 接受或返回带交易所后缀的 SDK 代码。`fetch_code_list/fetch_kline` 保留策略使用的 6 位代码接口。指数入口明确区分 `000001.SH` 和股票 `000001.SZ`。
 
-`get_raw_kline` 返回代码到原始表的字典；`get_kline` 返回日期×代码的矩阵，多字段列为 `(field, code)`。这些价格均未复权，原有策略复权由各自调用路径处理。`fetch_etf_hfq_bars` 延续原来的事件乘数累积复权规则。
+`get_raw_kline` 返回代码到原始表的字典，`get_kline` 返回日期×代码的矩阵，多字段列为 `(field, code)`。两者均提供未复权价格。
+
+`stock_qfq_closes` 接收按交易日对齐的原始收盘和完整单次乘数，逐日累乘后以窗口末日归一化。连续相同的非 1 乘数按日期批量查询 `PRECLOSE`，无法核实时跳过受影响的股票。缺失的收盘价保留为空。`fetch_etf_hfq_bars` 延续原有的 ETF 后复权规则。
 
 高级 SDK 查询可以使用 `client.get_base_data()`、`client.get_info_data()`、`client.get_market_data()`；公共查询有复用需求时，加入对应能力模块。
 

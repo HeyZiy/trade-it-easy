@@ -45,19 +45,35 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
     label = "（试运行）" if dry_run else ""
     prefix = REPORT_PREFIX + ("_dry_run" if dry_run else "")
     title = f"# 质量动量{label}（{today.isoformat()}）"
-    report = f"{title}\n\n{outcome.full_text}"
-    path = save_report(report, prefix, report_date=today.isoformat())
-    logger.info("报告已保存: %s", path)
+    full_text = outcome.full_text
+    notify_text = outcome.notify_text
     if failed:
         status, message = "failed", FAILED_MESSAGE
     elif "名单更新中，暂停建议" in outcome.full_text or "本轮暂停" in outcome.full_text:
         status, message = "paused", "数据不完整，本轮暂停建议"
     else:
         status, message = "success", "报告已生成"
+    if status == "success" and not dry_run and outcome.watchlist_codes is not None:
+        from src.mx_zixuan import sync_watchlist
+
+        sync_result = sync_watchlist(outcome.watchlist_codes)
+        sync_summary = sync_result.summary()
+        if sync_result.status in {"ok", "skipped"}:
+            logger.info("妙想自选股：%s", sync_summary)
+        else:
+            logger.warning("妙想自选股：%s", sync_summary)
+            message = f"{message}；自选股{sync_summary}"
+        sync_section = f"## 自选股同步\n\n{sync_summary}"
+        full_text = f"{full_text}\n\n{sync_section}"
+        if sync_result.status != "skipped":
+            notify_text = f"{notify_text}\n\n{sync_section}"
+    report = f"{title}\n\n{full_text}"
+    path = save_report(report, prefix, report_date=today.isoformat())
+    logger.info("报告已保存: %s", path)
     _last_run_result.clear()
     _last_run_result.update(status=status, message=message, report=path)
     if not no_notify and (dry_run or outcome.has_actionable_orders):
-        notify(f"{title}\n\n{outcome.notify_text}")
+        notify(f"{title}\n\n{notify_text}")
     return report
 
 

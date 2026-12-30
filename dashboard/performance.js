@@ -109,26 +109,6 @@ function drawChart(account) {
   const labels = ticks.map(index => `<text class="chart-axis" x="${x(index)}" y="${height-6}" text-anchor="${index===0 && points.length>1 ? 'start' : index===points.length-1 && points.length>1 ? 'end' : 'middle'}">${esc(points[index].date.slice(5))}</text>`).join('');
   stage.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${returnLabel}与同期基准对比曲线"><title>${returnLabel}与同期基准</title>${grid}<line class="chart-zero" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/><path class="chart-benchmark" d="${pathFor('benchmark_nav')}"/><path class="chart-account" d="${pathFor('nav')}"/>${labels}<g id="chart-marker"></g></svg>`;
   const svg = stage.querySelector('svg');
-  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-  const gradientId = 'chart-account-fill';
-  defs.innerHTML = `<linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0%" stop-color="#2d7b61" stop-opacity=".18"/>
-    <stop offset="100%" stop-color="#2d7b61" stop-opacity="0"/>
-  </linearGradient>`;
-  svg.prepend(defs);
-  const navPath = pathFor('nav');
-  if (navPath) {
-    const area = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    area.setAttribute('class', 'chart-account-area');
-    const zeroY = y(0).toFixed(2);
-    const segments = navPath.split('M').filter(Boolean).map(segment => {
-      const xs = segment.trim().split('L').map(point => point.split(',')[0]);
-      return `M${segment}L${xs.at(-1)},${zeroY} L${xs[0]},${zeroY} Z`;
-    });
-    area.setAttribute('d', segments.join(' '));
-    area.setAttribute('fill', `url(#${gradientId})`);
-    svg.querySelector('.chart-benchmark').before(area);
-  }
   slider.hidden = points.length < 2;
   slider.min = 0; slider.max = points.length-1; slider.step = 1;
   let latest = points.length-1;
@@ -187,7 +167,6 @@ async function selectReport(report) {
   const {file} = report;
   reportRequest?.abort();
   selectedReport=file;
-  document.querySelector('#report-kind').textContent='策略日报';
   document.querySelector('#report-name').textContent=report.name;
   document.querySelector('#report-date').textContent=reportDate(report.date);
   document.querySelector('#report-reader').classList.remove('expanded','overflowing');

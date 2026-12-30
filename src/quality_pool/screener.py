@@ -12,7 +12,7 @@ from src.quality_pool.config import (
     SCORE_SKIP_RECENT, TOP_N, VOL60_MAX, VOL_ANNUAL_DAYS, VOL_LOOKBACK,
 )
 
-RANK_WEIGHTS = {'momentum': 2, 'roe_ttm_pct': 1, 'adjusted_yoy_pct': 1, 'pe_used': 1, 'pb': 1}
+RANK_WEIGHTS = {'momentum': 2, 'roe_deduct_ttm_pct': 1, 'adjusted_yoy_pct': 1, 'pe_used': 1, 'pb': 1}
 
 
 def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
@@ -30,7 +30,7 @@ def build_pool(universe: Set[str], fundamentals: pd.DataFrame,
         if code not in universe:
             failed.append('not_in_mainboard_universe')
         for field, low, high, reason in (
-                ('roe_ttm_pct', ROE_TTM_MIN, None, 'roe_low'),
+                ('roe_deduct_ttm_pct', ROE_TTM_MIN, None, 'roe_low'),
                 ('adjusted_yoy_pct', ADJUSTED_YOY_MIN, None, 'adjusted_growth_low'),
                 ('adjusted_profit', 0, None, 'adjusted_profit_nonpos'),
                 ('pe_used', 0, PE_MAX, 'pe_high'),
@@ -93,7 +93,7 @@ def rank_pool(pool: List[str], closes: pd.DataFrame, fundamentals: pd.DataFrame
     if not momentum:
         return [], {}
 
-    factors = fundamentals.loc[list(momentum), ['roe_ttm_pct', 'adjusted_yoy_pct', 'pe_used', 'pb']].copy()
+    factors = fundamentals.loc[list(momentum), ['roe_deduct_ttm_pct', 'adjusted_yoy_pct', 'pe_used', 'pb']].copy()
     factors[['pe_used', 'pb']] *= -1
     factors['momentum'] = pd.Series(momentum) * 100
     ranks = factors.rank(method='average')

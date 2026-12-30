@@ -1,4 +1,5 @@
-"""行情原始表、价格矩阵、执行快照与 ETF 复权；不管理登录态。"""
+"""行情原始表、价格矩阵、执行快照与股票及 ETF 复权；不管理登录态。"""
+from collections.abc import Callable
 import logging
 import math
 import os
@@ -203,7 +204,7 @@ def fetch_adj_factors(codes: List[str], begin_date: str,
         if isinstance(raw, pd.DataFrame) and not raw.empty:
             raw = raw.copy(deep=False)
             raw.index = pd.to_datetime(raw.index).normalize()
-            # _factor_series 对齐窗口；保留窗口起点之前一条供向前填充。
+            # 保留起点前一条以兼容原始接口，单次乘数不能跨日沿用。
             before = raw.loc[raw.index < pd.Timestamp(begin_date)].tail(1)
             window = raw.loc[(raw.index >= pd.Timestamp(begin_date)) &
                              (raw.index <= pd.Timestamp(end_date))]
@@ -212,6 +213,45 @@ def fetch_adj_factors(codes: List[str], begin_date: str,
     if not frames:
         return pd.DataFrame()
     return pd.concat(frames, axis=1)
+
+
+def stock_qfq_closes(
+    close: pd.DataFrame, multipliers: pd.DataFrame, *,
+    fetch_status: Callable[[List[str], str], pd.DataFrame],
+) -> pd.DataFrame:
+    """单次乘数按交易日累积并锚定到末日。close 可多含窗口前的报价，供核对前收。"""
+    factors = multipliers.copy()
+    repeated = factors.ne(1) & factors.eq(factors.shift())
+    if repeated.any().any():
+        # AD 曾连续两天提供同一除权乘数。成对核实，避免误删真实事件。
+        check = repeated | repeated.shift(-1, fill_value=False)
+        previous = close.shift().reindex(factors.index)
+        invalid = set()
+        for day, mask in check.loc[check.any(axis=1)].iterrows():
+            codes = mask.index[mask].tolist()
+            try:
+                status = fetch_status(codes, day.date().isoformat())
+                refs = pd.to_numeric(status["PRECLOSE"], errors="coerce").astype(float)
+                refs.index = status["MARKET_CODE"].map(_plain_code)
+                refs = refs[~refs.index.duplicated(keep=False)].reindex(codes)
+            except Exception as exc:
+                logger.warning("前收核对失败 %s %s: %s", day.date(), codes, exc)
+                invalid.update(codes)
+                continue
+            for code, ref in refs.items():
+                prev = previous.at[day, code]
+                if not (ref > 0 and prev > 0 and math.isfinite(ref) and math.isfinite(prev)):
+                    invalid.add(code)
+                elif math.isclose(ref, prev, abs_tol=0.005):
+                    factors.at[day, code] = 1.0
+                elif not math.isclose(ref * factors.at[day, code], prev, abs_tol=0.005):
+                    invalid.add(code)
+        if invalid:
+            logger.warning("重复复权因子无法核实，跳过 %s", sorted(invalid))
+            factors = factors.drop(columns=list(invalid))
+
+    cumulative = factors.cumprod()
+    return close.reindex_like(factors) * cumulative.div(cumulative.iloc[-1])
 
 
 def build_etf_bars(

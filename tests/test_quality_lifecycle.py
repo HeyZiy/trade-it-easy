@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from jq_fake import RotationStub
-from research.studies.quality_momentum import analyze_lifecycle as study
-from research.studies.quality_momentum.build_lifecycle import render, BASE
+from research.studies.quality_momentum.experiments.lifecycle import analyze_lifecycle as study
+from research.studies.quality_momentum.experiments.lifecycle.build_lifecycle import render, BASE
 
 
 @pytest.fixture

@@ -1,11 +1,13 @@
-"""在项目根目录执行 python -m research.studies.quality_momentum.build_lifecycle。"""
+"""在项目根目录执行 python -m research.studies.quality_momentum.experiments.lifecycle.build_lifecycle。"""
 import ast
 from pathlib import Path
 
 from research.tools.factor_analysis.platform_codegen import definitions, protect_builtins
 
 HERE = Path(__file__).resolve().parent
-BASE = HERE / 'pool_rotation_five_factor.py'
+JQ = HERE.parents[1] / 'jq'
+BASE = JQ / 'history' / 'pool_rotation_five_factor.py'
+TARGET = JQ / 'build' / 'study_lifecycle_jq.py'
 FUNCTIONS = (
     '_report_date', '_indexed', '_financials', '_quality', '_annual_report_date',
     '_income_history', '_normalized_pe', '_paused_flags', '_rank_entries',
@@ -67,7 +69,6 @@ MONTHLY_PE = {}
 
 
 if __name__ == '__main__':
-    target = HERE / 'build' / 'study_lifecycle_jq.py'
-    target.parent.mkdir(exist_ok=True)
-    target.write_text(render(), encoding='utf-8')
-    print(target)
+    TARGET.parent.mkdir(exist_ok=True)
+    TARGET.write_text(render(), encoding='utf-8')
+    print(TARGET)

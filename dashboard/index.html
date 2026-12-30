@@ -9,12 +9,12 @@
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-  <header class="masthead"><i class="masthead-orbit" aria-hidden="true"></i><div class="masthead-inner">
-    <div><div class="eyebrow">TRADE IT EASY</div><h1>交易工作台</h1></div>
-    <div class="masthead-actions"><a id="account-settings" class="private-label" href="/settings" hidden>账户设置</a><a class="private-label" href="/research/timing">ETF 择时研究 →</a></div>
+  <header class="masthead"><div class="masthead-inner">
+    <h1>交易工作台</h1>
+    <div class="masthead-actions"><a id="account-settings" class="header-link" href="/settings" hidden>账户设置</a><a class="header-link" href="/research/timing">ETF 择时研究 →</a></div>
   </div></header>
   <main>
-    <div class="intro"><p>账户资产与策略持仓</p><div class="intro-status"><p id="status" role="status">正在加载…</p><button id="overview-retry" type="button" class="secondary-button" hidden>重试</button></div></div>
+    <div class="intro"><div class="intro-status"><p id="status" role="status">正在加载…</p><button id="overview-retry" type="button" class="secondary-button" hidden>重试</button></div></div>
     <div id="strategy-actions" class="strategy-actions" role="group" aria-label="手动启动策略任务" hidden></div>
     <div id="app" hidden>
       <div id="status-bar" class="status-bar" hidden></div>
@@ -30,7 +30,7 @@
         <div class="report-shell">
           <div id="report-empty" class="empty" hidden>暂无报告</div>
           <div id="report-panel" class="report-panel" aria-label="报告正文">
-            <div class="report-heading"><div><span id="report-kind" class="report-kind">报告</span><h3 id="report-name">正在准备报告</h3></div><time id="report-date"></time></div>
+            <div class="report-heading"><h3 id="report-name">正在准备报告</h3><time id="report-date"></time></div>
             <div id="report-reader" class="report-reader"><article id="report-content" class="report-prose" aria-busy="false"></article></div>
             <div id="report-actions" class="report-actions" hidden><button id="report-expand" type="button" class="text-button" aria-expanded="false" aria-controls="report-reader">展开全文 ↓</button></div>
           </div>
@@ -154,7 +154,7 @@
             <label>申购确认规则<select name="confirm_lag"><option value="1">T+1 确认</option><option value="2">T+2 确认</option></select></label>
           </div>
           <div class="sell-day-chips" id="sell-reminder-day-chips" role="group" aria-label="常用持有天数">
-            <button type="button" class="text-button" data-target-days="7">7 天（免1.5%）</button>
+            <button type="button" class="text-button" data-target-days="7">7 天（免短赎费）</button>
             <button type="button" class="text-button" data-target-days="30">30 天</button>
             <button type="button" class="text-button" data-target-days="90">90 天</button>
             <button type="button" class="text-button" data-target-days="180">180 天</button>
@@ -168,7 +168,7 @@
             <label>卖出范围<select name="planned_scope"><option value="lot">该批次份额</option><option value="all">全部可卖份额</option><option value="custom">自定义份额</option></select></label>
             <label id="sell-reminder-qty-field">计划卖出份额<input name="planned_qty" type="number" min="0.000001" max="1000000000" step="0.000001"></label>
             <label>目标赎回费率 / %<input name="target_fee_rate" type="number" min="0" max="99.999999" step="0.000001" placeholder="免手续费填 0"></label>
-            <label>备注<input name="note" maxlength="80" placeholder="可选，如满7天免1.5%赎回费"></label>
+            <label>备注<input name="note" maxlength="80" placeholder="可选，如满7天免短赎费"></label>
           </div>
           <p id="sell-reminder-preview" class="entry-preview"></p>
         </fieldset>
@@ -229,7 +229,6 @@
         <div class="section-heading"><h2 id="asset-class-title">设置资产类别</h2><button id="asset-class-cancel" type="button" class="text-button">关闭</button></div>
         <p id="asset-class-product" class="subtle"></p>
         <label>资产类别<select name="asset_class" required></select></label>
-        <p class="subtle">现金类包含货币基金；同时投资股债的基金可选择混合。</p>
         <p id="asset-class-error" class="warning" role="alert" hidden></p>
         <button id="asset-class-save" type="submit" class="primary-button">保存分类</button>
       </form>

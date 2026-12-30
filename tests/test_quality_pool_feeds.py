@@ -579,20 +579,86 @@ def _kline_fixture(dates, closes):
 def test_closes_adjusted_and_windowed(monkeypatch):
     n = 140
     dates = pd.date_range(end=ASOF, periods=n, freq="B")
-    raw = np.linspace(10.0, 12.0, n)
-    factors = pd.DataFrame({"600001.SH": np.linspace(1.0, 2.0, n)},
-                           index=dates)
+    raw = [30.] * 60 + [15.] * 79 + [10.]
+    factors = pd.DataFrame({"600001.SH": 1.0}, index=dates)
+    factors.iloc[60, 0] = 2.
+    factors.iloc[-1, 0] = 1.5
+    factors.loc[dates[-1] + pd.Timedelta(days=1)] = 3.
     _patch_frames(monkeypatch,
                   kline=_kline_fixture(dates, raw), factors=factors)
     closes = feeds.fetch_closes(["600001"], ASOF, rows=121)
-    assert len(closes) == 121
-    # 前复权 = 原始 close × 因子；窗口末行 = 12.0 × 2.0
-    assert closes["600001"].iloc[-1] == pytest.approx(24.0)
-    # 截止日为 asof
-    assert closes.index[-1] == pd.Timestamp(ASOF).normalize()
-    # 逐行等于 原始 close × 复权因子（归一化是常数缩放，不影响分数）
-    expected = np.asarray(raw[-121:]) * np.asarray(factors["600001.SH"][-121:])
-    assert np.allclose(closes["600001"].to_numpy(), expected)
+    assert closes.index.equals(dates[-121:])
+    np.testing.assert_allclose(closes["600001"], 10.)
+
+
+def test_ex_date_does_not_create_next_day_loss(monkeypatch):
+    # 美的集团 2016-05-06 除权，下一交易日收盘价不变。
+    dates = pd.to_datetime(["2016-05-05", "2016-05-06", "2016-05-09"])
+    kline = pd.DataFrame({"kline_time": dates, "close": [32.99, 20.35, 20.35]})
+    multiplier = 1.5568665143525258
+    factors = pd.DataFrame({"000333.SZ": [1., multiplier, 1.]}, index=dates)
+    _patch_frames(monkeypatch, kline={"000333": kline}, factors=factors)
+    result = feeds.fetch_closes(["000333"], "2016-05-09", rows=3)
+    np.testing.assert_allclose(result["000333"], [32.99 / multiplier, 20.35, 20.35])
+
+
+def test_factor_on_missing_bar_applies_without_filling_close(monkeypatch):
+    dates = pd.bdate_range(end=ASOF, periods=4)
+    factors = pd.DataFrame({"600001": [1., 2., 1., 1.]}, index=dates)
+    _patch_frames(monkeypatch, kline=_kline_fixture(dates.delete(1), [20., 10., 11.]),
+                  factors=factors)
+    result = feeds.fetch_closes(["600001"], ASOF, rows=4)
+    np.testing.assert_allclose(result["600001"], [10., np.nan, 10., 11.])
+
+
+@pytest.mark.parametrize("bad", [np.nan, 0., -1., np.inf])
+def test_invalid_factor_after_event_drops_code(monkeypatch, bad):
+    dates = pd.bdate_range(end=ASOF, periods=4)
+    factors = pd.DataFrame({"600001": [1., 2., bad, 1.]}, index=dates)
+    _patch_frames(monkeypatch, kline=_kline_fixture(dates, [20., 10., 10., 10.]),
+                  factors=factors)
+    assert feeds.fetch_closes(["600001"], ASOF, rows=4).empty
+
+
+@pytest.mark.parametrize("second_ref", [16.50, 15.0, np.nan, None])
+def test_repeated_factor_needs_preclose_confirmation(monkeypatch, second_ref):
+    # 华荣股份 7 月 3 日和 6 日返回相同乘数，实际只有 3 日除权。
+    dates = pd.to_datetime(["2026-07-02", "2026-07-03", "2026-07-06"])
+    mult = 1.0597826007713225
+    factors = pd.DataFrame({"603855.SH": [1., mult, mult], "600001.SH": 1.}, index=dates)
+    kline = _kline_fixture(dates, [8., 9., 10.])
+    kline["603855"] = pd.DataFrame({"kline_time": dates, "close": [17.55, 16.50, 17.63]})
+    _patch_frames(monkeypatch, kline=kline, factors=factors)
+    calls = []
+
+    def status(codes, day):
+        calls.append((codes, day))
+        ref = 16.56 if day == "2026-07-03" else second_ref
+        if ref is None:
+            raise RuntimeError("前收不可用")
+        return pd.DataFrame({"MARKET_CODE": ["603855.SH"], "PRECLOSE": pd.array([ref], dtype="Float64")})
+
+    monkeypatch.setattr(feeds, "_raw_status", status)
+    result = feeds.fetch_closes(list(kline), "2026-07-06", rows=3)
+    np.testing.assert_allclose(result["600001"], [8., 9., 10.])
+    assert calls == [(["603855"], "2026-07-03"), (["603855"], "2026-07-06")]
+    if second_ref == 16.50:
+        np.testing.assert_allclose(result["603855"], [17.55 / mult, 16.50, 17.63])
+    else:
+        assert "603855" not in result
+
+
+def test_equal_multipliers_with_two_confirmed_adjustments(monkeypatch):
+    # 构造两次真实调整，不能只按乘数相同去重。
+    dates = pd.bdate_range(end=ASOF, periods=4)
+    factors = pd.DataFrame({"600001": [1., 2., 2., 1.]}, index=dates)
+    _patch_frames(monkeypatch, kline=_kline_fixture(dates, [40., 20., 10., 11.]),
+                  factors=factors)
+    refs = {dates[1].date().isoformat(): 20., dates[2].date().isoformat(): 10.}
+    monkeypatch.setattr(feeds, "_raw_status", lambda codes, day: pd.DataFrame(
+        {"MARKET_CODE": codes, "PRECLOSE": [refs[day]]}))
+    result = feeds.fetch_closes(["600001"], ASOF, rows=4)
+    np.testing.assert_allclose(result["600001"], [10., 10., 10., 11.])
 
 
 def test_closes_missing_factor_drops_code(monkeypatch):
@@ -625,3 +691,48 @@ def test_day_limits_missing_official_values_do_not_invent_ten_percent(monkeypatc
     monkeypatch.setattr(feeds, "fetch_execution_status", lambda codes, date: pd.DataFrame())
     limits = feeds.day_limits(["600001"], "2026-10-01", {"600001": 10.0})
     assert limits == {}
+
+
+# ── 扣非 ROE_TTM（V1.2） ──
+
+def _cumulative_deducted(rows):
+    """rows: (period, ann_date, stmt_type, parent_cumulative, deducted_cumulative)。"""
+    return _income_rows([(p, a, None, st, par) for p, a, st, par, _ in rows]).assign(
+        NET_PRO_AFTER_DED_NR_GL=[ded for _, _, _, _, ded in rows])
+
+
+def test_deducted_roe_uses_four_continuous_deducted_quarters(monkeypatch):
+    cumulative = _cumulative_deducted([
+        ('20250331', '2025-04-25', 1, 70., 0.),
+        ('20250630', '2025-08-20', 1, 150., 80.),
+        ('20250930', '2025-10-28', 1, 240., 160.),
+        ('20251231', '2026-03-28', 1, 350., 240.),
+        ('20260331', '2026-04-25', 1, 120., 120.),
+        ('20260630', '2026-08-20', 1, 250., 160.),
+    ])
+    income = pd.concat([_income_rows(QUARTERS), cumulative], ignore_index=True)
+    _patch_frames(monkeypatch, income=income, balance=_balance(), structure=_structure())
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+    # 最近四季单季扣非 = 80, 80, 120, 40 → 320；归母 TTM = 450
+    assert row['roe_deduct_ttm_pct'] == pytest.approx(320. / 20_000. * 100.)
+    assert row['roe_ttm_pct'] == pytest.approx(450. / 20_000. * 100.)
+    assert row['pe_ttm'] == pytest.approx(2e9 / 450.)
+    assert row['adjusted_profit'] == pytest.approx(40.)
+    assert row['adjusted_yoy_pct'] == pytest.approx(-50.)
+
+
+def test_deducted_roe_missing_quarter_or_unpublished_report_is_unknown(monkeypatch):
+    rows = [
+        ('20250331', '2025-04-25', 1, 70., 0.),
+        ('20250630', '2025-08-20', 1, 150., 80.),
+        ('20251231', '2026-03-28', 1, 350., 240.),
+        ('20260331', '2026-04-25', 1, 120., 120.),
+        ('20260630', '2026-08-20', 1, 250., 160.),
+    ]
+    _patch_frames(monkeypatch,
+                  income=pd.concat([_income_rows(QUARTERS), _cumulative_deducted(rows)],
+                                   ignore_index=True),
+                  balance=_balance(), structure=_structure())
+    row = feeds.fetch_fundamentals(['600001'], ASOF, {'600001': 20.}).loc['600001']
+    assert pd.isna(row['roe_deduct_ttm_pct'])
+    assert row['roe_ttm_pct'] == pytest.approx(450. / 20_000. * 100.)

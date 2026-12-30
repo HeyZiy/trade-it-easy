@@ -9,7 +9,8 @@ import pytest
 from jq_fake import RotationStub
 
 
-BASE = Path(__file__).resolve().parents[1] / 'research/studies/quality_momentum'
+BASE = Path(__file__).resolve().parents[1] / 'research/studies/quality_momentum/jq'
+HISTORY = BASE / 'history'
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def world(monkeypatch):
         stub._module.get_trades = lambda: {}
         stub.today = cal[270]
         stub.ctx.current_dt = cal[270] + pd.Timedelta(hours=9)
-        mod = stub.load_script(BASE / 'pool_rotation_ma20.py')
+        mod = stub.load_script(HISTORY / 'pool_rotation_ma20.py')
         stub.initialize()
         return stub, mod, codes
 
@@ -167,7 +168,7 @@ def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
     from src.quality_pool import screener
 
     stub, _, codes, cal = start(world)
-    strategy = stub.load_script(BASE / 'pool_rotation_adjusted_v1_1.py')
+    strategy = stub.load_script(BASE / 'pool_rotation_adjusted_v1_2.py')
     stocks = codes[:4]
     asof = cal[269]
     for code, rise in zip(stocks, [0.012, 0.006, 0.004, 0.004]):
@@ -178,7 +179,7 @@ def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
     names = {code: code.split('.')[0] for code in stocks}
     closes = pd.DataFrame({names[code]: stub.closes[code].loc[:asof].tail(253) for code in stocks})
     fundamentals = values.rename(index=names, columns={
-        'roe': 'roe_ttm_pct', 'growth': 'adjusted_yoy_pct', 'pb_ratio': 'pb'})
+        'roe': 'roe_deduct_ttm_pct', 'growth': 'adjusted_yoy_pct', 'pb_ratio': 'pb'})
 
     ranked, local = screener.rank_pool(list(closes), closes, fundamentals)
 
@@ -187,6 +188,129 @@ def test_account_five_factor_scores_match_joinquant_for_identical_inputs(world):
     for code in stocks:
         assert local[names[code]] == pytest.approx({'momentum': platform[code]['momentum_pct'] / 100,
                                                    'entry_score': platform[code]['entry_score']})
+
+
+def test_v1_2_risk_momentum_uses_same_window_and_keeps_vol60_gate(world):
+    from io import StringIO
+
+    stub, _, codes, cal = start(world)
+    jump, steady, flat, blocked = codes[:4]
+    stocks = {jump, steady, flat, blocked}
+    asof = cal[269]
+    stub.closes[jump].loc[cal[80]:] *= 1.4
+    stub.closes[steady] = pd.Series([10 + i * .01 for i in range(len(cal))], index=cal)
+    stub.closes[steady].loc[cal[260]:] *= 1.04  # 只影响近期波动率和均线
+    stub.closes[blocked].loc[asof:] *= 1.4
+    values = pd.DataFrame(dict(roe=16., growth=20., pe_used=12., pb_ratio=2.), index=codes[:4])
+    baseline = stub.load_script(BASE / 'pool_rotation_adjusted_v1_2.py')
+    original, raw = baseline._rank_entries(asof, stocks, values)
+    assert original == [jump, steady, flat]
+
+    strategy = stub.load_script(BASE / 'pool_rotation_adjusted_v1_2_risk_momentum.py')
+    stub.initialize()
+    entries, ranks = strategy._rank_entries(asof, stocks, values)
+    assert entries == [steady, jump, flat]
+    assert set(ranks) == set(raw)
+    for code in entries:
+        for key in ('momentum_pct', 'vol60', 'ma20_pass', 'roe_score', 'growth_score', 'pe_score', 'pb_score'):
+            assert ranks[code][key] == raw[code][key]
+    assert ranks[flat]['risk_momentum'] == 0.
+    assert ranks[steady]['momentum_score'] == 100.
+    window = stub.closes[steady].loc[cal[17]:cal[248]]
+    vol = window.pct_change().std() * 250 ** .5 * 100
+    expected = (window.iloc[-1] / window.iloc[0] - 1) * 100 / vol
+    stub.g.last_signal_day = cal[270]
+    strategy._audit_decisions(asof, set(), stocks, {}, values, ranks)
+    strategy.on_strategy_end(stub.ctx)
+    prefix = 'quality_momentum_adjusted_v1_2_risk_momentum_'
+    assert set(stub.exports) == {prefix + kind + '.csv' for kind in strategy.AUDIT_COLUMNS}
+    rows = pd.read_csv(StringIO(stub.exports[prefix + 'decisions.csv'])).set_index('code')
+    assert rows.at[steady, 'momentum_vol_pct'] == pytest.approx(vol)
+    assert rows.at[steady, 'risk_momentum'] == pytest.approx(expected)
+    assert rows.at[steady, 'momentum_rank'] == 1
+    assert rows.at[steady, 'decision'] == 'skip'
+
+    # 盈利和增长两项抵消动量的两倍权重，综合分同分时仍优先风险调整动量。
+    values.loc[jump, ['roe', 'growth']] = [22., 40.]
+    tied, scores = strategy._rank_entries(asof, {jump, steady}, values)
+    assert scores[jump]['entry_score'] == scores[steady]['entry_score']
+    assert tied == [steady, jump]
+
+
+def test_hybrid_fixed_scores_and_relative_momentum(world):
+    stub, _, codes, _ = start(world)
+    strategy = stub.load_script(BASE / 'pool_rotation_adjusted_v1_2_hybrid.py')
+    stocks = codes[:4]
+    market = pd.Series([0., 10., 10., 20.], index=stocks)
+    values = pd.DataFrame(dict(roe=[12., 17.5, 25., 40.], growth=[10., 20., 50., 900.],
+                               pe_used=[30., 20., 15., 8.], pb_ratio=[5., 3., 2., .6]), index=stocks)
+    scores = strategy._hybrid_scores(market, values)
+    assert scores.momentum_score.tolist() == [0., 50., 50., 100.]
+    assert scores.roe_score.tolist() == [0., 37.5, 75., 100.]
+    assert scores.growth_score.tolist() == [0., 37.5, 75., 100.]
+    assert scores.pe_score.tolist() == pytest.approx([0., 25., 50., 100.])
+    assert scores.pb_score.tolist() == [0., 50., 75., 100.]
+    assert scores.entry_score.tolist() == pytest.approx([0., 250 / 6, 375 / 6, 100.])
+    single = strategy._hybrid_scores(market.iloc[-1:], values.iloc[-1:]).iloc[0]
+    assert single.momentum_score == 50.
+    assert single.entry_score == pytest.approx(500 / 6)
+
+
+def test_hybrid_market_reference_is_independent_of_entry_filters(world):
+    from io import StringIO
+
+    stub, strategy, codes, cal, _ = adjusted_world(world, '1_2_hybrid')
+    a, b, c, paused, volatile, weak, incomplete, outside = codes
+    strategy.MARKET_BATCH_SIZE = 3
+    for code, price in zip(codes, [13., 11., 12., 14., 15., 10., 17., 16.]):
+        stub.closes[code].loc[cal[100]:] = price
+    stub.quote_overrides[paused]['paused'] = True
+    stub.closes[volatile].loc[cal[269]] = 23.
+    stub.closes[weak].loc[cal[269]] = 9.9
+    stub.closes[incomplete].loc[cal[100]] = float('nan')
+    universe = set(codes)
+    pool = universe - {outside}
+    values = pd.DataFrame(dict(roe=20., growth=25., pe_used=15., pb_ratio=3.), index=codes)
+    asof = cal[269]
+    entries, ranks = strategy._rank_entries(asof, pool, values, universe)
+    assert entries == [a, c, b]
+    assert set(ranks) == {a, b, c, weak}
+    assert not ranks[weak]['ma20_pass']
+    assert ranks[a]['momentum_pct'] == pytest.approx(30.)
+    assert ranks[a]['momentum_score'] == pytest.approx(50.)
+    assert ranks[b]['momentum_score'] == pytest.approx(100 / 6)
+    # 将动量处在 A、B 之间的 C 移出质量池，A、B 的五项分数及综合分均应不变。
+    reduced, pair = strategy._rank_entries(asof, {a, b}, values, universe)
+    assert reduced == [a, b]
+    for code in reduced:
+        for field in [*strategy.SCORE_WEIGHTS, 'entry_score']:
+            assert pair[code][field] == ranks[code][field]
+
+    stub.g.last_signal_day = cal[270]
+    strategy._audit_decisions(asof, set(), pool, {}, values, ranks)
+    strategy.on_strategy_end(stub.ctx)
+    prefix = 'quality_momentum_adjusted_v1_2_hybrid_'
+    assert set(stub.exports) == {prefix + kind + '.csv' for kind in strategy.AUDIT_COLUMNS}
+    rows = pd.read_csv(StringIO(stub.exports[prefix + 'decisions.csv'])).set_index('code')
+    assert rows.at[a, 'momentum_rank'] == 1
+    assert rows.at[a, 'momentum_market_rank'] == 4
+    assert rows.at[a, 'momentum_market_n'] == 7
+    assert rows.at[a, 'entry_score'] == pytest.approx(50.)
+    assert rows.at[weak, 'reason'] == 'ma20'
+
+
+def test_hybrid_rejects_incomplete_reference_batch(world):
+    stub, strategy, codes, cal, _ = adjusted_world(world, '1_2_hybrid')
+    strategy.MARKET_BATCH_SIZE = 4
+    history = strategy.history
+
+    def truncated(*args, **kwargs):
+        block = history(*args, **kwargs)
+        return block.iloc[:-1] if codes[-1] in block else block
+
+    strategy.history = truncated
+    with pytest.raises(ValueError, match='cutoff mismatch'):
+        strategy._market_momentum(cal[269], set(codes), {codes[0]})
 
 
 def test_audit_exports_actual_fills_and_growth_decisions(world):
@@ -226,7 +350,7 @@ def test_audit_exports_actual_fills_and_growth_decisions(world):
 @pytest.mark.parametrize('version,expected', [(0, 100), (1, 0), (2, 50)])
 def test_industry_valuation_rank_and_export(world, tmp_path, version, expected):
     stub, _, codes, cal = start(world)
-    script = BASE / 'pool_rotation_five_factor.py'
+    script = HISTORY / 'pool_rotation_five_factor.py'
     path = tmp_path / ('industry_v%d.py' % version)
     path.write_text(script.read_text(encoding='utf8').replace(
         'VALUATION_VERSION = 0', 'VALUATION_VERSION = %d' % version), encoding='utf8')
@@ -271,7 +395,7 @@ def test_industry_valuation_rank_and_export(world, tmp_path, version, expected):
 
 def test_peer_snapshot_asof_and_profit_basis(world):
     stub, _, codes, cal = start(world)
-    strategy = stub.load_script(BASE / 'pool_rotation_five_factor.py')
+    strategy = stub.load_script(HISTORY / 'pool_rotation_five_factor.py')
     asof = cal[269]
     a, b, c = codes[:3]
     extra = '300001.XSHE'
@@ -310,7 +434,7 @@ def test_peer_snapshot_asof_and_profit_basis(world):
 def test_history_gate_refill_and_cutoff(world, tmp_path):
     stub, _, codes, cal = start(world)
     path = tmp_path / 'history.py'
-    path.write_text((BASE / 'pool_rotation_five_factor.py').read_text(encoding='utf8').replace(
+    path.write_text((HISTORY / 'pool_rotation_five_factor.py').read_text(encoding='utf8').replace(
         'VALUATION_VERSION = 0', 'VALUATION_VERSION = 3'), encoding='utf8')
     strategy = stub.load_script(path)
     stub.initialize()
@@ -355,7 +479,8 @@ def test_history_gate_refill_and_cutoff(world, tmp_path):
 
 def adjusted_world(world, version):
     stub, _, codes, cal = start(world)
-    strategy = stub.load_script(BASE / f'pool_rotation_adjusted_v{version}.py')
+    folder = BASE if str(version).startswith('1_2') else HISTORY
+    strategy = stub.load_script(folder / f'pool_rotation_adjusted_v{version}.py')
     stub.initialize()
     stub.date_tables['valuation']['market_cap'] = 1.
     strategy.income = type(stub._module.indicator)('income')
@@ -526,6 +651,60 @@ def test_adjusted_v1_1_requires_positive_profit_for_entry_and_hold(world):
     strategy.on_strategy_end(stub.ctx)
     assert 'quality_momentum_adjusted_v1_1_decisions.csv' in stub.exports
     assert 'quality_momentum_adjusted_v1_1_adjusted_coverage.csv' in stub.exports
+    assert not stub.g.audit_errors
+
+
+@pytest.mark.parametrize('version', ['1_2', '1_2_risk_momentum', '1_2_hybrid'])
+def test_adjusted_v1_2_deduct_roe_controls_entry_and_exit(world, version):
+    stub, strategy, codes, cal, _ = adjusted_world(world, version)
+    low, edge, added, unknown, no_parent, kept, st, high_pb = codes
+    stub.date_tables['valuation']['pb_ratio'] = 2.  # 归母权益 5000 万
+    stub.date_tables['valuation'].loc[7, 'pb_ratio'] = 5.
+    stub.quote_overrides[st]['is_st'] = True
+    parent = dict.fromkeys(codes, .16)
+    parent.update({added: .10, no_parent: None})
+
+    def factors(securities, factors, end_date, count):
+        return {'roe_ttm': pd.DataFrame([{c: parent[c] for c in securities}],
+                                        index=[pd.Timestamp(end_date)])}
+
+    strategy.get_factor_values = factors
+    history = strategy.get_history_fundamentals
+    # 最新季同比均为正且超过 10%。只改变 TTM 利润，缺一期时仍能算同比。
+    quarterly = dict.fromkeys(codes, 2e6)
+    quarterly.update({low: 1e6, edge: 1.5e6})
+    missing = {unknown}
+
+    def custom_history(batch, fields, watch_date, count, interval, stat_by_year):
+        if fields[0]._table != 'indicator':
+            return history(batch, fields, watch_date, count, interval, stat_by_year)
+        return pd.DataFrame([
+            (code, period, '2024-04-01', .8e6 if period == '2023-03-31' else quarterly[code])
+            for code in batch
+            for period in ['2023-03-31', '2023-06-30', '2023-09-30', '2023-12-31', '2024-03-31']
+            if not (code in missing and period == '2023-09-30')
+        ], columns=['code', 'statDate', 'pubDate', 'adjusted_profit'])
+
+    strategy.get_history_fundamentals = custom_history
+    stub.g.last_signal_day = cal[269]
+    passed, failed, values = strategy._quality(cal[269], set(codes), set(codes), set())
+    assert passed == {added, no_parent, kept}
+    assert passed.isdisjoint(failed)
+    assert failed[low] == failed[edge] == 'roe_low'
+    assert unknown not in failed and pd.isna(values.at[unknown, 'roe'])
+    assert failed[st] == 'st' and failed[high_pb] == 'pb_high'
+
+    stub.run_days(cal[270:271])
+    assert strategy._held(stub.ctx) == passed, stub.logs
+    coverage = dict(zip(strategy.AUDIT_COLUMNS['roe_coverage'], stub.g.audit_rows['roe_coverage'][0]))
+    assert (coverage['parent_ok'], coverage['deduct_ok'], coverage['deduct_missing']) == (4, 3, 1)
+    assert (coverage['dropped'], coverage['added']) == (3, 2)
+
+    quarterly[added] = 1.5e6
+    missing.add(kept)
+    stub.run_days(cal[271:272])
+    assert strategy._held(stub.ctx) == {kept, no_parent}
+    assert stub.g.audit_decisions[cal[271].date(), added][-2:] == ('sell_plan', 'roe_low')
     assert not stub.g.audit_errors
 
 

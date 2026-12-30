@@ -65,9 +65,9 @@
 
 43 份季度文件覆盖 2,591 个交易日，461,749 个合格股日。V0、V3 共同排名日分别核对 7,178、7,525 行，差异均为零。1,878 个资格未知股日涉及 61 段，沿用等待规则，未落在实际 V0 买入回合。逐日缺价 1 行对应移出范围。起点采用复权开盘，持有期间取收盘，退出取当日开盘，未扣费。实际选股表按回测买入日重设起点，和交易账户 09:31 成交金额口径不同。回合参考收益不能直接换算成年化。
 
-先按[实验文档](../../lifecycle.md)运行 V0（同时传入成交和决策）与 V3 核对，再在项目根目录运行下列命令。结果保存在本目录。
+先按[实验文档](../../experiments/lifecycle/lifecycle.md)运行 V0（同时传入成交和决策）与 V3 核对，再在项目根目录运行下列命令。结果保存在本目录。
 
 ```powershell
-.\.conda\python.exe -X utf8 research/studies/quality_momentum/review_lifecycle.py
-.\.conda\python.exe -X utf8 research/studies/quality_momentum/view_lifecycle.py
+.\.conda\python.exe -X utf8 research/studies/quality_momentum/experiments/lifecycle/review_lifecycle.py
+.\.conda\python.exe -X utf8 research/studies/quality_momentum/experiments/lifecycle/view_lifecycle.py
 ```

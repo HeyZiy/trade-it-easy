@@ -43,7 +43,7 @@ env/
 
 # 数据
 /data
-
+**/results
 logs/
 reports/
 *.db

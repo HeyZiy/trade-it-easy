@@ -110,6 +110,8 @@ def restore_state(raw: dict) -> dict:
     }
     if isinstance(raw.get("screening_report"), dict):
         restored["screening_report"] = dict(raw["screening_report"])
+    if isinstance(raw.get("watchlist_snapshot"), dict):
+        restored["watchlist_snapshot"] = dict(raw["watchlist_snapshot"])
     return restored
 
 
@@ -181,6 +183,7 @@ class SignalPlan:
     industries: Dict[str, str]
     kept: list[str]
     exit_reasons: Dict[str, str]
+    entry_complete: bool = True
 
     @property
     def entries(self) -> list[str]:
@@ -194,10 +197,13 @@ class SignalPlan:
         return {c: r for c, r in exits.items() if c not in self.selected}
 
     def to_dict(self) -> dict:
-        return {"signal_day": self.signal_day, "execute_day": self.execute_day,
+        data = {"signal_day": self.signal_day, "execute_day": self.execute_day,
                 "asof": self.asof, "selected": self.selected,
                 "deferred": self.deferred, "industries": self.industries,
                 "kept": self.kept, "exit_reasons": self.exit_reasons}
+        if not self.entry_complete:
+            data["entry_complete"] = False
+        return data
 
     @classmethod
     def from_stored(cls, raw: Optional[dict], exec_date: str) -> "SignalPlan | None":
@@ -213,7 +219,8 @@ class SignalPlan:
                    deferred=list(raw.get("deferred", [])),
                    industries=dict(raw.get("industries", {})),
                    kept=list(raw.get("kept", [])),
-                   exit_reasons=dict(raw.get("exit_reasons", {})))
+                   exit_reasons=dict(raw.get("exit_reasons", {})),
+                   entry_complete=bool(raw.get("entry_complete", True)))
 
 
 def _fundamentals(codes: set[str], asof: str, *, feed: QualityFeed) -> pd.DataFrame:
@@ -248,7 +255,8 @@ def run_signal(
 
     asof = trading_calendar.previous_trading_day(today).isoformat()
     lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}",
-             f"- 扣非 V1.1 要求单季扣非归母净利润为正，且同比增长超过 {config.ADJUSTED_YOY_MIN:g}%。"]
+             f"- 扣非 V1.2 要求 TTM 扣非归母 ROE 超过 {config.ROE_TTM_MIN:g}%、单季扣非归母净利润为正，"
+             f"且同比增长超过 {config.ADJUSTED_YOY_MIN:g}%。"]
     state["signal_retry"] = True
     state["pending_plan"] = None
     if not dry_run:
@@ -334,7 +342,8 @@ def run_signal(
             entry_error = exc
 
     plan = SignalPlan(signal_day=day, execute_day=day, asof=asof, selected=selected,
-                      deferred=sorted(unknown), industries=industries, kept=kept, exit_reasons=exits)
+                      deferred=sorted(unknown), industries=industries, kept=kept, exit_reasons=exits,
+                      entry_complete=has_vacancy and entry_error is None)
     state['pending_plan'] = plan.to_dict()
     state.update(last_signal_date=day, signal_retry=False, exit_queue=exits)
     if not dry_run:
@@ -439,7 +448,7 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
     if unranked:
         lines.append(f"另有 {len(unranked)} 只因停牌状态、波动率或价格历史未参与排名。")
     if eligible:
-        lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | ROE（TTM） | 单季扣非归母（元） | 扣非同比 | 采用 PE | TTM PE | PB |",
+        lines += ["", "| 排名 | 标的 | 综合分 | 动量收益 | 本轮状态 | 扣非 ROE（TTM） | 单季扣非归母（元） | 扣非同比 | 采用 PE | TTM PE | PB |",
                   "| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     # 顺位 = selected 的次序（保持排名与行业过滤后的候选顺序），已剔除 MA20 弱势与行业名额已满的候选。
     queue = {code: i for i, code in enumerate((c for c in selected if c not in held), 1)}
@@ -457,6 +466,6 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
             status = "暂缓补位"
         values = metrics[code]
         lines.append(f"| {position} | {_stock_label(code, names)} | {score} | {momentum} | {status} | "
-                     f"{float(values['roe_ttm_pct']):.1f}% | {_adjusted_cells(values)} | "
+                     f"{float(values['roe_deduct_ttm_pct']):.1f}% | {_adjusted_cells(values)} | "
                      f"{_used_pe_text(values)} | {_pe_text(values['pe_ttm'])} | {float(values['pb']):.2f} |")
     return lines

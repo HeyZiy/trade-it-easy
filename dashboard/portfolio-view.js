@@ -339,8 +339,8 @@ export function createPortfolioView({
       const warnings = row.warnings || [];
       const r2Warn = warnings.some(w => w.includes('R²'));
       const ret5Warn = warnings.includes('近端转弱');
-      const base = row.eligible ? (row.rank > 0 && row.rank <= 2 ? `✅ 第${row.rank}名` : `✅ 合格(${row.rank})`) : (finite(row.score) ? '不合格' : '数据不足');
-      const warn = warnings.length ? ` · <span class="risk-note">⚠️ ${esc(warnings.join('、'))}</span>` : '';
+      const base = row.eligible ? (row.rank > 0 && row.rank <= 2 ? `第${row.rank}名` : `合格(${row.rank})`) : (finite(row.score) ? '不合格' : '数据不足');
+      const warn = warnings.length ? ` · <span class="risk-note">${esc(warnings.join('、'))}</span>` : '';
       return `<tr><td>${esc(row.name)}<small>${esc(row.code)}</small></td><td>${esc(row.group || '')}</td><td class="num">${fmtScore(row.score)}</td><td class="num${r2Warn ? ' is-warn' : ''}">${fmtR2(row.r2)}</td><td class="num${ret5Warn ? ' is-warn' : ''}">${fmtRet5(row.ret5)}</td><td>${base}${warn}</td></tr>`;
     }).join('')}</tbody></table></div></details>` : '';
 
@@ -357,7 +357,7 @@ export function createPortfolioView({
       const warnings = metric?.warnings || [];
       const r2Warn = warnings.some(w => w.includes('R²'));
       const ret5Warn = warnings.includes('近端转弱');
-      const riskHtml = warnings.length ? `<small class="risk-note">⚠️ ${esc(warnings.join(' · '))}</small>` : '';
+      const riskHtml = warnings.length ? `<small class="risk-note">${esc(warnings.join(' · '))}</small>` : '';
       const rankHint = metric ? (metric.eligible ? (metric.rank > 0 && metric.rank <= 2 ? `当前第 ${metric.rank} 名` : `合格第 ${metric.rank} 名`) : (finite(metric.score) ? '趋势不合格' : '')) : '';
       const signal = item
         ? `<strong class="signal-label ${item.side}">${item.side==='sell' ? '减持' : '增持'}约 ${number(item.qty)} 份</strong><small>${money(item.amount)} 元 · ${esc(item.reason)}</small>${item.cash_note ? `<small class="cash-note">${esc(item.cash_note)}</small>` : ''}${riskHtml}`
@@ -447,11 +447,11 @@ export function createPortfolioView({
         <div class="allocation-row-foot"><span>持仓 ${positions} · 现金 ${money(row.cash)} 元${pending ? ` · ${includedPending(pending)}` : ''}${row.receivables ? ` · 赎回在途 ${money(row.receivables)} 元` : ''}</span><strong class="${emphasized ? 'allocation-gap' : ''}">${deviation}</strong></div>
       </div>`;
     };
-    const layer = (title, hint, groupRows) => `<div class="allocation-layer"><div class="allocation-layer-head"><h3>${title}</h3><span>${hint}</span></div>${groupRows.map(bar).join('')}</div>`;
+    const layer = (title, groupRows) => `<div class="allocation-layer"><div class="allocation-layer-head"><h3>${title}</h3></div>${groupRows.map(bar).join('')}</div>`;
     const allocation = rows.filter(row => isAllocation(row));
     const satellites = rows.filter(row => !row.holding_only && !isAllocation(row));
-    const bars = [layer('配置层', '按配置目标低频复核', allocation),
-      satellites.length ? layer('量化卫星', '小预算试验，错了砍预算', satellites) : '',
+    const bars = [layer('配置层', allocation),
+      satellites.length ? layer('量化卫星', satellites) : '',
       rows.filter(row=>row.holding_only).map(bar).join('')].join('');
     return `<section class="section strategy-panel" aria-labelledby="strategy-allocation-title">
       <div class="section-heading"><h2 id="strategy-allocation-title">策略配比</h2>

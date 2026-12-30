@@ -42,3 +42,14 @@ def isolate_eastmoney_profits(monkeypatch):
     """单元测试默认不请求东财按需接口；专项用例自行覆盖。"""
     monkeypatch.setattr("src.quality_pool.eastmoney_profits.fetch",
                         lambda codes, asof, **kwargs: {})
+
+
+@pytest.fixture(autouse=True)
+def isolate_mx_zixuan(monkeypatch):
+    """单元测试默认不请求或修改妙想自选股；专项用例自行覆盖。"""
+    from src.mx_zixuan import SyncResult
+
+    monkeypatch.setattr(
+        "src.mx_zixuan.sync_watchlist",
+        lambda codes, **kwargs: SyncResult(status="skipped", error="测试环境已隔离"),
+    )

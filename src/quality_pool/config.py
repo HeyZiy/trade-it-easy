@@ -17,7 +17,7 @@ def entry_budget(total_value: float) -> float:
                total_value / SCALE_HOLDINGS)
 
 # ── 一、股票池筛选阈值 ──
-ROE_TTM_MIN = 12.0       # TTM归母净利润 / 最新可见期末归母权益 × 100
+ROE_TTM_MIN = 12.0       # TTM扣非归母净利润 / 最新可见期末归母权益 × 100
 ADJUSTED_YOY_MIN = 10.0  # 最新单季扣非归母净利润须为正，且同比(%) > 10
 PE_MAX = 30.0            # 0 < 采用 PE < 30
 PB_MAX = 5.0             # 0 < PB < 5

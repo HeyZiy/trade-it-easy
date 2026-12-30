@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-OUT = Path(__file__).resolve().parent / 'results' / 'lifecycle'
+OUT = Path(__file__).resolve().parents[2] / 'results' / 'lifecycle'
 
 
 def build():

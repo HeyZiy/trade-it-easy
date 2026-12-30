@@ -593,6 +593,7 @@ class QualityCycleReport:
     notify_text: str
     full_text: str
     has_actionable_orders: bool
+    watchlist_codes: tuple[str, ...] | None = None
 
 
 def publish_quality_cycle(
@@ -638,6 +639,12 @@ def publish_quality_cycle(
         if isinstance(state.get("screening_report"), dict) and state["screening_report"].get("date") == day
         else None
     )
+    snapshot = state.get("watchlist_snapshot")
+    cached_watchlist = (
+        tuple(snapshot["codes"])
+        if isinstance(snapshot, dict) and snapshot.get("date") == day and isinstance(snapshot.get("codes"), list)
+        else None
+    )
     if account_advice.is_current(previous, day):
         rows, status = account_advice.advice(
             previous,
@@ -658,6 +665,7 @@ def publish_quality_cycle(
             notify_text=advice_section,
             full_text=full_text,
             has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
+            watchlist_codes=cached_watchlist,
         )
 
     def commit(value: dict[str, Any], published: dict[str, Any] | None = None) -> None:
@@ -675,6 +683,7 @@ def publish_quality_cycle(
         )
 
     signal_report = None
+    watchlist_codes: tuple[str, ...] | None = None
     try:
         signal_report = signal.run_signal(
             date.fromisoformat(day),
@@ -699,9 +708,13 @@ def publish_quality_cycle(
             fee_rule=fee_rule,
         )
         published = account_advice.make_signal(day, state, execution_snapshot, plan=plan)
+        if plan and plan.entry_complete and not published.get("issues"):
+            watchlist_codes = tuple(plan.selected)
+            state["watchlist_snapshot"] = {"date": day, "codes": list(plan.selected)}
     except Exception as exc:
         logger.exception("质量动量账户版建议更新失败")
         published = {"date": day, "issues": str(exc)}
+        watchlist_codes = None
     commit(state, published)
     rows, status = account_advice.advice(
         published,
@@ -729,6 +742,7 @@ def publish_quality_cycle(
         notify_text=advice_section if signal_report or cached_screening else advice_report,
         full_text=full_text,
         has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
+        watchlist_codes=watchlist_codes,
     )
 
 

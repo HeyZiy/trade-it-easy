@@ -10,8 +10,8 @@
 </head>
 <body>
   <header class="masthead"><div class="masthead-inner">
-    <div><div class="eyebrow">TRADE IT EASY</div><h1>账户设置</h1></div>
-    <a class="private-label" href="/">返回交易工作台</a>
+    <h1>账户设置</h1>
+    <a class="header-link" href="/">← 返回交易工作台</a>
   </div></header>
   <main class="settings-layout">
     <nav class="settings-menu" aria-label="设置分区">
@@ -30,7 +30,7 @@
         <div class="section-heading"><h2 id="config-title">投资账户配置</h2></div>
         <fieldset id="config-fields" class="entry-fields" disabled hidden>
           <fieldset class="entry-fields" data-config-panel="accounts" hidden disabled>
-            <p class="subtle">每个账户单独记录现金和持仓。首次保存后，可在总览的「按交易账户查看」中分配已有现金和份额。</p>
+            <p class="subtle">每个账户单独记录现金和持仓；保存后到总览按账户分配已有余额。</p>
             <div id="trading-account-list"></div>
             <button type="button" class="text-button" id="add-trading-account">＋ 添加交易账户</button>
             <h3>买入时的默认账户</h3>
@@ -41,11 +41,10 @@
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="budgets" hidden disabled>
             <div class="entry-grid" id="config-budgets"></div>
-            <p class="subtle">以上占比按投资账户总资产计算，合计不超过100%。</p>
             <p id="config-budget-total" class="entry-preview" aria-live="polite"></p>
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="fees" hidden disabled>
-            <p class="subtle">佣金按成交金额计算，买卖均适用最低收费。印花税仅在卖出 A 股时按成交金额计算。</p>
+            <p class="subtle">佣金买卖均适用最低收费；印花税仅卖出 A 股计收。</p>
             <div class="entry-grid">
               <label>股票佣金 / 万分之<input name="stock_commission" type="number" min="0" max="10000" step="any"></label>
               <label>股票最低佣金 / 元<input name="stock_min_commission" type="number" min="0" step="0.01"></label>
@@ -59,19 +58,19 @@
             </div>
             <p class="subtle">统一申购费适用于本账户新记的场外申购和定投。</p>
             <h3>场外基金确认周期</h3>
-            <p class="subtle">默认 T+1。下列基金按净值日后第 2 个交易日确认。修改会更新待确认申购、持有天数和新建卖出提醒，已保存的提醒保持原设置。</p>
+            <p class="subtle">默认 T+1，下表为 T+2。修改会影响待确认申购、持有天数和新建卖出提醒。</p>
             <button id="config-lag-add" type="button" class="text-button">＋ 添加 T+2 基金</button>
             <div class="table-wrap"><table class="config-table"><thead><tr><th>基金代码</th><th>名称</th><th>确认周期</th></tr></thead><tbody id="config-lags"></tbody></table></div>
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="allocation" hidden disabled>
             <button id="config-add" type="button" class="text-button">＋ 添加配置项</button>
-            <p class="subtle">同一配置项内的产品共用一个目标权重。首个场内产品为主代码，纯场外配置使用首只基金。组内卖出顺序（1–99，相同数值按列表顺序）数值越小越先卖，留空按列表顺序；买入仍需确认交易品种。</p>
+            <p class="subtle">同组产品共用目标权重；卖出顺序数值越小越先卖，买入仍由你选品种。</p>
             <div id="config-assets"></div>
             <p id="config-total" class="entry-preview" aria-live="polite"></p>
           </fieldset>
           <fieldset class="entry-fields" data-config-panel="rotation" hidden disabled>
             <button id="config-pool-add" type="button" class="text-button">＋ 添加标的</button>
-            <p class="subtle">策略按本页保存的标的池生成建议。移出仍持有的标的后，策略下次运行时会给出卖出建议，不会自动交易。清空并保存会暂停轮动建议。改池前请自行回测。</p>
+            <p class="subtle">移出仍持有的标的会在下次运行时给出卖出建议；清空并保存会暂停轮动。</p>
             <div class="table-wrap"><table class="config-table"><thead><tr><th>代码</th><th>资产类别</th><th>名称</th><th></th></tr></thead><tbody id="config-pool"></tbody></table></div>
             <datalist id="pool-groups"><option value="国内权益"><option value="海外权益"><option value="商品"><option value="利率"></datalist>
             <details id="pool-deletions" hidden>

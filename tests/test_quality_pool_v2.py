@@ -40,7 +40,7 @@ def test_quality_failure_adds_exit_and_allows_fresh_entries(env):
 
     def low_roe(codes, asof, raw_closes=None, **kwargs):
         frame = original(codes, asof, raw_closes, **kwargs)
-        frame.loc['600001', 'roe_ttm_pct'] = 5.
+        frame.loc['600001', 'roe_deduct_ttm_pct'] = 5.
         return frame
 
     env.setattr(feeds, 'fetch_fundamentals', low_roe)
@@ -85,7 +85,7 @@ def test_old_holding_missing_momentum_does_not_pause_round(env):
 def test_known_quality_failure_wins_over_missing_valuation():
     code = '600001'
     audit = {code: {}}
-    fund = pd.DataFrame({'roe_ttm_pct': [5.], 'adjusted_profit': [120.], 'adjusted_yoy_pct': [20.],
+    fund = pd.DataFrame({'roe_deduct_ttm_pct': [5.], 'adjusted_profit': [120.], 'adjusted_yoy_pct': [20.],
                          'pe_used': [np.nan], 'pb': [2.]}, index=[code])
     status = pd.DataFrame({'is_st': [False]}, index=[code])
     screener.build_pool({code}, fund, status, audit=audit)

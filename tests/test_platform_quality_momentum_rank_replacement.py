@@ -9,7 +9,7 @@ import pytest
 from jq_fake import RotationStub
 
 
-SCRIPT = (Path(__file__).resolve().parents[1] / 'research/studies/quality_momentum'
+SCRIPT = (Path(__file__).resolve().parents[1] / 'research/studies/quality_momentum/jq/history'
           / 'pool_rotation_rank_replacement.py')
 FIVE_FACTOR_SCRIPT = SCRIPT.with_name('pool_rotation_five_factor.py')
 NO_GATES_SCRIPT = SCRIPT.with_name('pool_rotation_no_gates.py')

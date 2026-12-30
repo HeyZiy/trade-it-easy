@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent / 'results'
+ROOT = Path(__file__).resolve().parents[2] / 'results'
 OUT = ROOT / 'lifecycle'
 BASE = 'quality_momentum_five_factor_equal_groups_fill_vacancies_'
 
@@ -40,11 +40,11 @@ def compare(frame, label, sample):
 
 
 def run():
-    trades = pd.read_csv(ROOT / (BASE + 'trades.csv'))
+    trades = pd.read_csv(ROOT / 'jq' / (BASE + 'trades.csv'))
     samples = pd.read_csv(OUT / 'refill_samples.csv')
     monthly = pd.read_csv(OUT / 'month_samples.csv')
     coverage = pd.read_csv(OUT / 'coverage.csv')
-    equity = pd.read_csv(ROOT / (BASE + 'equity.csv'))
+    equity = pd.read_csv(ROOT / 'jq' / (BASE + 'equity.csv'))
     assert coverage.date.equals(equity.date)
     sales = trades[trades.side.eq('sell')].set_index(['date','code'])
     active = set()

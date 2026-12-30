@@ -38,7 +38,8 @@ def _status(spec: dict) -> pd.DataFrame:
          for col in ("is_st", "is_suspended")})
 
 
-PASS_FUND = dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0, pe_used=15.0, pb=2.0)
+PASS_FUND = dict(roe_ttm_pct=16.0, roe_deduct_ttm_pct=16.0, adjusted_profit=120.0,
+                 adjusted_yoy_pct=20.0, pe_used=15.0, pb=2.0)
 
 
 # ── 一、股票池 ──
@@ -52,7 +53,7 @@ def test_qualifying_stock_passes():
 
 
 def test_roe_threshold_strictly_greater():
-    fund = dict(PASS_FUND, roe_ttm_pct=12.0)   # ×4 = 12%，规则要求 > 12%
+    fund = dict(PASS_FUND, roe_deduct_ttm_pct=12.0)   # 规则要求 > 12%
     audit = {}
     pool = screener.build_pool({"600001"}, _fundamentals({"600001": fund}),
                                _status({"600001": {}}),
@@ -63,7 +64,7 @@ def test_roe_threshold_strictly_greater():
 
 def test_growth_threshold_and_combined_reason():
     audit = {}
-    fund = dict(PASS_FUND, roe_ttm_pct=2.0, adjusted_yoy_pct=10.0)
+    fund = dict(PASS_FUND, roe_deduct_ttm_pct=2.0, adjusted_yoy_pct=10.0)
     screener.build_pool({"600001"}, _fundamentals({"600001": fund}),
                         _status({}), audit=audit)
     assert audit["600001"]["pool_reason"] == "roe_low|adjusted_growth_low"
@@ -144,7 +145,7 @@ def test_vol60_high_blocks_only_entry():
 def test_filter_chain_order_first_failure_recorded():
     """同时挂多关时 pool_reason 记录过滤链上的首个未通过环节。"""
     audit = {}
-    fund = dict(PASS_FUND, roe_ttm_pct=1.0, pe_used=99.0)
+    fund = dict(PASS_FUND, roe_deduct_ttm_pct=1.0, pe_used=99.0)
     screener.build_pool({"600001"}, _fundamentals({"600001": fund}),
                         _status({"600001": dict(is_st=True, is_suspended=False)}), audit=audit)
     assert 'roe_low' in audit["600001"]["pool_reason"]

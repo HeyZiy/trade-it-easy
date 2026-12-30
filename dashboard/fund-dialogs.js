@@ -21,9 +21,11 @@ export function createFundDialogs({
       const name = fundDisplayName(item.code) || item.code;
       const where = [item.code, strategyName(item.strategy), account.trading_accounts && custodyName(account, item.trading_account)]
         .filter(Boolean).join(' · ');
-      const badgeClass = item.due_next_trade_day ? 'reminder-badge is-due' : 'reminder-badge';
       const badgeText = item.due_today ? '已到期可卖' : item.due_next_trade_day ? '明日15:00前可卖'
         : `还有 ${item.days_remaining} 天`;
+      const statusHtml = item.due_today || item.due_next_trade_day
+        ? `<span class="reminder-badge is-due">${esc(badgeText)}</span>`
+        : `<span class="subtle">${esc(badgeText)}</span>`;
       const scopeText = item.planned_scope === 'custom' && finite(item.planned_qty)
         ? `${fundShares(item.planned_qty)} 份`
         : item.planned_scope === 'lot' && finite(item.planned_qty)
@@ -32,7 +34,7 @@ export function createFundDialogs({
       const feeText = finite(item.target_fee_rate) ? ` · 目标费率 ${item.target_fee_rate}%` : '';
       const button = (action, label, extra = '') =>
         `<button type="button" class="text-button${extra}" data-reminder-${action}="${esc(item.id)}">${label}</button>`;
-      return `<tr><td>${esc(name)}<small>${esc(where)}</small><small class="pending-fund-mobile">${esc(item.remind_date)} · ${esc(scopeText)}</small></td><td class="num">${esc(item.remind_date)}<small>买入 ${esc(item.buy_date)}</small></td><td class="num">满 ${item.target_days} 天<small>已持有 ${item.held_days} 天</small></td><td><span class="${badgeClass}">${esc(badgeText)}</span><small>${esc(scopeText)}${esc(feeText)}${item.note ? ` · ${esc(item.note)}` : ''}</small><div class="pending-fund-actions">${button('redeem', '去赎回')}${button('edit', '修改')}${button('delete', '取消预约', ' fund-void-action')}</div></td></tr>`;
+      return `<tr><td>${esc(name)}<small>${esc(where)}</small><small class="pending-fund-mobile">${esc(item.remind_date)} · ${esc(scopeText)}</small></td><td class="num">${esc(item.remind_date)}<small>买入 ${esc(item.buy_date)}</small></td><td class="num">满 ${item.target_days} 天<small>已持有 ${item.held_days} 天</small></td><td>${statusHtml}<small>${esc(scopeText)}${esc(feeText)}${item.note ? ` · ${esc(item.note)}` : ''}</small><div class="pending-fund-actions">${button('redeem', '去赎回')}${button('edit', '修改')}${button('delete', '取消预约', ' fund-void-action')}</div></td></tr>`;
     }).join('');
     return `<section id="fund-sell-reminders" class="section"><div class="section-heading"><h2>预约卖出</h2></div><div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col" class="num">提醒日</th><th scope="col" class="num">持有期</th><th scope="col">状态 / 操作</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   }
@@ -580,7 +582,7 @@ export function createFundDialogs({
           if (lot.ready_7d && !firstUnready) safeQty = cumulative;
           if (!lot.ready_7d && !firstUnready) firstUnready = lot;
           const badge = lot.ready_7d
-            ? '<span class="reminder-badge">已满7天</span>'
+            ? '已满7天'
             : `<span class="reminder-badge is-due">未满7天(${esc(lot.min_7d_sell_date)}达标)</span>`;
           return `<tr><td>${esc(lot.buy_date)}<small>确认 ${esc(lot.confirm_date)}</small></td><td>已持 ${lot.held_days} 天<small>${badge}</small></td><td class="num">${fundShares(lot.available_qty)}<small>累计 ${fundShares(cumulative)}</small></td><td><button type="button" class="text-button" data-pick-redeem-qty="${cumulative}">卖到此批</button></td></tr>`;
         }).join('');

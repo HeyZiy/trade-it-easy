@@ -2,7 +2,7 @@
 
 ## 决策与顺序
 
-先确定当前排序能否在同日可选股票里提高大赢家占比、减少左尾损失，再决定是否换一个选股变量。全程冻结 [V0 资格与排名](quality_pool.md)，不模拟六个持仓名额。
+先确定当前排序能否在同日可选股票里提高大赢家占比、减少左尾损失，再决定是否换一个选股变量。全程冻结 [V0 资格与排名](../../quality_pool.md)，不模拟六个持仓名额。
 
 1. **采集一份日面板。** 按聚宽当日主板范围、T−1 可见财务与价格、当日 ST 判断质量资格。波动率、MA20、停牌、排名和行业名额都不删减外层池。按季度保存，先跑跨财报和季度边界的小样本，核对覆盖、异常、耗时与文件大小。
 2. **研究入池。** 资格首次通过时开始一段，同股票卖出后再入池另开一段。记录价格路径、财报更新、首次失格与最终退出，区分期初存量、期末未完结和成交受阻。按原因和初始状态看完整分布，保留多原因组合、亏损尾部和大赢家。
@@ -21,7 +21,7 @@
 
 ## #9 个股五年 PE 分位
 
-[研究台账](STATUS.md)仍以 V0 为基线。V3 只在补位时跳过五年 TTM PE 分位超过 90% 的候选。研究固定此阈值，保留原始连续分位。入池、五因子排名、持有与退出均不受其影响。
+[研究台账](../../STATUS.md)仍以 V0 为基线。V3 只在补位时跳过五年 TTM PE 分位超过 90% 的候选。研究固定此阈值，保留原始连续分位。入池、五因子排名、持有与退出均不受其影响。
 
 **先核对已有账户证据。** 本地 V3 净值 2,591 日，年化 15.43%，最大回撤 31.44%。决策表 117 个检查日共 4,060 条非旧仓候选记录，其中 394 条历史不足 36 个月，110 条超过 90%，涉及 36 只股票。按当天排名最靠后的买单划界，仅以下 5 条排在该买单之前。126 笔买入计划均已按日期、代码与成交核对。
 
@@ -46,13 +46,13 @@
 
 ### 1. 生成聚宽脚本
 
-在项目根目录运行下面的命令。当前工作区已生成一份，V0 或采集源修改后再生成。
+在项目根目录运行下面的命令。V0 或采集源修改后重新生成。
 
 ```powershell
-.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.build_lifecycle
+.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.experiments.lifecycle.build_lifecycle
 ```
 
-将 [build/study_lifecycle_jq.py](build/study_lifecycle_jq.py) 全文复制到聚宽。build 目录由 Git 忽略，生成源为 [build_lifecycle.py](build_lifecycle.py)、[lifecycle_adapter.py](lifecycle_adapter.py) 和 [现有五因子脚本](pool_rotation_five_factor.py)。生成时固定为 V0，开启双闸门。脚本不下单，平台空账户净值不用于评价策略。
+将 `jq/build/study_lifecycle_jq.py` 全文复制到聚宽。`jq/build/` 由 Git 忽略，生成源为 [build_lifecycle.py](build_lifecycle.py)、[lifecycle_adapter.py](lifecycle_adapter.py) 和 [现有五因子脚本](../../jq/history/pool_rotation_five_factor.py)。生成时固定为 V0，开启双闸门。脚本不下单，平台空账户净值不用于评价策略。
 
 ### 2. 试跑与续跑
 
@@ -63,17 +63,17 @@
 
 ### 3. 本地分析
 
-下载全部季度文件到本目录的 `results/lifecycle/raw/`，按原名保存。在项目根目录运行。
+下载全部季度文件到 `research/studies/quality_momentum/results/lifecycle/raw/`，按原名保存。在项目根目录运行。
 
 ```powershell
-.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.analyze_lifecycle
+.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.experiments.lifecycle.analyze_lifecycle
 ```
 
-结果写入 `results/lifecycle/`。可用 `--input`、`--output` 指定本轮目录。不同采集批次分目录保存。可选传入同一时段、同版顺延基线的文件。
+结果写入 `research/studies/quality_momentum/results/lifecycle/`。可用 `--input`、`--output` 指定本轮目录。不同采集批次分目录保存。可选传入同一时段、同版顺延基线的文件。
 
 ```powershell
-$base = 'research/studies/quality_momentum/results/quality_momentum_five_factor_equal_groups_fill_vacancies'
-.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.analyze_lifecycle --trades "${base}_trades.csv" --decisions "${base}_decisions.csv"
+$base = 'research/studies/quality_momentum/results/jq/quality_momentum_five_factor_equal_groups_fill_vacancies'
+.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.experiments.lifecycle.analyze_lifecycle --trades "${base}_trades.csv" --decisions "${base}_decisions.csv"
 ```
 
 `--decisions` 严格比对共同排名日的完整 V0 榜单、原值、总分与趋势闸门，差异写入 `rank_mismatch.csv` 后停止。`--trades` 增加实际买入日全池观察并检查成交股是否在当日通过排名和趋势条件。无这两份文件时可独立完成全池和月初分析。
@@ -82,7 +82,7 @@ $base = 'research/studies/quality_momentum/results/quality_momentum_five_factor_
 
 ```powershell
 $results = 'research/studies/quality_momentum/results'
-.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.analyze_lifecycle --decisions "$results/quality_momentum_history_v3_decisions.csv" --output "$results/lifecycle/check_v3"
+.\.conda\python.exe -X utf8 -m research.studies.quality_momentum.experiments.lifecycle.analyze_lifecycle --decisions "$results/jq/quality_momentum_history_v3_decisions.csv" --output "$results/lifecycle/check_v3"
 ```
 
 ## 观察定义

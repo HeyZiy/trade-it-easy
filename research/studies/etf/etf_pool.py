@@ -199,8 +199,9 @@ def build_pool(asof, *, liquidity_min=LIQUIDITY_MIN, liquidity_days=LIQUIDITY_DA
     etfs = etfs[etfs['avg_money'] >= liquidity_min].copy()
     liquid = len(etfs)
 
-    # 稳定排序 + 同额按代码序,去重结果确定。
-    etfs = etfs.sort_values('avg_money', ascending=False, kind='stable')
+    # 稳定排序(聚宽旧版 pandas 不识别 kind='stable',用 mergesort 等价替代)
+    # + 同额按代码序,去重结果确定。
+    etfs = etfs.sort_values('avg_money', ascending=False, kind='mergesort')
     selected = etfs.drop_duplicates(subset=['pool_key'], keep='first')
     _info('建池 %s:ETF=%d 可归类=%d 上市满%d日=%d 均额≥%.0f万=%d 代表=%d'
           % (date_str, total, classifiable, listed_days, listed,

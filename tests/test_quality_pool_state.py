@@ -42,7 +42,8 @@ def _patch_signal_data(monkeypatch, universe={"600001", "600002"},
     monkeypatch.setattr(feeds, "raw_closes_at", lambda codes, asof: {c: 10.0 for c in codes})
     monkeypatch.setattr(feeds, "fetch_fundamentals",
                         lambda codes, asof, raw_closes=None, *, min_profit_yoy=None: pd.DataFrame.from_dict(
-                            {c: dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0,
+                            {c: dict(roe_ttm_pct=16.0, roe_deduct_ttm_pct=16.0,
+                                     adjusted_profit=120.0, adjusted_yoy_pct=20.0,
                                      pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
                              for c in codes},
                             orient="index"))

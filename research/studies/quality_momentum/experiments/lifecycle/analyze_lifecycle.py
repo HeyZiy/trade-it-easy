@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent / 'results' / 'lifecycle'
+ROOT = Path(__file__).resolve().parents[2] / 'results' / 'lifecycle'
 INITIAL = ['date', 'code', 'episode', 'left_censored', 'age', 'published', 'report_period',
            'report_age', 'growth', 'prior_growth', 'growth_change', 'growth_pass_4q',
            'roe', 'market_cap', 'industry', 'pe_ratio', 'normalized_pe', 'pe_used', 'pb_ratio',

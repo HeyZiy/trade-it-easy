@@ -423,7 +423,7 @@ def test_quality_cycle_runs_through_single_injected_feed_adapter(tmp_path, env):
 
         def fetch_fundamentals(self, codes, asof, raw_closes=None, *, min_profit_yoy=None):
             return pd.DataFrame.from_dict(
-                {c: dict(roe_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0, pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
+                {c: dict(roe_ttm_pct=16.0, roe_deduct_ttm_pct=16.0, adjusted_profit=120.0, adjusted_yoy_pct=20.0, pe_ttm=15.0, normalized_pe=14.0, pe_used=14.0, pb=2.0)
                  for c in codes},
                 orient="index",
             )
