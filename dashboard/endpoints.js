@@ -6,6 +6,9 @@ export const API = Object.freeze({
   strategies: Object.freeze({
     jobs: '/api/strategies/jobs',
     run: key => `/api/strategies/${key}/run`,
+    notify: key => `/api/strategies/${key}/notify`,
+    watchlistPreview: key => `/api/strategies/${key}/watchlist-preview`,
+    watchlistSync: key => `/api/strategies/${key}/watchlist-sync`,
   }),
   timing: Object.freeze({
     page: '/research/timing',

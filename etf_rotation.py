@@ -18,6 +18,8 @@ from src.cron_entry import (
     write_result_file,
 )
 from src.logging_config import setup_logging
+from src.strategy_jobs import ScheduleConflict, preview_day, require_manual_market
+from src.trading_calendar import SHANGHAI
 
 setup_env()
 
@@ -28,10 +30,13 @@ logger = logging.getLogger(__name__)
 LABEL = "跨资产动量"
 
 
-def _account_advice(trade_date, rows, prices, diag, *, dry_run=False, error=None):
+def _account_advice(trade_date, rows, prices, diag, *, dry_run=False, error=None, manual=False):
     from src.account_advice import publish_rotation
     from src.portfolio_ledger import DEFAULT_PATH
 
+    if manual:
+        return publish_rotation(trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
+                                publication_guard=lambda: require_manual_market(date.fromisoformat(trade_date), publishing=True))
     try:
         return publish_rotation(trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
                                 dry_run=dry_run, error=error)
@@ -103,24 +108,26 @@ def _pool_and_held(trade_date):
     return pool, held
 
 
-def run(dry_run: bool = False, trade_date: Optional[str] = None) -> str:
+def run(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool = False) -> str:
     """获取当日截面，发布投资账户建议并生成报告。"""
     trade_date = trade_date or date.today().isoformat()
     decision_date = date.fromisoformat(trade_date)
     try:
         pool, held = _pool_and_held(trade_date)
     except ValueError as error:
-        if not dry_run:
+        if not (dry_run or manual):
             _account_advice(trade_date, [], {}, {}, error=str(error))
         raise
     try:
         rows, prices, diag = rotation_snapshot(decision_date=decision_date,
-                                               pool=pool, held_codes=held)
+                                               pool=pool, held_codes=held, strict_live=manual)
     except Exception:
-        if not dry_run:
+        if not (dry_run or manual):
             _account_advice(trade_date, [], {}, {}, error="行情更新失败，暂停建议")
         raise
-    account_advice = _account_advice(trade_date, rows, prices, diag, dry_run=dry_run)
+    if manual and (diag.get("realtime_missing") or any(code not in prices for code in held)):
+        raise ValueError("实时行情不完整，未更新正式建议。")
+    account_advice = _account_advice(trade_date, rows, prices, diag, dry_run=dry_run, manual=manual)
     lines = [
         f"# {LABEL} — {trade_date}",
         "",
@@ -142,13 +149,35 @@ def run(dry_run: bool = False, trade_date: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
+def run_preview(now: datetime) -> dict:
+    day = preview_day(now)
+    pool, _ = _pool_and_held(day.isoformat())
+    rows, _, diag = rotation_snapshot(decision_date=day, pool=pool, closed_only=True)
+    asof = diag["prev_trading_day"]
+    complete = diag['n'] == diag['pool'] and bool(rows)
+    report = "\n".join([
+        f"# {LABEL} · 只读预览（{day}）", "",
+        f"- 截至 {asof} 收盘 · 池内可用 {diag['n']}/{diag['pool']} 只；不生成正式建议。", "",
+        *_cross_section_table(rows),
+    ])
+    path = save_report(report, "etf_rotation_preview", report_date=day)
+    message = f"截面预览{'已完成' if complete else '数据不齐，见预览报告'} · 截至 {asof} 收盘"
+    return {"status": "dry_run" if complete else "paused", "message": message, "report": path}
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='跨资产动量 — 账户建议与报告',
     )
     add_standard_flags(parser)
     add_result_file_flag(parser)
-    return parser.parse_args()
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--preview", choices=("preview",), help="仅使用完成的日线预览截面")
+    modes.add_argument("--manual-recalculate", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.manual_recalculate and (args.force or args.dry_run):
+        parser.error("手动正式重算不可跳过交易日检查或同时试运行。")
+    return args
 
 
 def main() -> int:
@@ -160,6 +189,24 @@ def main() -> int:
     logger.info(f"运行时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     logger.info("=" * 60)
 
+    now = datetime.now(SHANGHAI)
+    if args.preview:
+        try:
+            result = run_preview(now)
+        except (ValueError, OSError) as exc:
+            logger.exception("跨资产动量预览失败")
+            result = {"status": "paused", "message": str(exc), "report": None}
+        except Exception:
+            logger.exception("跨资产动量预览失败")
+            result = {"status": "failed", "message": "只读预览失败，请检查取数日志。", "report": None}
+        write_result_file(args.result_file, **result)
+        return int(result["status"] == "failed")
+    if args.manual_recalculate:
+        try:
+            require_manual_market(now.date())
+        except ScheduleConflict as exc:
+            write_result_file(args.result_file, status="skipped", message=str(exc))
+            return 0
     skip, dry_run = resolve_run_gate(force=args.force, dry_run=args.dry_run)
     if skip:
         logger.info("今天不是 A 股交易日，跳过执行")
@@ -169,7 +216,12 @@ def main() -> int:
         logger.info("非交易日 --force：本次只读，不保存建议")
 
     try:
-        report = run(dry_run=dry_run)
+        report = run(dry_run=dry_run, trade_date=now.date().isoformat(), manual=True) if args.manual_recalculate else run(dry_run=dry_run)
+    except (ValueError, ScheduleConflict) as e:
+        if not args.manual_recalculate:
+            logger.exception("运行失败")
+        write_result_file(args.result_file, status="paused" if args.manual_recalculate else "failed", message=str(e))
+        return int(not args.manual_recalculate)
     except Exception as e:
         logger.exception(f"运行失败: {e}")
         write_result_file(args.result_file, status="failed", message=str(e))
@@ -183,10 +235,10 @@ def main() -> int:
     elif "本次暂停建议" in report:
         status, message = "paused", "行情数据不完整，本次暂停建议"
     else:
-        status, message = "success", "报告已生成"
+        status, message = "success", "已重算正式调仓建议"
     write_result_file(args.result_file, status=status, message=message, report=report_path)
 
-    if not args.no_notify:
+    if not (args.no_notify or args.manual_recalculate):
         notify(report)
 
     logger.info("运行完成")

@@ -24,6 +24,10 @@ import argparse, json, os, time
 from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument("--result-file")
+p.add_argument("--preview")
+p.add_argument("--manual-recalculate", action="store_true")
+p.add_argument("--recalculate", action="store_true")
+p.add_argument("--no-notify", action="store_true")
 args = p.parse_args()
 delay = float(os.environ.get("FAKE_STRATEGY_DELAY", "0"))
 if delay:
@@ -32,8 +36,9 @@ if os.environ.get("FAKE_STRATEGY_TOUCH"):
     Path(os.environ["FAKE_STRATEGY_TOUCH"]).write_text("ran", encoding="utf-8")
 if args.result_file:
     Path(args.result_file).write_text(json.dumps({
-        "status": os.environ.get("FAKE_STRATEGY_STATUS", "success"),
-        "message": os.environ.get("FAKE_STRATEGY_MESSAGE", "合成报告已生成"),
+        "status": "dry_run" if args.preview else os.environ.get("FAKE_STRATEGY_STATUS", "success"),
+        "message": args.preview or ("重算不推送" if args.manual_recalculate and args.no_notify else
+                    os.environ.get("FAKE_STRATEGY_MESSAGE", "合成报告已生成")),
         "report": "reports/fake.md",
     }, ensure_ascii=False), encoding="utf-8")
 raise SystemExit(int(os.environ.get("FAKE_STRATEGY_EXIT", "0")))
@@ -314,14 +319,35 @@ def test_http_helpers_in_dashboard_worker(monkeypatch, tmp_path):
     assert result["jobs"]["quality"]["status"] == "idle"
     assert http("/api/strategies/quality/run", payload={}, write_header=False)[0] == 403
     assert http("/api/strategies/core/run", payload={})[0] == 400
-    status, started = http("/api/strategies/quality/run", payload={})
+    assert http("/api/strategies/quality/run", payload={})[0] == 400
+    assert http("/api/strategies/quality/run", payload={"mode": ["publish"]})[0] == 400
+    assert http("/api/strategies/rotation/run", payload={"mode": "rank"})[0] == 400
+    status, started = http("/api/strategies/quality/run", payload={"mode": "publish"})
     assert status == 202 and started["ok"] is True
     def finished():
         row = http("/api/strategies/jobs")[1]["jobs"]["quality"]
         return row if row["status"] != "running" else None
 
     done = wait_for(finished)
-    assert done["status"] == "success"
+    assert done["status"] == "success" and done["message"] == "重算不推送"
+
+    assert http("/api/strategies/quality/run", payload={"mode": "rank"})[0] == 202
+    def preview_finished():
+        row = http("/api/strategies/jobs")[1].get("previews", {}).get("quality", {})
+        return row if row.get("status") == "dry_run" else None
+
+    assert wait_for(preview_finished)["message"] == "rank"
+    assert http("/api/strategies/jobs")[1]["jobs"]["quality"] == done
+
+
+def test_manual_publish_rejects_premarket_without_launching_child(tmp_path):
+    script = tmp_path / "fake_strategy.py"
+    script.write_text(FAKE_SCRIPT, encoding="utf-8")
+    jobs = StrategyJobs(tmp_path, scripts={"quality": script},
+                        now_fn=lambda: datetime(2026, 12, 31, 8, 50, tzinfo=SHANGHAI))
+    with pytest.raises(ScheduleConflict, match="盘中"):
+        jobs.start("quality", mode="publish")
+    assert jobs.status("quality")["status"] == "idle"
 
 
 def test_feishu_commands_start_and_report_status(tmp_path):

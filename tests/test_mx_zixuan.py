@@ -94,6 +94,32 @@ def test_sync_mirrors_adds_before_removes_and_keeps_overlap():
     assert session.get_count == 2
 
 
+def test_manual_sync_checks_exact_preview_against_latest_remote_list():
+    original = _FakeSession(_Response(_query_payload(["600001", "600002"], total=2)))
+    plan = mx_zixuan.preview_watchlist(["600002", "600003"], apikey="test-key", session=original)
+    assert plan["add"] == ["600003"] and plan["remove"] == ["600001"]
+    assert [url for url, _ in original.calls] == [mx_zixuan.QUERY_URL]
+
+    changed = _FakeSession(_Response(_query_payload(["600001", "600002", "600004"], total=3)))
+    with pytest.raises(mx_zixuan.WatchlistChanged, match="重新预览"):
+        _REAL_SYNC(["600002", "600003"], apikey="test-key", session=changed, expected_revision=plan["revision"])
+    assert [url for url, _ in changed.calls] == [mx_zixuan.QUERY_URL]
+
+
+def test_manual_sync_never_deletes_when_additions_are_not_verified():
+    original = _Response(_query_payload(["600001", "600002"], total=2))
+    session = _FakeSession(original, after_response=original)
+    plan = mx_zixuan.preview_watchlist(["600002", "600003"], apikey="test-key", session=session)
+
+    result = _REAL_SYNC(["600002", "600003"], apikey="test-key", session=session, expected_revision=plan["revision"])
+
+    assert result.status == "failed" and result.failed_add == ("600003",) and not result.removed
+    assert [body["query"] for url, body in session.calls if url == mx_zixuan.MANAGE_URL] == [
+        "把600003添加到我的自选股列表",
+    ]
+    assert session.get_count == 3
+
+
 def test_sync_chunks_large_diffs_by_batch_size():
     session = _FakeSession(
         _Response(_query_payload(["600001", "600002", "600003"], total=3, total_record_count=3)),
@@ -276,6 +302,7 @@ def test_quality_entry_syncs_only_on_non_dry_run_success_and_reuses_snapshot(acc
     # 同日重跑继续使用当日 watchlist_snapshot（幂等差异同步，支持首次同步失败后重试）。
     entry.run(DAY)
     assert synced == [("600001", "600002"), ("600001", "600002")]
+    assert "复用" in entry._last_run_result["message"]
 
 
 def test_quality_entry_keeps_success_status_when_mx_sync_fails(account, env):

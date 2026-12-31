@@ -150,10 +150,15 @@ def affordable_shares(cash: float, price: float,
     return _affordable_shares(cash, price, fee_rule)
 
 
+def _window_bars(closed_only: bool) -> int:
+    """只读口径多取一根已完成收盘作末点；取数校验与截面构建必须同窗口。"""
+    return LOOKBACK_DAYS + int(closed_only)
+
+
 def _prepare_bars(df: pd.DataFrame, decision_date: date,
-                  prev_trading_day: Optional[date]) -> Tuple[Optional[List[float]],
-                                                            Optional[float], str]:
-    """单只日线 → (20 根已完成收盘, 当日 bar 收盘 fallback, 跳过原因)。
+                  prev_trading_day: Optional[date], *, lookback: int = LOOKBACK_DAYS
+                  ) -> Tuple[Optional[List[float]], Optional[float], str]:
+    """单只日线 → (指定长度的已完成收盘、决策日 bar 回退价、跳过原因)。
 
     决策日当天的 bar 不进历史窗口（研究线用 20 根此前日线 + 当日现价）；
     若供应商日线盘中已包含当日 bar，其收盘作为现价缺失时的回退。
@@ -181,9 +186,9 @@ def _prepare_bars(df: pd.DataFrame, decision_date: date,
     # 先按"上一交易日"截断，再检查短缺，避免把更早的历史补成 20 根。
     if prev_trading_day is not None:
         history = history[history.index <= pd.Timestamp(prev_trading_day)]
-    if len(history) < LOOKBACK_DAYS:
+    if len(history) < lookback:
         return None, intraday_close, "short"
-    tail = [float(v) for v in history.values[-LOOKBACK_DAYS:]]
+    tail = [float(v) for v in history.values[-lookback:]]
     if not all(math.isfinite(v) and v > 0 for v in tail):
         return None, intraday_close, "bad_close"
     if prev_trading_day is not None:
@@ -196,12 +201,13 @@ def _prepare_bars(df: pd.DataFrame, decision_date: date,
 
 def build_rows(bars: Dict[str, pd.DataFrame], prices: Dict[str, float], *,
                decision_date: date, prev_trading_day: Optional[date] = None,
-               pool: Sequence[Tuple[str, str, str]]
+               pool: Sequence[Tuple[str, str, str]], closed_only: bool = False,
                ) -> Tuple[List[RotationRow], dict]:
     """当日截面：打分 + 合格判定 + 排名（合格候选按 score 降序，1 = 最强）。
 
     prices[code] = 当日现价（实时报价）；缺失回退决策日 bar 收盘，再退最近
     已完成收盘，仅供展示，并计入diag["realtime_missing"]；入口据此暂停执行。
+    只读截面用最近完成收盘作为末点，向前取完整窗口，不重复使用该收盘。
     """
     rows: List[RotationRow] = []
     skipped = {"no_bars": 0, "short": 0, "stale": 0, "bad_close": 0,
@@ -209,19 +215,23 @@ def build_rows(bars: Dict[str, pd.DataFrame], prices: Dict[str, float], *,
     realtime_missing = 0
     for code, name, group in pool:
         tail, intraday_close, reason = _prepare_bars(
-            bars.get(code), decision_date, prev_trading_day)
+            bars.get(code), decision_date, prev_trading_day, lookback=_window_bars(closed_only))
         if tail is None:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        price = float(prices.get(code) or 0.0)
-        if not (math.isfinite(price) and price > 0):
-            price = intraday_close if intraday_close is not None else tail[-1]
-            realtime_missing += 1
+        close = tail[-1]
+        if closed_only:
+            price, tail = close, tail[:-1]
+        else:
+            price = float(prices.get(code) or 0.0)
+            if not (math.isfinite(price) and price > 0):
+                price = intraday_close if intraday_close is not None else close
+                realtime_missing += 1
         score = trend_slope(tail, price)
         r2 = trend_r_squared(tail, price)
         ret5 = recent_return(tail, price)
         rows.append(RotationRow(code=code, name=name, group=group,
-                                close=tail[-1], price=price, score=score,
+                                close=close, price=price, score=score,
                                 r2=r2, ret5=ret5))
 
     for row in rows:
@@ -329,9 +339,11 @@ def plan_rotation(rows: Sequence[RotationRow], positions: List[dict],
 # ── 编排（取数 + 决策组装，不执行交易）──
 
 def fetch_bars(codes: Sequence[str], decision_date: date, *,
-               prev_trading_day: Optional[date] = None) -> Dict[str, EtfBars]:
+               prev_trading_day: Optional[date] = None,
+               closed_only: bool = False) -> Dict[str, EtfBars]:
     def history_issue(history: pd.DataFrame) -> str:
-        _, _, reason = _prepare_bars(history, decision_date, prev_trading_day)
+        _, _, reason = _prepare_bars(history, decision_date, prev_trading_day,
+                                     lookback=_window_bars(closed_only))
         return reason
 
     return etf_daily_bars(
@@ -349,7 +361,8 @@ def fetch_prices(codes: Sequence[str]) -> Dict[str, float]:
 
 def rotation_snapshot(decision_date: Optional[date] = None, *,
                       pool: Sequence[Tuple[str, str, str]],
-                      held_codes: Sequence[str] = ()
+                      held_codes: Sequence[str] = (), closed_only: bool = False,
+                      strict_live: bool = False,
                       ) -> Tuple[List[RotationRow], Dict[str, float], dict]:
     """当日截面 + 现价（取数在编排层，判定核零 I/O）。
 
@@ -359,13 +372,23 @@ def rotation_snapshot(decision_date: Optional[date] = None, *,
     decision_date = decision_date or date.today()
     previous = latest_trading_day_on_or_before(decision_date - timedelta(days=1),
                                                fallback=None)
+    if closed_only and previous is None:
+        raise ValueError("无法确认最近完成交易日，未运行预览。")
     codes = [code for code, _, _ in pool]
-    series = fetch_bars(codes, decision_date=decision_date, prev_trading_day=previous)
+    series = fetch_bars(codes, decision_date=decision_date, prev_trading_day=previous,
+                        closed_only=closed_only)
     bars = {code: item.history for code, item in series.items()}
     price_codes = [code for code in codes if code in bars]
     extra = [code for code in held_codes if code not in price_codes]
-    prices = fetch_prices(price_codes + extra)
+    if closed_only:
+        prices = {}
+    elif strict_live:
+        from data_provider.fetchers.amazingdata.market import get_latest_prices
+
+        prices = get_latest_prices(price_codes + extra)
+    else:
+        prices = fetch_prices(price_codes + extra)
     rows, diag = build_rows(bars, prices, decision_date=decision_date,
-                            prev_trading_day=previous, pool=pool)
+                            prev_trading_day=previous, pool=pool, closed_only=closed_only)
     diag["missing_bars"] = [code for code in codes if code not in bars]
     return rows, prices, diag

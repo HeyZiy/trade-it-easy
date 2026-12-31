@@ -8,7 +8,8 @@ status under ``data/strategy_jobs.json``.
 
 from __future__ import annotations
 
-from datetime import datetime, time as dtime, timedelta, timezone
+from contextlib import contextmanager
+from datetime import date, datetime, time as dtime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -24,11 +25,12 @@ LABELS = {"rotation": "跨资产动量", "quality": "质量动量"}
 LOCK_NAMES = {"rotation": "etf-rotation.lock", "quality": "quality-pool.lock"}
 SCRIPTS = {"rotation": "etf_rotation.py", "quality": "quality_pool.py"}
 LOCK_ORDER = ("rotation", "quality")
-VALID_STATUSES = {"idle", "running", "success", "failed", "paused", "skipped", "dry_run"}
 RESULT_STATUSES = {"success", "failed", "paused", "skipped", "dry_run"}
 SCHEDULE_START = dtime(14, 30)
 SCHEDULE_END = dtime(14, 50)
 _CLAIM_TIMEOUT = 5.0
+_MANUAL_TIMEOUT = 8 * 60  # Protect the 14:40 cron slot even when a preview starts just before 14:30.
+PREVIEW_MODES = frozenset({"preview", "rank"})
 
 
 class StrategyBusy(Exception):
@@ -144,6 +146,15 @@ def _update_job(root: Path, key: str, record: dict) -> dict:
     return record
 
 
+def _job_slot(key: str, mode: str | None) -> str:
+    return f"{key}:preview" if mode in PREVIEW_MODES else key
+
+
+def _saved_job(stored: dict, key: str, mode: str | None = None) -> dict:
+    record = stored.get(_job_slot(key, mode))
+    return _idle(key) | (record if isinstance(record, dict) else {})
+
+
 def _idle(key: str) -> dict:
     return {
         "key": key,
@@ -152,6 +163,8 @@ def _idle(key: str) -> dict:
         "message": "尚未运行",
         "trigger": None,
         "trigger_id": None,
+        "run_id": None,
+        "mode": None,
         "started_at": None,
         "finished_at": None,
         "pid": None,
@@ -165,6 +178,42 @@ def _schedule_conflict(now_fn) -> bool:
     if now.tzinfo is not None:
         now = now.astimezone(SHANGHAI)
     return now.weekday() < 5 and SCHEDULE_START <= now.time() < SCHEDULE_END
+
+
+def manual_publish_block(now: datetime, *, protect_cron: bool = True) -> str | None:
+    if now.tzinfo is not None:
+        now = now.astimezone(SHANGHAI)
+    if protect_cron and _schedule_conflict(lambda: now):
+        return "临近 14:40 定时任务窗口，暂不能手动重算。"
+    t = now.time()
+    if now.weekday() >= 5 or not (dtime(9, 30) <= t < dtime(11, 30) or dtime(13) <= t < dtime(15)):
+        return "正式重算仅在交易日盘中开放；可先用只读预览。"
+    return None
+
+
+def require_manual_market(day: date, *, publishing: bool = False) -> None:
+    from src.trading_calendar import get_trading_dates
+
+    now = datetime.now(SHANGHAI)
+    if now.date() != day:
+        raise ScheduleConflict("交易日期已变化，未更新正式建议。")
+    block = manual_publish_block(now, protect_cron=not publishing)
+    if block:
+        raise ScheduleConflict(block)
+    if not publishing and day not in get_trading_dates(day, day):
+        raise ScheduleConflict("交易日历未确认今日开市，未更新正式建议。")
+
+
+def preview_day(now: datetime) -> date:
+    from src.trading_calendar import get_trading_dates
+
+    if now.tzinfo is not None:
+        now = now.astimezone(SHANGHAI)
+    start = now.date() + timedelta(days=now.time() >= dtime(15))
+    days = get_trading_dates(start, start + timedelta(days=30))
+    if not days:
+        raise ValueError("无法确认目标交易日，未运行预览。")
+    return days[0]
 
 
 def _child_env(root: Path) -> dict[str, str]:
@@ -191,16 +240,16 @@ def _append_trigger_log(root: Path, key: str, text: str) -> None:
             stream.write("\n")
 
 
-def _record_failure(root: Path, key: str, error: Exception) -> None:
+def _record_failure(root: Path, key: str, error: Exception, *, mode: str | None = None) -> None:
     try:
-        current = _idle(key)
-        current.update(_read_state(root).get(key) or {})
+        current = _saved_job(_read_state(root), key, mode)
+        current["mode"] = mode
         current.update(
             status="failed",
             message=f"任务启动失败：{error}",
             finished_at=_now_text(),
         )
-        _update_job(root, key, current)
+        _update_job(root, _job_slot(key, mode), current)
     except Exception:
         pass
 
@@ -213,30 +262,42 @@ def _run_locked(
     script: Path,
     *,
     on_started=None,
+    mode: str | None = None,
 ) -> tuple[int, str]:
     """Run one strategy script while the caller holds the shared locks."""
     started_at = _now_text()
+    slot = _job_slot(key, mode)
+    run_id = uuid4().hex
     record = {
         **_idle(key),
         "status": "running",
         "message": f"{LABELS[key]}正在运行",
         "trigger": trigger,
         "trigger_id": trigger_id or None,
+        "run_id": run_id,
+        "mode": mode,
         "started_at": started_at,
         "finished_at": None,
         "pid": None,
         "exit_code": None,
         "report": None,
     }
-    _update_job(root, key, record)
+    _update_job(root, slot, record)
     if on_started is not None:
         on_started()
 
-    result_file = _jobs_dir(root) / f"result-{key}-{uuid4().hex}.json"
+    result_file = _jobs_dir(root) / f"result-{key}-{run_id}.json"
     log_path = _trigger_log(root, key)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(script), "--result-file", str(result_file)]
+    if mode in PREVIEW_MODES:
+        command += ["--preview", mode]
+    elif mode == "publish":
+        command += ["--manual-recalculate", "--no-notify"]
+    elif trigger == "cron" and key == "quality":
+        command.append("--recalculate")
     exit_code = 1
+    timed_out = False
     result: dict = {}
     with log_path.open("ab") as log:
         child = subprocess.Popen(
@@ -248,9 +309,11 @@ def _run_locked(
             stderr=subprocess.STDOUT,
         )
         record["pid"] = child.pid
-        _update_job(root, key, record)
+        _update_job(root, slot, record)
         try:
-            exit_code = child.wait()
+            exit_code = child.wait(timeout=_MANUAL_TIMEOUT if mode else None)
+        except subprocess.TimeoutExpired:
+            timed_out = True
         finally:
             if child.poll() is None:
                 child.kill()
@@ -267,12 +330,14 @@ def _run_locked(
         except OSError:
             pass
 
-    status = result.get("status") if result.get("status") in RESULT_STATUSES else (
-        "success" if exit_code == 0 else "failed"
-    )
+    status = result.get("status") if result.get("status") in RESULT_STATUSES else "failed"
     if exit_code != 0:
         status = "failed"
-    if exit_code != 0 and result.get("status") != "failed":
+    if timed_out:
+        message = "只读预览超时，未写入正式建议。" if mode in PREVIEW_MODES else "重算超时，请核对正式建议状态。"
+    elif not result and exit_code == 0:
+        message = "进程退出但未返回结果，请检查运行日志。"
+    elif exit_code != 0 and result.get("status") != "failed":
         message = f"任务异常退出（退出码 {exit_code}）"
     else:
         message = result.get("message") or (
@@ -283,10 +348,10 @@ def _run_locked(
         message=message,
         finished_at=_now_text(),
         exit_code=exit_code,
-        report=result.get("report"),
+        report=result.get("report") if not timed_out else None,
     )
-    _update_job(root, key, record)
-    return exit_code, status
+    _update_job(root, slot, record)
+    return exit_code or int(status == "failed"), status
 
 
 class StrategyJobs:
@@ -309,19 +374,34 @@ class StrategyJobs:
 
     def statuses(self) -> dict[str, dict]:
         stored = _read_state(self.root)
-        result = {}
-        for key in LABELS:
-            if key in stored and isinstance(stored[key], dict):
-                base = _idle(key)
-                base.update(stored[key])
-                result[key] = base
-            else:
-                result[key] = _idle(key)
-        return result
+        return {key: _saved_job(stored, key) for key in LABELS}
 
-    def status(self, key: str) -> dict:
+    def dashboard_state(self) -> dict:
+        stored = _read_state(self.root)
+        now = self.now_fn()
+        return {
+            "jobs": {key: _saved_job(stored, key) for key in LABELS},
+            "previews": {key: _saved_job(stored, key, "preview") for key in LABELS},
+            "publish_block": manual_publish_block(now) if self.guard_schedule else None,
+            "manual_block": "14:40 定时任务保护时段，暂不能手动启动。"
+                            if self.guard_schedule and _schedule_conflict(lambda: now) else None,
+        }
+
+    def status(self, key: str, mode: str | None = None) -> dict:
         self._validate_key(key)
-        return self.statuses()[key]
+        return _saved_job(_read_state(self.root), key, mode)
+
+    @contextmanager
+    def delivery_guard(self):
+        if self.guard_schedule and _schedule_conflict(self.now_fn):
+            raise ScheduleConflict("临近定时任务窗口，请稍后处理结果。")
+        handles = _acquire_all_locks(self.root)
+        if handles is None:
+            raise StrategyBusy("已有策略任务正在运行，请等待完成。")
+        try:
+            yield
+        finally:
+            _release_all(handles)
 
     def _validate_key(self, key: str) -> None:
         if key not in LABELS:
@@ -333,14 +413,20 @@ class StrategyJobs:
         *,
         trigger: str = "web",
         trigger_id: str | None = None,
+        mode: str | None = None,
     ) -> dict:
         self._validate_key(key)
         if trigger not in {"web", "feishu"}:
             raise ValueError("无效的触发来源。")
+        if mode is not None and (mode not in ("preview", "rank", "publish") or (mode == "rank" and key != "quality")):
+            raise ValueError("不支持的策略运行方式。")
+        if mode == "publish" and self.guard_schedule and (block := manual_publish_block(self.now_fn())):
+            raise ScheduleConflict(block)
+        slot = _job_slot(key, mode)
         self.root.mkdir(parents=True, exist_ok=True)
         _jobs_dir(self.root).mkdir(parents=True, exist_ok=True)
         if trigger_id:
-            current = _read_state(self.root).get(key)
+            current = _read_state(self.root).get(slot)
             if isinstance(current, dict) and current.get("trigger_id") == trigger_id:
                 duplicate = dict(_idle(key))
                 duplicate.update(current)
@@ -365,6 +451,7 @@ class StrategyJobs:
             str(claim),
             str(script),
             trigger_id or "",
+            mode or "",
         ]
         kwargs = {
             "cwd": str(self.root),
@@ -401,12 +488,12 @@ class StrategyJobs:
         if outcome.get("state") == "busy":
             raise StrategyBusy("已有策略任务正在运行，请等待完成。")
         if outcome.get("state") == "duplicate":
-            duplicate = self.status(key)
+            duplicate = self.status(key, mode)
             duplicate["duplicate"] = True
             return duplicate
         if outcome.get("state") != "started":
             raise RuntimeError(outcome.get("message") or "无法启动策略任务。")
-        return self.status(key)
+        return self.status(key, mode)
 
 
 def run_cron_job(
@@ -446,14 +533,15 @@ def _write_claim(path: Path, payload: dict) -> None:
     _write_json_atomic(path, payload, compact=True)
 
 
-def _supervise(root: Path, key: str, trigger: str, claim: Path, script: Path, trigger_id: str) -> int:
+def _supervise(root: Path, key: str, trigger: str, claim: Path, script: Path, trigger_id: str,
+               mode: str | None = None) -> int:
     handles = _acquire_all_locks(root)
     if handles is None:
         _write_claim(claim, {"state": "busy"})
         return 0
     try:
         if trigger_id:
-            current = _read_state(root).get(key)
+            current = _read_state(root).get(_job_slot(key, mode))
             if isinstance(current, dict) and current.get("trigger_id") == trigger_id:
                 _write_claim(claim, {"state": "duplicate"})
                 return 0
@@ -465,10 +553,11 @@ def _supervise(root: Path, key: str, trigger: str, claim: Path, script: Path, tr
                 trigger_id,
                 script,
                 on_started=lambda: _write_claim(claim, {"state": "started"}),
+                mode=mode,
             )
             return 0
         except Exception as error:  # pragma: no cover - last-resort status write
-            _record_failure(root, key, error)
+            _record_failure(root, key, error, mode=mode)
             return 1
     finally:
         _release_all(handles)
@@ -502,6 +591,7 @@ def _main(argv: list[str]) -> int:
             Path(claim_raw),
             Path(script_raw),
             trigger_id,
+            (argv[7] or None) if len(argv) > 7 else None,
         )
     return 2
 

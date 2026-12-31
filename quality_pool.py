@@ -2,7 +2,7 @@
 
 import argparse
 import logging
-from datetime import date
+from datetime import date, datetime
 
 from src.config import setup_env
 from src.cron_entry import (
@@ -13,11 +13,12 @@ from src.cron_entry import (
     write_result_file,
 )
 from src.logging_config import setup_logging
-from src.trading_calendar import is_trading_day
+from src.strategy_jobs import ScheduleConflict, preview_day, require_manual_market
+from src.trading_calendar import SHANGHAI, is_trading_day
 
 setup_env()
 
-from src.quality_pool.config import REPORT_PREFIX
+from src.quality_pool.config import REPORT_PREFIX, RULESET_VERSION
 from src.task_io import notify, save_report
 
 logger = logging.getLogger(__name__)
@@ -25,12 +26,20 @@ FAILED_MESSAGE = "账户建议更新失败，请检查日志。"
 _last_run_result = {}
 
 
-def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=None) -> str:
+def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=None,
+        recalculate: bool = False, manual: bool = False) -> str:
     from src.account_advice import QualityCycleReport, publish_quality_cycle
 
     failed = False
     try:
-        outcome = publish_quality_cycle(today.isoformat(), dry_run=dry_run, feed=feed)
+        if manual and feed is None:
+            from src.quality_pool.signal import ManualQualityFeed
+
+            feed = ManualQualityFeed()
+        outcome = publish_quality_cycle(
+            today.isoformat(), dry_run=dry_run, feed=feed, recalculate=recalculate or manual,
+            publication_guard=(lambda: require_manual_market(today, publishing=True)) if manual else None,
+        )
     except Exception:
         logger.exception("质量动量账户建议发布失败")
         failed = True
@@ -49,11 +58,21 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
     notify_text = outcome.notify_text
     if failed:
         status, message = "failed", FAILED_MESSAGE
-    elif "名单更新中，暂停建议" in outcome.full_text or "本轮暂停" in outcome.full_text:
-        status, message = "paused", "数据不完整，本轮暂停建议"
+    elif outcome.issue or "名单更新中，暂停建议" in outcome.full_text or "本轮暂停" in outcome.full_text:
+        status, message = "paused", outcome.issue or "数据不完整，本轮暂停建议"
     else:
-        status, message = "success", "报告已生成"
-    if status == "success" and not dry_run and outcome.watchlist_codes is not None:
+        status = "success"
+        if outcome.reused:
+            message = "复用今日同版本结果，未重新筛选"
+        elif outcome.changed is False:
+            message = f"V{RULESET_VERSION} 已重算，调仓建议未变"
+        else:
+            message = f"V{RULESET_VERSION} 已重算，正式建议已更新" if not dry_run else "只读试运行完成"
+    if manual and status != "success":
+        _last_run_result.clear()
+        _last_run_result.update(status=status, message=message, report=None)
+        return full_text
+    if status == "success" and not (dry_run or manual) and outcome.watchlist_codes is not None:
         from src.mx_zixuan import sync_watchlist
 
         sync_result = sync_watchlist(outcome.watchlist_codes)
@@ -72,19 +91,54 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
     logger.info("报告已保存: %s", path)
     _last_run_result.clear()
     _last_run_result.update(status=status, message=message, report=path)
-    if not no_notify and (dry_run or outcome.has_actionable_orders):
+    if not (no_notify or manual) and (dry_run or outcome.has_actionable_orders):
         notify(f"{title}\n\n{notify_text}")
     return report
+
+
+def run_preview(mode: str, now: datetime) -> dict:
+    from src.account_advice import preview_quality
+
+    day = preview_day(now)
+    full_pool = mode == "rank"
+    label = "全池排名" if full_pool else "持仓资格"
+    text, complete = preview_quality(day, full_pool=full_pool)
+    report = (f"# 质量动量 V{RULESET_VERSION} · {label}预览（{day}）\n\n"
+              "只读观察：使用已完成交易日数据，不发布账户建议。\n\n" + text)
+    path = save_report(report, "quality_pool_preview", report_date=day)
+    message = f"V{RULESET_VERSION} {label}预览{'已完成' if complete else '未完成，见预览报告'} · 目标交易日 {day}"
+    return {"status": "dry_run" if complete else "paused", "report": path, "message": message}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="质量动量账户建议与报告")
     add_standard_flags(parser)
     add_result_file_flag(parser)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--preview", choices=("preview", "rank"), help="只读检查持仓或扫描全池")
+    modes.add_argument("--manual-recalculate", action="store_true", help=argparse.SUPPRESS)
+    modes.add_argument("--recalculate", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.manual_recalculate and (args.force or args.dry_run):
+        parser.error("手动正式重算不可跳过交易日检查或同时试运行。")
     setup_logging(log_prefix="quality_pool", debug=args.debug)
 
-    today = date.today()
+    now = datetime.now(SHANGHAI)
+    today = now.date()
+    if args.preview:
+        try:
+            result = run_preview(args.preview, now)
+        except Exception:
+            logger.exception("质量动量预览失败")
+            result = {"status": "failed", "message": "只读预览失败，请检查取数日志。", "report": None}
+        write_result_file(args.result_file, **result)
+        return int(result["status"] == "failed")
+    if args.manual_recalculate:
+        try:
+            require_manual_market(today)
+        except ScheduleConflict as exc:
+            write_result_file(args.result_file, status="skipped", message=str(exc))
+            return 0
     skip, dry_run = resolve_run_gate(
         force=args.force,
         dry_run=args.dry_run,
@@ -96,7 +150,8 @@ def main() -> int:
     else:
         _last_run_result.clear()
         try:
-            run(today, dry_run=dry_run, no_notify=args.no_notify)
+            options = {"manual": True} if args.manual_recalculate else {"recalculate": True} if args.recalculate else {}
+            run(today, dry_run=dry_run, no_notify=args.no_notify, **options)
             result = dict(_last_run_result) or result
             if dry_run:
                 result.update(status="dry_run", message="只读试运行完成")

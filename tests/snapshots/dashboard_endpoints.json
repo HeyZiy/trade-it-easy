@@ -77,6 +77,11 @@
     },
     {
       "method": "POST",
+      "path": "/api/strategies/([a-z]+)/(notify|watchlist-preview|watchlist-sync)",
+      "kind": "action"
+    },
+    {
+      "method": "POST",
       "path": "/api/etf/refresh",
       "kind": "action"
     },
@@ -358,7 +363,10 @@
     "/api/strategies/jobs": {
       "status": 200,
       "fields": [
-        "jobs"
+        "jobs",
+        "manual_block",
+        "previews",
+        "publish_block"
       ]
     },
     "/api/etf/config": {

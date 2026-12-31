@@ -26,11 +26,6 @@ main { max-width: 1200px; margin: auto; padding: 16px 28px 48px; }
 .intro:has(#overview-retry:not([hidden])) { display: block; }
 .intro-status:has(#overview-retry:not([hidden])) { width: fit-content; flex-wrap: wrap; padding: 8px 12px; border-radius: 6px; background: #fdf3e1; color: #704e1d; }
 #status { font-variant-numeric: tabular-nums; }
-.strategy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 12px; }
-.strategy-job { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.strategy-job-status { color: var(--muted); line-height: 1.5; }
-.strategy-job-status[data-status="failed"] { color: var(--gain); }
-.strategy-job-notice { color: #896833; }
 #rotation-brief { display: none; }
 .tabs { display: flex; gap: 24px; border-bottom: 1px solid #d6dfd8; margin-bottom: 20px; }
 .status-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: stretch; gap: 4px; margin-bottom: 16px; padding: 10px 16px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
@@ -62,6 +57,38 @@ main { max-width: 1200px; margin: auto; padding: 16px 28px 48px; }
 .section-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
 h2 { font-size: 16px; font-weight: 650; margin: 0; }
 .subtle { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.strategy-controls { margin: 0 0 20px; padding: 14px 0 0; border-block: 1px solid var(--border); }
+.strategy-run-toolbar, .strategy-result { display: flex; justify-content: space-between; align-items: center; gap: 8px 20px; flex-wrap: wrap; }
+.strategy-run-copy { flex: 1 1 236px; }
+.strategy-run-copy strong { font-size: 13px; color: var(--green-deep); }
+.strategy-run-copy p { margin: 3px 0 0; max-width: 65ch; }
+.strategy-run-buttons, .strategy-result-actions, .strategy-confirm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.strategy-controls button, .strategy-confirm-actions button { min-height: 40px; }
+.strategy-controls button:disabled, .strategy-confirm-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.strategy-run-buttons > button { font-size: 12px; padding-inline: 12px; }
+.strategy-feedback:empty { display: none; }
+.strategy-feedback p { margin: 6px 0 0; }
+.strategy-notice { font-size: 12px; color: var(--green-deep); line-height: 1.6; }
+.strategy-notice[data-error="true"], .strategy-result[data-status="failed"] p { color: #8b3e26; }
+.strategy-results { margin-top: 10px; }
+.strategy-result { padding: 8px 0; border-top: 1px solid var(--border); }
+.strategy-result-copy { min-width: 0; flex: 1 1 200px; }
+.strategy-result strong { font-size: 12px; }
+.strategy-result p { margin: 2px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.strategy-result-actions { column-gap: 2px; }
+.strategy-preview-body { max-height: min(420px, 55dvh); overflow: auto; padding: 12px 14px; margin-bottom: 10px; background: #f7f9f6; border: 1px solid var(--border); border-radius: 6px; }
+.strategy-preview-body.report-prose table { min-width: 100%; }
+.reports-section { scroll-margin-top: 80px; }
+.strategy-confirm-changes { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0 16px; }
+.strategy-confirm-changes > div { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.strategy-confirm-changes p { margin: 6px 0 0; line-height: 1.6; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.strategy-confirm-actions { justify-content: flex-end; margin-top: 20px; }
+@media (max-width: 540px) {
+  .strategy-controls button, .strategy-confirm-actions button { min-height: 44px; }
+  .strategy-run-buttons > button { padding-inline: 10px; }
+  .strategy-result { row-gap: 0; }
+  .strategy-result-actions .text-button:first-child { margin-left: -8px; }
+}
 .warning { background: #fdf3e1; color: #896833; padding: 12px 16px; border-radius: 6px; line-height: 1.6; margin-bottom: 12px; }
 .empty { color: var(--muted); padding: 32px 12px; text-align: center; line-height: 1.8; }
 .chart-section { margin-top: 0; padding-bottom: 16px; }

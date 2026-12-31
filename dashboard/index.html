@@ -15,7 +15,6 @@
   </div></header>
   <main>
     <div class="intro"><div class="intro-status"><p id="status" role="status">正在加载…</p><button id="overview-retry" type="button" class="secondary-button" hidden>重试</button></div></div>
-    <div id="strategy-actions" class="strategy-actions" role="group" aria-label="手动启动策略任务" hidden></div>
     <div id="app" hidden>
       <div id="status-bar" class="status-bar" hidden></div>
       <nav class="tabs" id="tabs" role="tablist" aria-label="账户与策略"></nav>
@@ -30,13 +29,25 @@
         <div class="report-shell">
           <div id="report-empty" class="empty" hidden>暂无报告</div>
           <div id="report-panel" class="report-panel" aria-label="报告正文">
-            <div class="report-heading"><h3 id="report-name">正在准备报告</h3><time id="report-date"></time></div>
+            <div class="report-heading"><h3 id="report-name" tabindex="-1">正在准备报告</h3><time id="report-date"></time></div>
             <div id="report-reader" class="report-reader"><article id="report-content" class="report-prose" aria-busy="false"></article></div>
             <div id="report-actions" class="report-actions" hidden><button id="report-expand" type="button" class="text-button" aria-expanded="false" aria-controls="report-reader">展开全文 ↓</button></div>
           </div>
         </div>
       </section>
     </div>
+    <dialog id="strategy-confirm" aria-labelledby="strategy-confirm-title" aria-describedby="strategy-confirm-detail">
+      <form id="strategy-confirm-form" method="dialog">
+        <div class="section-heading"><h2 id="strategy-confirm-title"></h2></div>
+        <p id="strategy-confirm-detail" class="subtle"></p>
+        <div id="strategy-confirm-changes" class="strategy-confirm-changes" hidden></div>
+        <p id="strategy-confirm-error" class="warning" role="alert" hidden></p>
+        <div class="strategy-confirm-actions">
+          <button id="strategy-confirm-cancel" type="button" class="secondary-button" autofocus>取消</button>
+          <button id="strategy-confirm-submit" type="submit" class="primary-button">确认</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="event-dialog" aria-labelledby="event-title">
       <form id="event-form">
         <div class="section-heading"><h2 id="event-title">记账</h2><button type="button" id="event-cancel" class="text-button">关闭</button></div>

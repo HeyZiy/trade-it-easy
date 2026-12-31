@@ -103,6 +103,38 @@ def test_rotation_uses_eastmoney_only_for_unusable_amazingdata_series(monkeypatc
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
+def test_closed_only_fetch_validates_the_same_window_as_the_cross_section(monkeypatch):
+    """只读口径取数校验按 21 根：恰好 20 根的主源序列被拒并回退备用源，正式口径仍为 20 根。"""
+    primary = pd.DataFrame({
+        "date": pd.date_range(end="2026-08-30", periods=20).strftime("%Y-%m-%d"),
+        "close": [10.] * 20, "hfq_close": [20.] * 20,
+    })
+    backup = _em_frame([8.] * 30, list(range(81, 111)))
+    calls = []
+
+    def amazingdata(codes, end_date, *, begin_date, include_raw_close):
+        calls.append(AMAZINGDATA)
+        return {"510300": primary}
+
+    def eastmoney(code, end_date):
+        calls.append(EASTMONEY)
+        return backup
+
+    monkeypatch.setattr("data_provider.bars.get_etf_daily_em", eastmoney)
+    monkeypatch.setattr(client, "is_configured", lambda: True)
+    monkeypatch.setattr(market, "fetch_etf_hfq_bars", amazingdata)
+
+    preview = fetch_bars(["510300"], date(2026, 8, 31), prev_trading_day=date(2026, 8, 30),
+                         closed_only=True)
+    assert calls == [AMAZINGDATA, EASTMONEY]
+    assert preview["510300"].source == EASTMONEY
+
+    calls.clear()
+    live = fetch_bars(["510300"], date(2026, 8, 31), prev_trading_day=date(2026, 8, 30))
+    assert calls == [AMAZINGDATA]
+    assert live["510300"].source == AMAZINGDATA
+
+
 def test_rotation_provider_failures_are_info_logs(monkeypatch, caplog):
     def unavailable(*args, **kwargs):
         raise ConnectionError("Remote end closed connection without response")

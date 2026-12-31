@@ -222,3 +222,52 @@ def test_only_documented_command_names_are_accepted(tmp_path):
     ):
         assert handle_message(message(content), **options) == "未知指令，发送 help 查看用法。"
     assert not path.exists()
+
+
+BROKER_FILL = (
+    "成交回报提示\n"
+    "证券名称：A500基金\n"
+    "证券代码：563360\n"
+    "买卖标识：证券卖出  委托已经成交\n"
+    "成交价格：1.086\n"
+    "成交数量：3000\n"
+    "成交时间：20250106 14:39 流水尾号768327"
+)
+
+
+def test_broker_fill_books_by_fill_time_and_dedupes_by_tail(tmp_path):
+    path = tmp_path / "etf_account.json"
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-06",
+        cash=0,
+        positions=[dict(code="563360", count=3000, price=1.1, strategy="core")],
+    )
+    options = dict(path=path, allowed_open_id="ou_owner")
+    # 消息发送于 2025-01-07，记账日须取成交时间。
+    reply = handle_message(message(BROKER_FILL + " c", message_id="om_fill"), **options)
+    assert "已记账　2025-01-06　长期配置" in reply
+    assert "卖出 563360 3000 份 @ 1.086 元" in reply
+    assert handle_message(message(BROKER_FILL + " c", message_id="om_fill_again"), **options) == reply
+    sells = [e for e in ledger.snapshot("2025-01-06").events if e["side"] == "sell"]
+    assert [(e["date"], e["qty"], e["price"]) for e in sells] == [("2025-01-06", 3000, 1.086)]
+
+
+def test_broker_fill_rejects_missing_strategy_and_unfilled_status(tmp_path):
+    path = tmp_path / "etf_account.json"
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2025-01-06",
+        cash=0,
+        positions=[dict(code="563360", count=3000, price=1.1, strategy="core")],
+    )
+    options = dict(path=path, allowed_open_id="ou_owner")
+    no_strategy = handle_message(message(BROKER_FILL, message_id="om_no_strategy"), **options)
+    assert "未记账" in no_strategy and "策略简称" in no_strategy
+    unfilled = handle_message(
+        message(BROKER_FILL.replace("委托已经成交", "委托已提交") + " c", message_id="om_unfilled"), **options)
+    assert "未记账" in unfilled and "委托已经成交" in unfilled
+    incomplete = handle_message(
+        message(BROKER_FILL.replace("成交数量：3000\n", "") + " c", message_id="om_incomplete"), **options)
+    assert "未记账" in incomplete and "成交数量" in incomplete
+    assert not [e for e in ledger.snapshot("2025-01-06").events if e["side"] == "sell"]

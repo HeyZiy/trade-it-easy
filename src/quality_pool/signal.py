@@ -100,18 +100,32 @@ def empty_state() -> dict:
     return restore_state({})
 
 
+class PreviewQualityFeed(DefaultQualityFeed):
+    def fetch_signal_status(self, codes: list[str], asof: str, today: str) -> pd.DataFrame:
+        return feeds.fetch_screening_status(codes, asof)
+
+
+class ManualQualityFeed(DefaultQualityFeed):
+    def fetch_realtime_prices(self, codes: list[str]) -> dict[str, float]:
+        from data_provider.fetchers.amazingdata.market import get_latest_prices
+
+        return get_latest_prices(codes)
+
+
 def restore_state(raw: dict) -> dict:
-    """Restore persisted Quality Pool cycle state while ignoring legacy fields."""
+    """保留退出队列，只读回当前规则生成的名单、筛选报告和自选股快照。"""
+    same_ruleset = raw.get("ruleset") == config.RULESET_VERSION
     restored = {
-        "pending_plan": raw.get("pending_plan"),
+        "pending_plan": raw.get("pending_plan") if same_ruleset else None,
         "exit_queue": dict(raw.get("exit_queue") or {}),
         "signal_retry": raw.get("signal_retry", False),
         "last_signal_date": raw.get("last_signal_date"),
     }
-    if isinstance(raw.get("screening_report"), dict):
-        restored["screening_report"] = dict(raw["screening_report"])
-    if isinstance(raw.get("watchlist_snapshot"), dict):
-        restored["watchlist_snapshot"] = dict(raw["watchlist_snapshot"])
+    if same_ruleset:
+        restored["ruleset"] = config.RULESET_VERSION
+        for key in ("screening_report", "watchlist_snapshot"):
+            if isinstance(raw.get(key), dict):
+                restored[key] = dict(raw[key])
     return restored
 
 
@@ -239,6 +253,7 @@ def run_signal(
     held_codes: set[str],
     state_writer,
     observe_full_pool: bool = False,
+    holdings_only: bool = False,
     feed: QualityFeed | None = None,
     total_budget: float | None = None,
     position_values: dict[str, float | None] | None = None,
@@ -247,7 +262,8 @@ def run_signal(
     active_feed = feed or DefaultQualityFeed()
     day = today.isoformat()
     if (
-        state.get("last_signal_date") == day
+        state.get("ruleset") == config.RULESET_VERSION
+        and state.get("last_signal_date") == day
         and not state.get("signal_retry")
         and SignalPlan.from_stored(state.get("pending_plan"), day) is not None
     ):
@@ -255,8 +271,9 @@ def run_signal(
 
     asof = trading_calendar.previous_trading_day(today).isoformat()
     lines = [f"- 财务/估值/波动/强弱截至 T−1：{asof}",
-             f"- 扣非 V1.2 要求 TTM 扣非归母 ROE 超过 {config.ROE_TTM_MIN:g}%、单季扣非归母净利润为正，"
+             f"- 扣非 V{config.RULESET_VERSION} 要求 TTM 扣非归母 ROE 超过 {config.ROE_TTM_MIN:g}%、单季扣非归母净利润为正，"
              f"且同比增长超过 {config.ADJUSTED_YOY_MIN:g}%。"]
+    state["ruleset"] = config.RULESET_VERSION
     state["signal_retry"] = True
     state["pending_plan"] = None
     if not dry_run:
@@ -264,8 +281,9 @@ def run_signal(
     try:
         held = set(held_codes)
         universe = active_feed.fetch_universe(asof)
-        status = active_feed.fetch_signal_status(sorted(universe | held), asof, day)
-        if status.empty:
+        checked = held if holdings_only else universe | held
+        status = active_feed.fetch_signal_status(sorted(checked), asof, day)
+        if not universe or (checked and status.empty):
             raise RuntimeError("状态快照为空")
         audit = {c: {} for c in held}
         incumbents = held & universe
@@ -295,7 +313,8 @@ def run_signal(
     else:
         has_vacancy = len(kept) < config.TOP_N
         allow_expansion = False
-    if has_vacancy or observe_full_pool:
+    allow_entry = has_vacancy and not (holdings_only or observe_full_pool)
+    if allow_entry or observe_full_pool:
         try:
             is_st = status.get("is_st", pd.Series(dtype="boolean"))
             non_st = is_st.index[is_st.eq(False).fillna(False)]
@@ -328,7 +347,7 @@ def run_signal(
                 blocked = screener.entry_trend_blocked(ranked, closes) - held
                 if blocked:
                     lines.append(f"- MA20 弱势暂缓新开仓：{'、'.join(sorted(blocked))}")
-                if has_vacancy:
+                if allow_entry:
                     candidates = [code for code in ranked if code not in blocked]
                     industry_codes = set(candidates) | held
                     if industry_codes:
@@ -343,9 +362,11 @@ def run_signal(
 
     plan = SignalPlan(signal_day=day, execute_day=day, asof=asof, selected=selected,
                       deferred=sorted(unknown), industries=industries, kept=kept, exit_reasons=exits,
-                      entry_complete=has_vacancy and entry_error is None)
+                      entry_complete=allow_entry and entry_error is None)
     state['pending_plan'] = plan.to_dict()
     state.update(last_signal_date=day, signal_retry=False, exit_queue=exits)
+    if dry_run and observe_full_pool:
+        state['preview_ranked'] = entry_error is None
     if not dry_run:
         state_writer(state)
 
@@ -375,9 +396,11 @@ def run_signal(
     if eligible is not None:
         metrics = fundamentals.loc[fundamentals.index.isin(eligible)].to_dict("index")
         lines += render_pool_table(eligible, ranked, scores, names, held, selected, metrics,
-                                   observation_only=not has_vacancy)
+                                   observation_only=observe_full_pool)
     elif entry_error is None:
-        if total_budget is not None and position_values is not None:
+        if holdings_only:
+            lines.append("- 仅复核现有持仓，未扫描候选。")
+        elif total_budget is not None and position_values is not None:
             lines.append("- 可开仓空间不足单笔开仓目标，本轮仅检查持有资格，未重算全池排名。")
         else:
             lines.append("- 持仓名额已满，本轮仅检查持有资格，未重算全池排名。")
@@ -438,7 +461,7 @@ POOL_HEADING = "### 质量池全表"
 
 def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, *, observation_only=False):
     unranked = sorted(eligible.difference(ranked))
-    heading = '### 观察全榜（满仓）' if observation_only else POOL_HEADING
+    heading = '### 全池排名（仅观察）' if observation_only else POOL_HEADING
     lines = ["", heading, "",
              f"通过质量筛选 {len(eligible)} 只，参与五因子排名 {len(ranked)} 只。"
              f"现金不低于单笔开仓目标 B(V) 时沿全榜补位（单笔目标 max(min(max(V/{config.TOP_N}, "
@@ -462,6 +485,8 @@ def render_pool_table(eligible, ranked, scores, names, held, selected, metrics, 
             status = f"补位第 {queue[code]} 顺位"
         elif code not in scores:
             status = "未参与排名"
+        elif observation_only:
+            status = "观察候选"
         else:
             status = "暂缓补位"
         values = metrics[code]

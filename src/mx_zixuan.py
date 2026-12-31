@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 import logging
 import os
 import time
@@ -190,6 +192,25 @@ def _chunked(items: list[str], size: int) -> list[list[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
+class WatchlistChanged(RuntimeError):
+    """The approved delta no longer matches the remote list or target."""
+
+
+def _watchlist_delta(current: list[str], target: list[str]) -> dict:
+    have, want = set(current), set(target)
+    revision = sha256(json.dumps([sorted(have), sorted(want)]).encode('utf-8')).hexdigest()
+    return {"add": [c for c in target if c not in have],
+            "remove": [c for c in current if c not in want], "revision": revision}
+
+
+def preview_watchlist(target_codes: Iterable[str], *, apikey: str | None = None,
+                      session: requests.Session | None = None) -> dict:
+    key = _resolve_apikey(apikey)
+    if not key:
+        raise ValueError("未配置妙想自选股访问凭证。")
+    return _watchlist_delta(fetch_watchlist(key, session=session), _dedupe(target_codes))
+
+
 def sync_watchlist(
     target_codes: Iterable[str],
     *,
@@ -197,6 +218,7 @@ def sync_watchlist(
     session: requests.Session | None = None,
     total_timeout: float = TOTAL_TIMEOUT,
     batch_size: int = BATCH_SIZE,
+    expected_revision: str | None = None,
 ) -> SyncResult:
     """将妙想自选股全量镜像同步为 target_codes（批量先增后删，完成后回查校验）。"""
     if batch_size < 1:
@@ -216,9 +238,10 @@ def sync_watchlist(
             logger.warning("妙想自选股查询失败：%s", exc)
             return SyncResult(status="failed", target_count=len(target), error=str(exc))
 
-        current_set = set(current)
-        to_add = [code for code in target if code not in current_set]
-        to_remove = [code for code in current if code not in target_set]
+        delta = _watchlist_delta(current, target)
+        if expected_revision is not None and delta["revision"] != expected_revision:
+            raise WatchlistChanged("自选股或目标名单已变化，请重新预览增删。")
+        to_add, to_remove = delta["add"], delta["remove"]
         if not to_add and not to_remove:
             return SyncResult(status="ok", target_count=len(target))
 
@@ -232,8 +255,24 @@ def sync_watchlist(
 
         # 先增后删、按批提交：减少接口调用次数；若中途触发配额或超时，避免先清空自选股。
         ops = [("add", chunk) for chunk in _chunked(to_add, batch_size)]
+        first_removal = len(ops)
         ops += [("remove", chunk) for chunk in _chunked(to_remove, batch_size)]
         for idx, (action, chunk) in enumerate(ops):
+            if expected_revision is not None and to_add and idx == first_removal:
+                try:
+                    verified = set(fetch_watchlist(key, session=active_session, timeout=_request_timeout(deadline)))
+                except (requests.RequestException, ValueError, RuntimeError, TimeoutError):
+                    errors.append("新增标的无法回查，未执行删除")
+                    failed_remove = to_remove
+                    stopped_early = True
+                    break
+                added = [code for code in to_add if code in verified]
+                failed_add = [code for code in to_add if code not in verified]
+                if failed_add:
+                    errors.append("新增未全部生效，未执行删除")
+                    failed_remove = to_remove
+                    stopped_early = True
+                    break
             query = _build_query(action, chunk)
             try:
                 payload = manage_watchlist(
@@ -277,8 +316,11 @@ def sync_watchlist(
                 failed_add = [code for code in to_add if code not in after_set]
                 removed = [code for code in to_remove if code not in after_set]
                 failed_remove = [code for code in to_remove if code in after_set]
-                if (failed_add or failed_remove) and not errors:
-                    errors.append("回查发现部分标的未生效")
+                if not errors:
+                    if failed_add or failed_remove:
+                        errors.append("回查发现部分标的未生效")
+                    elif expected_revision is not None and after_set != target_set:
+                        errors.append("回查发现同步结果与目标名单不一致")
 
         has_success = bool(added or removed)
         has_failure = bool(failed_add or failed_remove)

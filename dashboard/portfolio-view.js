@@ -2,7 +2,7 @@ import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { API } from './endpoints.js';
 
-import { number, price, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
+import { number, price, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, STRATEGY_LABELS, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
 
 
@@ -304,10 +304,12 @@ export function createPortfolioView({
     const settings = allocation ? `<a href="/settings/${esc(strategy.id)}" class="text-button">编辑组合配比</a>`
       : strategy.id==='rotation' ? '<a href="/settings/rotation" class="text-button">编辑标的池</a>' : '';
     const actions = canRecord && (fundBuy || settings) ? `<div class="core-actions">${fundBuy}${settings}</div>` : '';
+    const strategyControls = Object.hasOwn(STRATEGY_LABELS, strategy.id)
+      ? `<div class="strategy-controls" data-strategy-controls="${esc(strategy.id)}" data-can-publish="${!!canRecord}"></div>` : '';
     const pending = acceptsFunds(strategy) ? pendingFundSection(strategy, currentAccount().dca?.recorded_today_by_strategy?.[strategy.id]) : '';
     return `<div class="stats">${stats.map(([value,label,pending])=>`<div class="stat"><span>${label}</span><b>${esc(value)}</b>${pendingNote(pending)}</div>`).join('')}</div>
       ${canRecord ? entryActions(strategy) : ''}
-      <section class="section"><div class="section-heading"><h2>${allocation ? '持仓与目标配比' : '持仓与调仓建议'}</h2>${actions}</div>${status}${strategyPositionTable(strategy)}</section>
+      <section class="section"><div class="section-heading"><h2>${allocation ? '持仓与目标配比' : '持仓与调仓建议'}</h2>${actions}</div>${status}${strategyControls}${strategyPositionTable(strategy)}</section>
       ${pending}${chartSection(strategy)}${canRecord ? recordSection(strategy) : ''}`;
   }
 

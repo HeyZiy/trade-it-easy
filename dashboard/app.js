@@ -72,18 +72,12 @@ const strategyJobs = createStrategyJobs({
   },
 });
 
-// 手机切换策略时固定导航位置，先读信号，再看任务和账户摘要。
+// 窄屏把账户摘要放到策略导航之后，便于在策略间切换。
 const compactScreen = window.matchMedia('(max-width: 680px)');
 function arrangeHeader() {
-  const tasks = document.querySelector('#strategy-actions');
   const bar = document.querySelector('#status-bar');
-  const app = document.querySelector('#app');
-  if (compactScreen.matches && !app.hidden) {
-    if (tasks.parentElement !== app) document.querySelector('#rotation-brief').after(tasks, bar);
-  } else if (tasks.parentElement === app) {
-    app.before(tasks);
-    app.prepend(bar);
-  }
+  if (compactScreen.matches) document.querySelector('#rotation-brief').after(bar);
+  else document.querySelector('#app').prepend(bar);
 }
 compactScreen.addEventListener('change', arrangeHeader);
 
@@ -117,6 +111,7 @@ function render() {
   brief.innerHTML = brief.hidden ? '' : portfolio.rotationBrief(account);
   arrangeHeader();
   document.querySelector('#account').innerHTML = selected===0 ? portfolio.summaryPage() : portfolio.fundedStrategyPage(account);
+  strategyJobs.mount();
   bindPerformance(account, data.reports);
   bindAccountActions(account);
   portfolio.bindSort(account, bindAccountActions);
@@ -231,4 +226,3 @@ document.querySelector('#quote-refresh').onclick = refreshQuotes;
 document.querySelector('#report-expand').onclick = toggleReport;
 document.querySelector('#overview-retry').onclick = loadOverview;
 loadOverview();
-strategyJobs.refresh();

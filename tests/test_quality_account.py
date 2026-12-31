@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+import pandas
 import pytest
 
 from src import account_advice, portfolio_config
@@ -16,7 +17,7 @@ from src.portfolio_ledger import (
     build_production_adapters,
 )
 from src.portfolio_ledger._store import read_ledger_raw, write_ledger_raw
-from src.quality_pool import config, feeds
+from src.quality_pool import config, feeds, signal
 from src.trade_fees import DEFAULT_STOCK_FEE
 from test_quality_pool_state import _patch_execute_data, _patch_signal_data, env
 
@@ -176,6 +177,109 @@ def test_same_day_reuses_advice_and_next_day_rebuilds_it(account, env, has_legac
     updated = read_ledger_raw(account)
     assert "version" not in updated["quality_state"]
     assert "strategy_version" not in updated["quality_signal"]
+
+
+@pytest.mark.parametrize("old_ruleset", [None, "1.1"])
+def test_same_day_upgrade_rebuilds_published_advice(account, env, old_ruleset):
+    day = DAY.isoformat()
+    original = account_advice.publish_quality_cycle(day, path=account)
+    assert original.watchlist_codes == ("600001", "600002")
+    old = read_ledger_raw(account)
+    if old_ruleset is None:
+        old["quality_state"].pop("ruleset", None)
+    else:
+        old["quality_state"]["ruleset"] = old_ruleset
+    write_ledger_raw(account, old)
+    _patch_signal_data(env, universe={"600003"})
+
+    fresh = account_advice.publish_quality_cycle(day, path=account)
+
+    assert fresh.watchlist_codes == ("600003",)
+    updated = read_ledger_raw(account)
+    assert [order["code"] for order in updated["quality_signal"]["orders"]] == ["600003"]
+    assert updated["quality_state"]["watchlist_snapshot"]["codes"] == ["600003"]
+    assert updated["events"] == old["events"]
+
+
+def test_same_day_upgrade_rebuilds_pending_plan(account, env):
+    day = DAY.isoformat()
+    old = read_ledger_raw(account)
+    state = signal.empty_state()
+    signal.run_signal(DAY, dry_run=True, state=state, held_codes=set(), state_writer=lambda _: None)
+    assert state["pending_plan"]["selected"] == ["600001", "600002"]
+    old["quality_state"] = state | {"ruleset": "1.1"}
+    old["quality_signal"] = {"date": day, "issues": "名单更新中"}
+    write_ledger_raw(account, old)
+    _patch_signal_data(env, universe={"600003"})
+
+    fresh = account_advice.publish_quality_cycle(day, path=account)
+
+    assert fresh.watchlist_codes == ("600003",)
+    assert "600003" in fresh.full_text
+
+
+def test_holdings_preview_rechecks_without_reading_intraday_or_updating_ledger(account, env):
+    day = DAY.isoformat()
+    account_advice.publish_quality_cycle(day, path=account)
+    event(account, "buy", code="600001", qty=100, price=10, fee=5)
+    saved = account.read_bytes()
+    _patch_signal_data(env, universe={"600001", "600003"})
+    fetched = []
+    fundamentals = feeds.fetch_fundamentals
+    env.setattr(feeds, "fetch_fundamentals", lambda codes, *a, **kw:
+                (fetched.append(set(codes)), fundamentals(codes, *a, **kw))[1])
+    env.setattr(feeds, "fetch_execution_status", lambda *a: pytest.fail("preview used live status"))
+    env.setattr(feeds, "fetch_realtime_prices", lambda *a: pytest.fail("preview used live prices"))
+
+    text, complete = getattr(account_advice, "preview_quality", lambda *a, **kw: ("", False))(
+        DAY, path=account, full_pool=False,
+    )
+
+    assert complete and "600001" in text and "600003" not in text
+    assert fetched == [{"600001"}]
+    assert account.read_bytes() == saved
+
+
+def test_full_pool_preview_is_observation_even_with_room_to_buy(account, env):
+    saved = account.read_bytes()
+    env.setattr(feeds, "fetch_execution_status", lambda *a: pytest.fail("preview used live status"))
+
+    text, complete = getattr(account_advice, "preview_quality", lambda *a, **kw: ("", False))(
+        DAY, path=account, full_pool=True,
+    )
+
+    assert complete and "600001" in text and "600002" in text
+    assert "仅观察" in text
+    assert account.read_bytes() == saved
+
+
+def test_manual_recalculate_replaces_same_day_plan_without_rewriting_events(account, env):
+    day = DAY.isoformat()
+    account_advice.publish_quality_cycle(day, path=account)
+    old = read_ledger_raw(account)
+    _patch_signal_data(env, universe={"600003"})
+    outcome = account_advice.publish_quality_cycle(day, path=account, recalculate=True, publication_guard=lambda: None)
+
+    assert not outcome.reused and outcome.changed is True
+    updated = read_ledger_raw(account)
+    assert [order["code"] for order in updated["quality_signal"]["orders"]] == ["600003"]
+    assert updated["events"] == old["events"]
+
+
+@pytest.mark.parametrize("missing", ["prices", "execution_status"])
+def test_manual_recalculate_with_no_fresh_snapshots_keeps_previous_result(account, env, missing):
+    day = DAY.isoformat()
+    account_advice.publish_quality_cycle(day, path=account)
+    saved = account.read_bytes()
+    if missing == "execution_status":
+        env.setattr(feeds, "fetch_execution_status", lambda *a: pandas.DataFrame())
+    else:
+        env.setattr(feeds, "fetch_realtime_prices", lambda *a: {})
+
+    outcome = account_advice.publish_quality_cycle(day, path=account, recalculate=True, publication_guard=lambda: None)
+
+    assert "实时" in outcome.issue
+    assert account.read_bytes() == saved
 
 
 def test_ignore_group_remains_ignored_after_cash_changes_and_same_day_rerun(account):

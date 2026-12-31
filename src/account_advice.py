@@ -9,7 +9,7 @@ import hashlib
 import logging
 from math import isclose
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from data_provider.security_names import security_name
 from src import portfolio_config
@@ -542,6 +542,7 @@ def publish_rotation(
     ledger: PortfolioLedger | None = None,
     dry_run: bool = False,
     error: str | None = None,
+    publication_guard: Callable[[], None] | None = None,
 ) -> str:
     """Publish a cross-asset rotation signal using optimistic revision checks on PortfolioLedger."""
     from src.etf import rotation_advice
@@ -553,10 +554,16 @@ def publish_rotation(
         try:
             snap = active_ledger.snapshot(day)
         except LedgerNotInitializedError:
+            if publication_guard is not None:
+                raise ValueError("投资账户尚未初始化，未更新正式建议。") from None
             return "投资账户尚未初始化"
         signal = rotation_advice.make_signal(day, rows, prices, diag, error, previous=snap.signals.rotation_signal)
         if signal is None:
+            if publication_guard is not None:
+                raise ValueError("已有更新日期的账户建议，本次未覆盖。")
             return "已有更新日期的账户建议，本次未覆盖"
+        if publication_guard is not None and signal.get("issues"):
+            raise ValueError(f"{signal['issues']}，未更新正式建议。")
         strategy = strategy_facts(snap._state, snap.raw, "rotation", config=snap.config)
         suggestions_list, status = rotation_advice.advice(
             signal,
@@ -566,6 +573,8 @@ def publish_rotation(
             dismissed=list(snap.signals.dismissed),
             fee_rule=rule_or_default(snap.config, "etf"),
         )
+        if publication_guard is not None:
+            publication_guard()
         if not dry_run and signal != snap.signals.rotation_signal:
             try:
                 active_ledger.apply(
@@ -594,6 +603,32 @@ class QualityCycleReport:
     full_text: str
     has_actionable_orders: bool
     watchlist_codes: tuple[str, ...] | None = None
+    reused: bool = False
+    issue: str | None = None
+    changed: bool | None = None
+
+
+def preview_quality(
+    day: date, *, path: Path | str = DEFAULT_PATH, full_pool: bool = False, feed: Any = None,
+) -> tuple[str, bool]:
+    """Run screening with completed data; never use live execution or publish state."""
+    from src.quality_pool import signal
+
+    try:
+        snap = PortfolioLedger(path).snapshot()
+    except LedgerNotInitializedError:
+        return "投资账户尚未初始化。", False
+    strategy = strategy_facts(snap._state, snap.raw, "quality", config=snap.config)
+    held = {p["code"] for p in strategy["positions"]}
+    if not held and not full_pool:
+        return "当前没有质量动量持仓；可改用全池排名查看候选。", True
+    state = signal.empty_state()
+    state["exit_queue"] = dict((snap.signals.quality_state or {}).get("exit_queue") or {})
+    text = signal.run_signal(
+        day, dry_run=True, state=state, held_codes=held, state_writer=None,
+        holdings_only=not full_pool, observe_full_pool=full_pool, feed=feed or signal.PreviewQualityFeed(),
+    )
+    return text, not state.get("signal_retry") and (not full_pool or state.get("preview_ranked", False))
 
 
 def publish_quality_cycle(
@@ -603,10 +638,12 @@ def publish_quality_cycle(
     ledger: PortfolioLedger | None = None,
     dry_run: bool = False,
     feed: Any = None,
+    recalculate: bool = False,
+    publication_guard: Callable[[], None] | None = None,
 ) -> QualityCycleReport:
     """Publish quality-momentum advice and return structured sections."""
     from src.etf.rotation_advice import render
-    from src.quality_pool import account_advice, signal
+    from src.quality_pool import account_advice, config, signal
     from src.trade_fees import rule_or_default
 
     def _msg(text: str) -> QualityCycleReport:
@@ -616,6 +653,7 @@ def publish_quality_cycle(
             notify_text=text,
             full_text=text,
             has_actionable_orders=False,
+            issue=text,
         )
 
     active_ledger = ledger or PortfolioLedger(path)
@@ -634,6 +672,9 @@ def publish_quality_cycle(
     if not strategy["budget"]:
         return _msg("请先设置质量动量目标比例")
     state = signal.restore_state(deepcopy(snap.signals.quality_state or signal.empty_state()))
+    if recalculate:
+        for key in ("pending_plan", "screening_report", "watchlist_snapshot"):
+            state.pop(key, None)
     cached_screening = (
         state["screening_report"]["text"]
         if isinstance(state.get("screening_report"), dict) and state["screening_report"].get("date") == day
@@ -645,7 +686,7 @@ def publish_quality_cycle(
         if isinstance(snapshot, dict) and snapshot.get("date") == day and isinstance(snapshot.get("codes"), list)
         else None
     )
-    if account_advice.is_current(previous, day):
+    if not recalculate and state.get("ruleset") == config.RULESET_VERSION and account_advice.is_current(previous, day):
         rows, status = account_advice.advice(
             previous,
             strategy,
@@ -666,6 +707,7 @@ def publish_quality_cycle(
             full_text=full_text,
             has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
             watchlist_codes=cached_watchlist,
+            reused=True,
         )
 
     def commit(value: dict[str, Any], published: dict[str, Any] | None = None) -> None:
@@ -687,7 +729,7 @@ def publish_quality_cycle(
     try:
         signal_report = signal.run_signal(
             date.fromisoformat(day),
-            dry_run=dry_run,
+            dry_run=dry_run or publication_guard is not None,
             state=state,
             held_codes={p["code"] for p in strategy["positions"]},
             state_writer=commit,
@@ -699,6 +741,7 @@ def publish_quality_cycle(
             raise ValueError("质量动量数据不完整，本轮暂停，等待重试")
         if signal_report and not signal_report.startswith("- 今日名单已生成"):
             state["screening_report"] = {"date": day, "text": signal_report}
+            state.pop("watchlist_snapshot", None)
         plan = signal.SignalPlan.from_stored(state.get("pending_plan"), day)
         execution_snapshot = signal.build_snapshot(
             day,
@@ -707,12 +750,19 @@ def publish_quality_cycle(
             feed=feed,
             fee_rule=fee_rule,
         )
+        if publication_guard is not None:
+            required_prices = execution_snapshot.counts.keys() | set(plan.entries if plan else ())
+            if execution_snapshot.unavailable or required_prices - execution_snapshot.prices.keys():
+                return _msg("实时行情或交易状态不完整，未更新正式建议。")
+            publication_guard()
         published = account_advice.make_signal(day, state, execution_snapshot, plan=plan)
         if plan and plan.entry_complete and not published.get("issues"):
             watchlist_codes = tuple(plan.selected)
             state["watchlist_snapshot"] = {"date": day, "codes": list(plan.selected)}
     except Exception as exc:
         logger.exception("质量动量账户版建议更新失败")
+        if publication_guard is not None:
+            return _msg(f"本轮暂停，未更新正式建议：{exc}")
         published = {"date": day, "issues": str(exc)}
         watchlist_codes = None
     commit(state, published)
@@ -743,6 +793,10 @@ def publish_quality_cycle(
         full_text=full_text,
         has_actionable_orders=any(row.get("side") in {"buy", "sell"} for row in rows),
         watchlist_codes=watchlist_codes,
+        issue=published.get("issues"),
+        changed=(any(published.get(k) != previous.get(k) for k in ("orders", "blocked"))
+                 if previous and previous.get("date") == day and not previous.get("issues")
+                 and not published.get("issues") else None),
     )
 
 

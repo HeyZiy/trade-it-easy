@@ -71,6 +71,7 @@ WRITE_LIMIT = 16 * 1024
 LARGE_WRITE_LIMIT = 1024 * 1024
 REBUILD_ALWAYS = "always"
 REBUILD_DIRTY = "dirty"
+STRATEGY_REPORTS = {"rotation": ("etf_rotation", "跨资产动量"), "quality": ("quality_pool", "质量动量")}
 
 
 class ReportHTML(HTMLParser):
@@ -138,6 +139,10 @@ def authorized(header: str, user: str, password: str) -> bool:
     return user_ok and pass_ok
 
 
+def _report_name(job: dict) -> str:
+    return str(job.get("report") or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
 class DashboardApp:
     """Encapsulated dashboard application coordinating ledger views, quotes, timing, and HTTP writes."""
 
@@ -156,19 +161,71 @@ class DashboardApp:
         self.app_root = Path(app_root).resolve() if app_root is not None else APP_ROOT
         self.quotes = quotes if quotes is not None else QUOTES
         self.timing = timing if timing is not None else TIMING
-        self.strategies = strategies if strategies is not None else StrategyJobs(self.root, now_fn=self._shanghai_now)
         self.auth_delay = AUTH_DELAY if auth_delay is None else auth_delay
         self.now_fn = now_fn or (lambda: datetime.now(SHANGHAI))
+        self.strategies = strategies if strategies is not None else StrategyJobs(self.root, now_fn=self.now_fn)
 
-    def _shanghai_now(self) -> datetime:
-        return datetime.now(SHANGHAI)
+    def _current_formal_report(self, key: str, job: dict) -> Path | None:
+        day = self.now_fn().astimezone(SHANGHAI).date()
+        name = f"{STRATEGY_REPORTS[key][0]}_advice_{day:%Y%m%d}.md"
+        path = self.root / "reports" / name
+        if (job.get("status") == "success" and job.get("run_id") and _report_name(job) == name
+                and not path.is_symlink() and path.is_file()):
+            return path
+        return None
 
     def strategy_statuses(self) -> dict:
-        return {"jobs": self.strategies.statuses()}
+        state = self.strategies.dashboard_state()
+        for key, job in state["jobs"].items():
+            job["can_deliver"] = self._current_formal_report(key, job) is not None
+        return state
 
-    def start_strategy(self, key: str) -> dict:
-        job = self.strategies.start(key, trigger="web")
+    def start_strategy(self, key: str, mode: str) -> dict:
+        job = self.strategies.start(key, trigger="web", mode=mode)
         return {"ok": True, "job": job}
+
+    def strategy_delivery(self, key: str, action: str, body: dict) -> dict:
+        from src import mx_zixuan, task_io
+        from src.quality_pool.config import RULESET_VERSION
+
+        if key not in STRATEGY_REPORTS or action not in ("notify", "watchlist-preview", "watchlist-sync"):
+            raise ValueError("不支持的结果操作。")
+        if action.startswith("watchlist-") and key != "quality":
+            raise ValueError("仅质量动量可同步妙想自选股。")
+        run_id = body.get("run_id")
+        revision = body.get("revision")
+        fields = {"run_id", "revision"} if action == "watchlist-sync" else {"run_id"}
+        if set(body) != fields or not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            raise ValueError("请选择要处理的正式结果。")
+        if action == "watchlist-sync" and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
+            raise ValueError("请先预览增删，再确认同步。")
+
+        with self.strategies.delivery_guard():
+            day = self.now_fn().astimezone(SHANGHAI).date()
+            status = self.strategies.status(key)
+            report = self._current_formal_report(key, status)
+            if status.get("run_id") != run_id or report is None:
+                raise ScheduleConflict("当前正式结果已变化，或当天尚无正式报告，请刷新后重试。")
+            if action == "notify":
+                if not task_io.notify(report.read_text(encoding="utf-8")):
+                    raise RuntimeError("报告推送未确认成功，请查看通知日志。")
+                return {"ok": True, "message": "正式报告已推送，未重新计算。"}
+
+            signals = PortfolioLedger(self.ledger_path()).snapshot().signals
+            state, signal = signals.quality_state or {}, signals.quality_signal or {}
+            watchlist = state.get("watchlist_snapshot") or {}
+            codes = watchlist.get("codes")
+            if (state.get("ruleset") != RULESET_VERSION or signal.get("date") != day.isoformat()
+                    or signal.get("issues") or watchlist.get("date") != day.isoformat()
+                    or not isinstance(codes, list) or any(not isinstance(c, str) or not re.fullmatch(r"[0-9]{6}", c) for c in codes)):
+                raise ScheduleConflict("没有当日正式候选名单可同步（例如满仓未扫描），妙想自选未改动。")
+            if action == "watchlist-preview":
+                return mx_zixuan.preview_watchlist(codes)
+            try:
+                result = mx_zixuan.sync_watchlist(codes, expected_revision=revision)
+            except mx_zixuan.WatchlistChanged as error:
+                raise ScheduleConflict(str(error)) from None
+            return {"ok": result.status == "ok", "message": result.summary()}
 
     def ledger_path(self) -> Path:
         return self.root / "data" / ETF_FILENAME
@@ -187,8 +244,8 @@ class DashboardApp:
         """最近报告清单：按前缀取最新一份，供总览与 /report/ 白名单共用。"""
         report_dir = self.root / "reports"
         reports = []
-        for prefix, label in (("etf_rotation_advice", "跨资产动量"), ("quality_pool_advice", "质量动量")):
-            files = sorted(report_dir.glob(prefix + "_????????.md"), reverse=True)
+        for prefix, label in STRATEGY_REPORTS.values():
+            files = sorted(report_dir.glob(prefix + "_advice_????????.md"), reverse=True)
             if files:
                 reports.append({"name": label, "file": files[0].name, "date": files[0].stem[-8:]})
         return reports
@@ -197,8 +254,18 @@ class DashboardApp:
         """Render only a whitelisted latest report for reading inside the dashboard."""
         report = next((r for r in self.report_files() if r["file"] == name), None)
         if report is None:
+            for key, (prefix, label) in STRATEGY_REPORTS.items():
+                job = self.strategies.status(key, "preview")
+                if (re.fullmatch(fr"{prefix}_preview_[0-9]{{8}}\.md", name)
+                        and job["status"] in ("dry_run", "paused") and name == _report_name(job)):
+                    report = {"name": label + " · 只读预览", "file": name, "date": name[-11:-3]}
+                    break
+        if report is None:
             raise FileNotFoundError(name)
-        markdown = (self.root / "reports" / name).read_text(encoding="utf-8")
+        path = self.root / "reports" / name
+        if path.is_symlink():
+            raise FileNotFoundError(name)
+        markdown = path.read_text(encoding="utf-8")
         return {**report, "html": markdown_html(markdown)}
 
     def overview(self) -> dict:
@@ -613,9 +680,23 @@ def _start_timing(handler: "Handler", _app: DashboardApp, _match) -> None:
     handler.start_timing()
 
 
+def _strategy_payload(handler: "Handler") -> dict:
+    length = int(handler.headers.get("Content-Length", "0"))
+    if not 0 < length <= 2048:
+        raise ValueError("策略请求内容无效。")
+    payload = json.loads(handler.rfile.read(length))
+    if not isinstance(payload, dict):
+        raise ValueError("策略请求内容无效。")
+    return payload
+
+
 def _run_strategy(handler: "Handler", app: DashboardApp, match: re.Match[str]) -> None:
     try:
-        result = app.start_strategy(match.group(1))
+        payload = _strategy_payload(handler)
+        mode = payload.get("mode")
+        if set(payload) != {"mode"} or mode not in ("preview", "rank", "publish"):
+            raise ValueError("请选择只读预览、全池排名或正式重算。")
+        result = app.start_strategy(match.group(1), mode)
     except (StrategyBusy, ScheduleConflict) as error:
         handler.json_response({"error": str(error)}, 409)
     except ValueError as error:
@@ -625,6 +706,24 @@ def _run_strategy(handler: "Handler", app: DashboardApp, match: re.Match[str]) -
         handler.json_response({"error": "无法启动策略任务，请稍后重试。"}, 500)
     else:
         handler.json_response(result, 202)
+
+
+def _deliver_strategy(handler: "Handler", app: DashboardApp, match: re.Match[str]) -> None:
+    key, action = match.groups()
+    try:
+        result = app.strategy_delivery(key, action, _strategy_payload(handler))
+    except (ScheduleConflict, StrategyBusy) as error:
+        handler.json_response({"error": str(error)}, 409)
+    except ValueError as error:
+        handler.json_response({"error": str(error)}, 400)
+    except Exception:
+        logging.exception("处理策略结果失败 (%s)", action)
+        message = {"notify": "未确认推送成功，请检查通知日志。",
+                   "watchlist-preview": "妙想自选股读取失败，未执行同步。",
+                   "watchlist-sync": "同步未确认完成，请重新预览当前自选股。"}[action]
+        handler.json_response({"error": message}, 502)
+    else:
+        handler.json_response(result)
 
 
 def _start_refresh(handler: "Handler", app: DashboardApp, _match) -> None:
@@ -709,6 +808,7 @@ ROUTES: tuple[Route, ...] = (
     # 写端点
     Route("POST", TIMING_API, _start_timing),
     Route("POST", re.compile(r"/api/strategies/([a-z]+)/run"), _run_strategy),
+    Route("POST", re.compile(r"/api/strategies/([a-z]+)/(notify|watchlist-preview|watchlist-sync)"), _deliver_strategy),
     Route("POST", "/api/etf/refresh", _start_refresh),
     _write("/api/etf/history/preview", lambda p, body: PortfolioLedger(p).history_rows(), result=True),
     _write("/api/etf/history/review", lambda p, body: PortfolioLedger(p).review_history(body),

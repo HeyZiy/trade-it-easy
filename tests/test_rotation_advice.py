@@ -341,6 +341,39 @@ def test_entry_fetch_exception_invalidates_old_advice(account, monkeypatch):
     assert strategy(account)["advice_status"] == "行情更新失败，暂停建议"
 
 
+def test_rotation_manual_failed_quotes_do_not_erase_published_advice(account, monkeypatch):
+    import etf_rotation as entry
+
+    _patch_default_path(monkeypatch, account)
+    update(account)
+    saved = account.read_bytes()
+    row = RotationRow("510300", "目标", "股票", 2, 2, 1, True, 1)
+    diag = dict(n=1, pool=1, eligible=1, realtime_missing=1, prev_trading_day="2025-01-06")
+    monkeypatch.setattr(entry, "rotation_snapshot", lambda **kwargs: ([row], {}, diag))
+
+    with pytest.raises(ValueError, match="实时"):
+        entry.run(trade_date="2025-01-07", manual=True)
+
+    assert account.read_bytes() == saved
+
+
+def test_rotation_preview_ignores_live_bar_and_quote(monkeypatch):
+    from types import SimpleNamespace
+    import pandas as pd
+    from src.etf import rotation
+
+    day, previous = date(2025, 1, 7), date(2025, 1, 6)
+    closes = pd.DataFrame({"close": [9.0] * 20 + [10.0, 99.0]}, index=pd.bdate_range(end=day, periods=22))
+    monkeypatch.setattr(rotation, "latest_trading_day_on_or_before", lambda *a, **kw: previous)
+    monkeypatch.setattr(rotation, "fetch_bars", lambda *a, **kw: {"510300": SimpleNamespace(history=closes)})
+    monkeypatch.setattr(rotation, "fetch_prices", lambda *a: pytest.fail("preview read live prices"))
+
+    rows, prices, _ = rotation.rotation_snapshot(day, pool=[("510300", "样本", "股票")], closed_only=True)
+
+    assert not prices and rows[0].price == 10.0
+    assert rows[0].score == pytest.approx(rotation.trend_slope([9.0] * 20, 10.0))
+
+
 def test_partial_sell_and_new_target_fill_do_not_sell_target_again(account, monkeypatch):
     event(account, "buy", code="513100", name="旧仓", qty=500, price=2, fee=5)
     monkeypatch.setattr("src.portfolio_ledger._ports.ShanghaiClock.today", lambda self: date(2025, 1, 8))
