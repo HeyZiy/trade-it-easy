@@ -511,6 +511,14 @@ function editSection(result) {
     error.hidden=true;
     try {
       const config=editedConfig();
+      if (key==='history') {
+        const version=result.history[Number(history.value)];
+        if (!window.confirm(`确认恢复 ${quoteTime(version.saved_at)} 的配置？\n将替换策略占比、组合配比、标的池、交易费用、确认周期和产品分类。持仓与交易记录保留。`)) {
+          fields.disabled=save.disabled=false;
+          statusLine.textContent='已取消恢复。';
+          return;
+        }
+      }
       if (key==='rotation') {
         const pool=config.rotation?.pool ?? [];
         const {removed}=poolChanges(new Set(pool.map(member=>member.code)));

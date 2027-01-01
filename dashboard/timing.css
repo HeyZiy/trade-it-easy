@@ -9,38 +9,41 @@
 }
 .timing-search input { width: 140px; }
 .timing summary { font-weight: 650; cursor: pointer; }
-.timing-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; margin-top: 12px; }
-.timing-links a { border-radius: 6px; background: #f2f6f3; color: var(--green-deep); padding: 10px; text-decoration: none; }
-.timing-links a:hover, .timing-links a[aria-current="page"] { background: #e1eee5; text-decoration: underline; }
-.timing-links small { display: block; margin-top: 4px; color: var(--muted); }
+.timing-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-top: 12px; }
+.timing-links a { border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-tint); color: var(--green-deep); padding: 10px 12px; text-decoration: none; transition: background-color .15s ease, border-color .15s ease; }
+.timing-links a:hover { background: var(--green-soft); border-color: #c5d7cb; }
+.timing-links a[aria-current="page"] { background: var(--green-soft); border-color: var(--bronze); font-weight: 600; }
+.timing-links small { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .timing-asset-heading { margin-bottom: 12px; }
 .timing-asset-heading h2 { font-size: 20px; display: inline; margin-right: 8px; }
 .asset-code { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.timing-controls { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.timing-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0; }
 .timing :is(td, th):not(:first-child) { text-align: right; white-space: nowrap; }
 .timing :is(td, th).text-left { text-align: left; }
-.timing th.sortable { cursor: pointer; user-select: none; }
-.timing th.sortable:hover { color: var(--green); }
+.timing th.sortable button { font: inherit; color: inherit; letter-spacing: inherit; text-align: inherit; padding: 0; white-space: nowrap; }
+.timing th.sortable button:hover { background: none; color: var(--green); }
+.timing th[aria-sort="ascending"] button, .timing th[aria-sort="descending"] button { color: var(--green-deep); font-weight: 700; }
 #timing-rules > label { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; }
 .timing-chart-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 23px 0 8px; }
 #timing-rules { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 #timing-rules legend { font-weight: 650; margin-bottom: 8px; }
 #rule-list { display: flex; flex-wrap: wrap; gap: 6px; }
-#rule-list label { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; cursor: pointer; }
+#rule-list label { display: flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-tint); font-size: 12px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+#rule-list label:has(input:checked) { background: white; border-color: #b7c9bc; }
 #rule-list input { margin: 0; accent-color: var(--green); }
 .timing-swatch { display: inline-block; width: 14px; border-top: 2px solid var(--series); }
 .timing-swatch.benchmark { border-top-style: dashed; }
-.timing-plot { margin: 10px 0 0; }
-.timing-plot figcaption { font-size: 12px; font-weight: 650; }
+.timing-plot { margin: 12px 0 0; padding: 12px 14px 8px; border: 1px solid var(--border-subtle); border-radius: 8px; background: #fcfdfc; }
+.timing-plot figcaption { font-size: 12px; font-weight: 650; color: var(--green-deep); margin-bottom: 4px; }
 .timing-plot svg { display: block; width: 100%; touch-action: pan-y; }
 .timing-gridline { stroke: #e4ece6; }
-.timing-plot text { fill: #61766a; font-size: 10px; }
-.timing-plot path { fill: none; stroke: var(--series); stroke-width: 1.65; vector-effect: non-scaling-stroke; }
+.timing-plot text { fill: var(--muted); font-size: 10px; }
+.timing-plot path { fill: none; stroke: var(--series); stroke-width: 1.75; vector-effect: non-scaling-stroke; }
 .timing-plot path.benchmark { stroke-dasharray: 4 3; }
 .timing-plot .cursor { stroke: #627a6c; stroke-dasharray: 3 3; pointer-events: none; }
-.timing-cursor { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.timing-cursor { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin-top: 12px; }
 .timing-cursor input { min-width: 0; flex: 1; accent-color: var(--green); }
-.timing-values { padding: 8px 12px; background: #f2f6f3; border-radius: 6px; margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.timing-values { padding: 10px 14px; background: var(--surface-tint); border: 1px solid var(--border-subtle); border-radius: 8px; margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .timing-rolling { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 18px; }
 .timing-rolling .section-heading { margin-bottom: 8px; }
 .timing-case { overflow-x: auto; }

@@ -69,16 +69,24 @@ function metricTable(rows) {
   const result = element("table");
   const heading = result.createTHead().insertRow();
   for (const title of fullColumns) {
-    const cell = element("th", title);
+    const isText = title === "族" || title === "规则";
+    const active = sortState.column === title;
+    const arrow = active ? (sortState.dir > 0 ? " ▲" : " ▼") : "";
+    const cell = element("th");
     cell.scope = "col";
-    cell.className = "sortable" + (title === "族" || title === "规则" ? " text-left" : "");
-    cell.setAttribute("aria-sort", sortState.column === title
+    cell.className = "sortable" + (isText ? " text-left" : "");
+    cell.setAttribute("aria-sort", active
       ? (sortState.dir > 0 ? "ascending" : "descending") : "none");
-    cell.addEventListener("click", () => {
-      const updated = nextSort({ key: sortState.column, dir: sortState.dir }, title, false);
+    const button = element("button", title + arrow);
+    button.type = "button";
+    button.className = "text-button";
+    button.dataset.sortCol = title;
+    button.addEventListener("click", () => {
+      const updated = nextSort({ key: sortState.column, dir: sortState.dir }, title, !isText);
       sortState = { column: updated.key, dir: updated.dir };
-      renderMetrics();
+      renderMetrics(title);
     });
+    cell.append(button);
     heading.append(cell);
   }
   const sorted = sortRows(
@@ -99,11 +107,15 @@ function metricTable(rows) {
   return result;
 }
 
-function renderMetrics() {
+function renderMetrics(focusCol = "") {
   if (!group) return;
   const family = byId("family-filter").value;
   const rows = group.metrics.filter(row => !family || row.族 === family);
-  byId("timing-metrics").replaceChildren(metricTable(rows));
+  const container = byId("timing-metrics");
+  container.replaceChildren(metricTable(rows));
+  if (focusCol) {
+    container.querySelector(`[data-sort-col="${CSS.escape(focusCol)}"]`)?.focus();
+  }
 }
 
 function syncRuleChecks() {
@@ -374,7 +386,7 @@ sections.generate.addEventListener("click", async () => {
   }
 });
 sections.group.addEventListener("change", loadGroup);
-byId("family-filter").addEventListener("change", renderMetrics);
+byId("family-filter").addEventListener("change", () => renderMetrics());
 byId("curve-family").addEventListener("change", () => {
   const family = byId("curve-family").value;
   if (!family || !group) return;

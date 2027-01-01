@@ -147,7 +147,7 @@ def test_fund_redemption_reserves_shares_until_manual_receipt(account):
     assert after["custody_cash"]["unlocated"] == before["custody_cash"]["unlocated"] + 69
 
 
-@pytest.mark.parametrize(("rate", "estimate"), [(1.5, 68.95), (0, 70.0), (None, None)])
+@pytest.mark.parametrize(("rate", "estimate"), [(1.5, 68.95), (0, 70.0), (None, 70.0)])
 def test_redemption_quote_uses_registered_rate_and_exact_nav(account, monkeypatch, rate, estimate):
     ledger = PortfolioLedger(account)
     record_event(account, event(account, "fund_buy", code="000051", qty=50, amount=100))
@@ -163,17 +163,14 @@ def test_redemption_quote_uses_registered_rate_and_exact_nav(account, monkeypatc
             nav_date="2025-01-07",
         ),
     )
-    assert account_data(account)["fund_redeem_pending"][order["id"]].get("redemption_rate") == rate
+    expected_rate = 0.0 if rate is None else rate
+    assert account_data(account)["fund_redeem_pending"][order["id"]]["redemption_rate"] == expected_rate
     query = FundNavQuoteQuery(redemption_id=order["id"])
-    if estimate is None:
-        with pytest.raises(ValueError, match="费率"):
-            ledger.preview(query)
-    else:
-        monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-06", 2))
-        with pytest.raises(ValueError, match="净值暂不可用"):
-            ledger.preview(query)
-        monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-07", 2))
-        assert ledger.preview(query)["estimated_amount"] == estimate
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-06", 2))
+    with pytest.raises(ValueError, match="净值暂不可用"):
+        ledger.preview(query)
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-07", 2))
+    assert ledger.preview(query)["estimated_amount"] == estimate
     assert account_data(account)["cash"] == before
     record_event(
         account,
@@ -292,7 +289,7 @@ def test_delayed_redemption_can_return_to_transit_and_record_actual(account, mon
     assert settled["fund_positions"] == {}
 
 
-def test_redemption_automation_requires_exact_nav_and_explicit_terms(account, monkeypatch):
+def test_redemption_automation_requires_exact_nav_and_credits_on_expected_date(account, monkeypatch):
     ledger = PortfolioLedger(account)
 
     record_event(account, event(account, "fund_buy", code="000051", qty=50, amount=100))
@@ -303,26 +300,33 @@ def test_redemption_automation_requires_exact_nav_and_explicit_terms(account, mo
             "fund_redeem_pending",
             code="000051",
             qty=10,
-            auto_confirm=True,
-            redemption_rate=0,
             nav_date="2025-01-07",
         ),
     )
-    unknown = record_event(
+    paused = record_event(
         account,
         event(
             account,
             "fund_redeem_pending",
             code="000051",
             qty=10,
-            auto_confirm=True,
-            expected_cash_date="2025-01-07",
+            nav_date="2025-01-07",
+            expected_cash_date=None,
         ),
     )
-    legacy = record_event(
-        account,
-        event(account, "fund_redeem_pending", code="000051", qty=10, redemption_rate=0, nav_date="2025-01-06"),
-    )
+    # Simulate a pre-unification legacy order lacking auto_confirm, redemption_rate, and nav_date.
+    raw = load(account)
+    raw["events"].append({
+        "id": "legacy-redeem-order",
+        "date": "2025-01-06",
+        "side": "fund_redeem_pending",
+        "strategy": "core",
+        "code": "000051",
+        "qty": 10,
+        "trading_account": "unlocated",
+        "request": {"side": "fund_redeem_pending", "date": "2025-01-06", "code": "000051", "qty": 10},
+    })
+    account.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     later = record_event(
         account,
         event(
@@ -330,26 +334,33 @@ def test_redemption_automation_requires_exact_nav_and_explicit_terms(account, mo
             "fund_redeem_pending",
             code="000051",
             qty=10,
-            auto_confirm=True,
-            redemption_rate=0,
             nav_date="2099-01-07",
         ),
     )
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-06", 2))
     first = ledger.reconcile({"funds"}, asof="2025-01-07", now=_now_for("2025-01-07")).funds
-    assert (first.get("redemptions_confirmed", []), first.get("redemptions_credited", [])) == ([], [])
-    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2))
-    second = ledger.reconcile({"funds"}, asof="2025-01-07", now=_now_for("2025-01-07")).funds
-    assert (second.get("redemptions_confirmed", []), second.get("redemptions_credited", [])) == (
-        [automatic["id"]],
+    assert (first.get("redemptions_confirmed", []), first.get("redemptions_credited", [])) == (
+        ["legacy-redeem-order"],
         [],
     )
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2))
+    second = ledger.reconcile({"funds"}, asof="2025-01-07", now=_now_for("2025-01-07")).funds
+    assert set(second.get("redemptions_confirmed", [])) == {automatic["id"], paused["id"]}
+    assert second.get("redemptions_credited", []) == []
+    view_day7 = ledger.valuation("2025-01-07", now=_now_for("2025-01-07")).to_dict()
+    assert set(view_day7["fund_redeem_pending"]) == {later["id"]}
+    assert view_day7["receivables"] == 60 and view_day7["cash"] == 900
+    assert view_day7["fund_positions"]["000051"]["qty"] == 20
+
+    # Next trading day: only `automatic` (default T+1 expected_cash_date) auto-credits to cash.
     third = ledger.reconcile({"funds"}, asof="2025-01-08", now=_now_for("2025-01-08")).funds
-    assert (third.get("redemptions_confirmed", []), third.get("redemptions_credited", [])) == ([], [])
+    assert third.get("redemptions_confirmed", []) == []
+    assert third.get("redemptions_credited", []) == [automatic["id"]]
     view = ledger.valuation("2025-01-08", now=_now_for("2025-01-08")).to_dict()
-    assert set(view["fund_redeem_pending"]) == {unknown["id"], legacy["id"], later["id"]}
-    assert view["receivables"] == 20 and view["cash"] == 900
-    assert view["fund_positions"]["000051"]["qty"] == 40
+    assert set(view["fund_redeem_pending"]) == {later["id"]}
+    assert set(view["fund_redeem_receivables"]) == {paused["id"], "legacy-redeem-order"}
+    assert view["receivables"] == 40 and view["cash"] == 920
+    assert view["fund_positions"]["000051"]["qty"] == 20
 
 
 def test_reopening_redemption_does_not_invalidate_later_cash_use(account, monkeypatch):

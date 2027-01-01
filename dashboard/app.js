@@ -23,6 +23,11 @@ import { createRecords } from './records.js';
 import { createCustodyDialogs } from './trading-accounts.js';
 
 const ACCOUNT_LOAD_FAILED = '账户数据读取失败，请检查服务器日志。';
+const updatedAt = value => {
+  const raw = quoteTime(value);
+  const clock = raw.match(/\d{2}:\d{2}/)?.[0];
+  return [isoDay(raw), clock].filter(Boolean).join(' ');
+};
 
 let data, selected = 0;
 let overviewRequest = 0, appliedOverviewRequest = 0;
@@ -144,7 +149,7 @@ async function loadOverview() {
     app.hidden = false;
     render();
     const accountFailed = data.accounts[0]?.error === ACCOUNT_LOAD_FAILED;
-    status.textContent = accountFailed ? '账户数据读取失败。' : `页面更新于 ${isoDay(quoteTime(data.generated_at))}`;
+    status.textContent = accountFailed ? '账户数据读取失败。' : `页面更新于 ${updatedAt(data.generated_at)}`;
     retry.hidden = !accountFailed;
     if (accountFailed) return;
     if (retrying) document.querySelector('#tabs [aria-selected="true"]').focus();
@@ -212,7 +217,7 @@ async function reloadAccount({deferWhileRefreshing=false} = {}) {
   appliedOverviewRequest = request;
   const previous = data.accounts[0]?.quote_refresh;
   data = result;
-  document.querySelector('#status').textContent=`页面更新于 ${quoteTime(data.generated_at)}`;
+  document.querySelector('#status').textContent=`页面更新于 ${updatedAt(data.generated_at)}`;
   const state = data.accounts[0]?.quote_refresh;
   const completed = (previous?.running && !state?.running) || (previous?.funds?.running && !state?.funds?.running);
   if (!deferWhileRefreshing || completed || !refreshInProgress(state)) {

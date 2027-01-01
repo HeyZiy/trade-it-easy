@@ -23,6 +23,15 @@ export function createAccountActions({
     if (!event.target.closest('.action-menu')) closeActionMenus();
   });
 
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const openMenu = document.querySelector('.action-menu-list:not([hidden])');
+    if (!openMenu) return;
+    const toggle = openMenu.previousElementSibling;
+    closeActionMenus();
+    toggle?.focus();
+  });
+
   function bindActionMenus() {
     for (const toggle of document.querySelectorAll('.action-menu-toggle')) {
       const list = toggle.nextElementSibling;

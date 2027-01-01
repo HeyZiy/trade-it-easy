@@ -36,6 +36,7 @@ from src.portfolio_ledger._reminders import (
     delete_reminder_in_state,
     effective_trade_day,
     mark_reminder_executed,
+    nth_trading_day_after,
     project_sell_date,
     save_reminder_in_state,
 )
@@ -506,6 +507,17 @@ def _subscription_order(events, event):
     return event
 
 
+def _default_expected_cash_date(nav_day: str, *, today: date, calendar: Any) -> str | None:
+    try:
+        valid_nav_day = validate_day(nav_day, today=today, allow_future=True)
+    except ValueError:
+        return None
+    parsed = date.fromisoformat(valid_nav_day)
+    if parsed.year == date.max.year:
+        return valid_nav_day
+    return nth_trading_day_after(parsed, 1, calendar).isoformat()
+
+
 def _subscription_nav_date(payload, today, calendar):
     if payload.get("nav_date"):
         nav_day = validate_day(payload["nav_date"], today=today, allow_future=True)
@@ -856,19 +868,21 @@ class PortfolioLedger:
                 state = _load_raw(self.path)
                 snap = replay_snapshot(state, today.isoformat(), config=cfg, catalog=self.adapters.catalog)
                 order = snap["fund_redeem_pending"].get(query.redemption_id) if isinstance(query.redemption_id, str) else None
-                if not order or "redemption_rate" not in order or "nav_date" not in order:
-                    raise ValidationError("缺少待到账赎回、费率或适用净值日")
-                code, day_str = order["code"], order["nav_date"]
+                if not order:
+                    raise ValidationError("待到账赎回不存在或已处理")
+                code, day_str = order["code"], order.get("nav_date") or order["date"]
+                rate = order.get("redemption_rate", 0.0)
             else:
                 code = fund_code(query.code)
                 day_str = validate_day(query.day or "", today=today)
+                rate = 0.0
             mark = self.adapters.fund_navs.latest_nav(code, day_str)
             if mark is None or mark[0] != day_str:
                 if order:
                     raise ExternalDataUnavailableError("赎回净值暂不可用，可按实际到账金额填写")
                 raise ExternalDataUnavailableError("该买入日的单位净值暂不可用，请确认日期或稍后重试")
             if order:
-                estimated, _ = redemption_proceeds(order["qty"], mark[1], order["redemption_rate"])
+                estimated, _ = redemption_proceeds(order["qty"], mark[1], rate)
                 return {"date": day_str, "nav": mark[1], "estimated_amount": estimated}
             return {"date": day_str, "nav": mark[1]}
 
@@ -1285,6 +1299,18 @@ class PortfolioLedger:
         candidate = payload
         if payload.get("side") == "fund_pending":
             candidate = {**payload, "nav_date": _subscription_nav_date(payload, today, self.adapters.calendar)}
+        elif payload.get("side") == "fund_redeem_pending":
+            nav_day = candidate.get("nav_date") or day
+            defaults: dict[str, Any] = {
+                "nav_date": nav_day,
+                "redemption_rate": 0.0 if candidate.get("redemption_rate") is None else candidate["redemption_rate"],
+                "auto_confirm": True,
+            }
+            if "expected_cash_date" not in candidate:
+                default_cash_date = _default_expected_cash_date(nav_day, today=today, calendar=self.adapters.calendar)
+                if default_cash_date:
+                    defaults["expected_cash_date"] = default_cash_date
+            candidate = {**candidate, **defaults}
         draft = EventDraft(
             candidate,
             view=view,
@@ -1477,10 +1503,17 @@ class PortfolioLedger:
                         result["confirmed"] = confirmed
 
         # 2. Advance Redemption Orders (confirm NAV + credit scheduled proceeds)
-        eligible = lambda order: order.get("auto_confirm") and "redemption_rate" in order and order["nav_date"] <= through
+        def redeem_nav_day(order: Mapping[str, Any]) -> str:
+            return order.get("nav_date") or order["date"]
+
         view = replay_snapshot(_load_raw(self.path), through, config=cfg, catalog=self.adapters.catalog)
         redeem_marks: dict[tuple[str, str], float] = {}
-        for code, nav_day in sorted({(row["code"], row["nav_date"]) for row in view["fund_redeem_pending"].values() if eligible(row)}):
+        due_keys = sorted({
+            (row["code"], nav_day)
+            for row in view["fund_redeem_pending"].values()
+            if (nav_day := redeem_nav_day(row)) <= through
+        })
+        for code, nav_day in due_keys:
             try:
                 mark = self.adapters.fund_navs.latest_nav(code, nav_day)
             except Exception:
@@ -1496,9 +1529,10 @@ class PortfolioLedger:
                     confirmed_redemptions: list[str] = []
                     credited_redemptions: list[str] = []
                     for order_id, row in view["fund_redeem_pending"].items():
-                        if not eligible(row) or (nav := redeem_marks.get((row["code"], row["nav_date"]))) is None:
+                        nav_day = redeem_nav_day(row)
+                        if nav_day > through or (nav := redeem_marks.get((row["code"], nav_day))) is None:
                             continue
-                        payload = {"side": "fund_redeem_confirm", "pending_id": order_id, "nav": nav, "nav_date": row["nav_date"]}
+                        payload = {"side": "fund_redeem_confirm", "pending_id": order_id, "nav": nav, "nav_date": nav_day}
                         try:
                             event = make_event(payload, str(uuid4()), through, view, today=today, config=cfg)
                         except ValueError as error:
@@ -1766,6 +1800,11 @@ class PortfolioLedger:
             confirm_date_for(date.fromisoformat(nav_date), lag, self.adapters.calendar).isoformat()
             if nav_date and len(draft.code) == 6 else None
         )
+        default_expected_cash_date = (
+            _default_expected_cash_date(payload.get("nav_date") or asof, today=today, calendar=self.adapters.calendar)
+            if side == "fund_redeem_pending"
+            else None
+        )
         # Fund net share estimation & fee summary
         account_fee = cfg.get("fund_subscription_fee") if side in {"fund_pending", "fund_buy"} and not old_event else None
         default_fee = (
@@ -1862,6 +1901,7 @@ class PortfolioLedger:
                 "nav_date": nav_date,
                 "confirm_lag": lag,
                 "estimated_confirm_date": expected_confirmation,
+                "expected_cash_date": default_expected_cash_date,
                 "estimated_qty": estimated_qty,
                 "account_fee": account_fee,
                 "default_fee": default_fee,

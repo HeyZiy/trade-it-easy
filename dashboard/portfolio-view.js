@@ -84,7 +84,7 @@ export function createPortfolioView({
       `<div><dt>${esc(name)}</dt><dd>${money(account.cash_by_strategy[id])}</dd></div>`).join('');
     return `<section class="reconciliation" aria-label="账户摘要">
       <div class="reconciliation-top">
-        <div><span>总资产 / 元</span><strong>${finite(account.equity) ? money(account.equity) : '待估值'}</strong><small>${esc(valuationLabel(account.valuation))}</small>${pendingNote(account.pending_fund_value)}</div>
+        <div class="hero-metric"><span>总资产 / 元</span><strong>${finite(account.equity) ? money(account.equity) : '待估值'}</strong><small>${esc(valuationLabel(account.valuation))}</small>${pendingNote(account.pending_fund_value)}</div>
         <div><span>累计盈亏 / 元</span><b class="${account.pnl > 0 ? 'is-gain' : account.pnl < 0 ? 'is-loss' : ''}">${pnl}</b></div>
         <div><span>累计收益率</span><b>${percent(latest?.nav)}</b>${latest ? `<small>收盘 · ${esc(latest.date)}</small>` : ''}</div>
         <div><span>账面现金 / 元</span><button type="button" id="account-cash-toggle" aria-label="查看各策略现金明细" aria-controls="account-cash-detail" aria-expanded="false"><b>${money(account.cash)}</b></button></div>
@@ -442,18 +442,19 @@ export function createPortfolioView({
       const name = `<button type="button" class="allocation-strategy-link" data-strategy-tab="${esc(row.id)}">${esc(row.name)}</button>`;
       const pending = account.strategy_pending_fund_value?.[row.id] || 0;
       const positions = finite(row.invested) ? `${money(row.invested - pending)} 元` : '待估值';
+      const direction = !finite(gap) || gap === 0 ? '' : gap > 0 ? 'over' : 'under';
       return `<div class="allocation-row">
         <div class="allocation-row-top">${name}<b>${finite(row.assets) ? `${money(row.assets)} 元` : '待估值'}</b></div>
         <div class="allocation-row-labels"><span>实际 ${actual === null ? (finite(account.equity) ? '—' : '待估值') : `${actual.toFixed(1)}%`}</span><span>${target === null ? '目标未设置' : `${row.holding_only ? '预算余量' : '目标'} ${target.toFixed(1)}%`}</span></div>
         <div class="allocation-track" aria-hidden="true">${actual === null ? '' : `<div class="allocation-fill allocation-${esc(row.id)}" style="width:${Math.max(0, Math.min(100, actual))}%"></div>`}${target === null ? '' : `<i class="allocation-target" style="left:${target}%"></i>`}</div>
-        <div class="allocation-row-foot"><span>持仓 ${positions} · 现金 ${money(row.cash)} 元${pending ? ` · ${includedPending(pending)}` : ''}${row.receivables ? ` · 赎回在途 ${money(row.receivables)} 元` : ''}</span><strong class="${emphasized ? 'allocation-gap' : ''}">${deviation}</strong></div>
+        <div class="allocation-row-foot"><span>持仓 ${positions} · 现金 ${money(row.cash)} 元${pending ? ` · ${includedPending(pending)}` : ''}${row.receivables ? ` · 赎回在途 ${money(row.receivables)} 元` : ''}</span><strong class="${emphasized ? `allocation-gap is-${direction}` : gap === 0 ? 'allocation-balanced' : ''}">${deviation}</strong></div>
       </div>`;
     };
-    const layer = (title, groupRows) => `<div class="allocation-layer"><div class="allocation-layer-head"><h3>${title}</h3></div>${groupRows.map(bar).join('')}</div>`;
+    const layer = (title, groupRows, tone) => `<div class="allocation-layer allocation-layer-${tone}"><div class="allocation-layer-head"><i class="layer-dot" aria-hidden="true"></i><h3>${title}</h3></div>${groupRows.map(bar).join('')}</div>`;
     const allocation = rows.filter(row => isAllocation(row));
     const satellites = rows.filter(row => !row.holding_only && !isAllocation(row));
-    const bars = [layer('配置层', allocation),
-      satellites.length ? layer('量化卫星', satellites) : '',
+    const bars = [layer('配置层', allocation, 'core'),
+      satellites.length ? layer('量化卫星', satellites, 'satellite') : '',
       rows.filter(row=>row.holding_only).map(bar).join('')].join('');
     return `<section class="section strategy-panel" aria-labelledby="strategy-allocation-title">
       <div class="section-heading"><h2 id="strategy-allocation-title">策略配比</h2>

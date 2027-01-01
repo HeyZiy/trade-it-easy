@@ -34,7 +34,7 @@ USAGE = (
     "buy r 510300 100 4.200　登记已成交的场内买入\n"
     "sell r 510300 100 4.200　登记已成交的场内卖出\n"
     "buy c 110020 2500 [+1|2026-12-24]　登记场外基金申购金额（日期可选）\n"
-    "sell c 110020 434.98 [0.5%] [+1|2026-12-24]　登记场外基金赎回份额（填费率自动确认）\n"
+    "sell c 110020 434.98 [0.5%] [+1|2026-12-24]　登记场外基金赎回份额（默认费率 0%，自动确认并在预计到账日结转）\n"
     "粘贴券商成交回报全文，末尾补策略简称（如 …流水尾号768327 c）　只记「委托已经成交」的回报\n"
     "run q　启动质量动量，run r 启动跨资产动量\n"
     "status　查看策略任务状态\n"
@@ -185,10 +185,9 @@ def _record(path, request_id, fields, day, account):
         ).isoformat()
     payload = dict(fields, date=day)
     if fields["side"] == "fund_redeem_pending":
-        nav_date = fields.get("nav_date", day)
-        payload["nav_date"] = nav_date
-        if "redemption_rate" in fields:
-            payload.update(auto_confirm=True, expected_cash_date=nav_date)
+        payload.setdefault("nav_date", day)
+        payload.setdefault("redemption_rate", 0.0)
+        payload["auto_confirm"] = True
     if account:
         channel = "fund" if fields["side"].startswith("fund_") else "listed"
         payload["trading_account"] = snap.resolve_custody_account(account[0], channel=channel)
@@ -208,10 +207,12 @@ def _receipt(trade):
                 f"场外申购 {trade['code']} {trade['amount']:,.2f} 元 · 净值日 {trade['nav_date']}\n"
                 "份额待公布净值后自动确认")
     if trade["side"] == "fund_redeem_pending":
+        rate = trade.get("redemption_rate", 0.0)
+        expected = trade.get("expected_cash_date")
         note = (
-            f"费率 {trade['redemption_rate']:g}%，待公布净值后自动确认入账"
-            if "redemption_rate" in trade
-            else "待到账后在看板补记实收"
+            f"费率 {rate:g}%，待净值确认转在途，预计 {expected} 到账"
+            if expected
+            else f"费率 {rate:g}%，待净值确认转在途"
         )
         return (f"已记账　{trade['date']}　{owner}\n"
                 f"场外赎回 {trade['code']} {trade['qty']:g} 份 · 净值日 {trade['nav_date']}\n"

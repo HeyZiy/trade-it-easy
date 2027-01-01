@@ -190,12 +190,11 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
         if side == "fund_redeem_void":
             return {**order, reference: pending_id}
         if side == "fund_redeem_reschedule":
-            if not redemption.get("auto_confirm"):
-                raise ValueError("该赎回没有自动到账安排")
             expected = payload.get("expected_cash_date")
+            anchor_day = redemption.get("nav_date") or redemption["date"]
             if expected is not None:
                 expected = validate_day(expected, today=today, allow_future=True)
-                if expected < max(day, redemption["nav_date"]):
+                if expected < max(day, anchor_day):
                     raise ValueError("新的预计到账日不能早于赎回净值日或记账日")
             return {
                 "code": order["code"],
@@ -205,19 +204,21 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
                 "expected_cash_date": expected,
             }
         if side == "fund_redeem_confirm":
-            if not redemption.get("auto_confirm") or "redemption_rate" not in redemption or redemption["nav_date"] > day:
-                raise ValueError("赎回尚不满足自动确认条件")
+            order_nav_date = redemption.get("nav_date") or redemption["date"]
+            if order_nav_date > day:
+                raise ValueError("赎回尚不满足确认日期")
             nav = money(payload.get("nav"))
-            if nav > 1e8 or round(nav, 8) != nav or payload.get("nav_date") != redemption["nav_date"]:
+            if nav > 1e8 or round(nav, 8) != nav or payload.get("nav_date") != order_nav_date:
                 raise ValueError("须使用赎回适用日公布的单位净值")
-            amount, fee = redemption_proceeds(order["qty"], nav, redemption["redemption_rate"])
+            rate = redemption.get("redemption_rate", 0.0)
+            amount, fee = redemption_proceeds(order["qty"], nav, rate)
             if not positive(amount):
                 raise ValueError("计算的赎回净回款不足一分")
             return {
                 **order,
                 reference: pending_id,
                 "nav": nav,
-                "nav_date": redemption["nav_date"],
+                "nav_date": order_nav_date,
                 "amount": amount,
                 "fee": fee,
             }
@@ -226,26 +227,26 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
         qty = payload.get("qty")
         if not positive(qty) or qty > 1e9 or round(qty, 6) != qty:
             raise ValueError("申请份额须为正数，最多六位小数")
-        terms: dict[str, Any] = {}
         rate = payload.get("redemption_rate")
-        if rate is not None:
-            if type(rate) not in (int, float) or not 0 <= rate < 100:
-                raise ValueError("赎回费率须在 0%（含）至 100%（不含）之间")
-            terms["redemption_rate"] = rate
+        if rate is None:
+            rate = 0.0
+        elif type(rate) not in (int, float) or not 0 <= rate < 100:
+            raise ValueError("赎回费率须在 0%（含）至 100%（不含）之间")
         auto_confirm = payload.get("auto_confirm")
         if auto_confirm is not None and type(auto_confirm) is not bool:
             raise ValueError("赎回自动确认设置无效")
-        if auto_confirm or payload.get("nav_date") is not None:
-            nav_date = validate_day(payload.get("nav_date", day), today=today, allow_future=True)
-            if nav_date < day:
-                raise ValueError("赎回净值日不能早于申请日")
-            terms["nav_date"] = nav_date
-        if auto_confirm:
-            terms["auto_confirm"] = True
+        nav_date = validate_day(payload.get("nav_date") or day, today=today, allow_future=True)
+        if nav_date < day:
+            raise ValueError("赎回净值日不能早于申请日")
+        terms: dict[str, Any] = {
+            "redemption_rate": float(rate),
+            "nav_date": nav_date,
+            "auto_confirm": True,
+        }
         if payload.get("expected_cash_date") is not None:
             expected = validate_day(payload["expected_cash_date"], today=today, allow_future=True)
-            if not auto_confirm or expected < terms["nav_date"]:
-                raise ValueError("预计到账日不能早于赎回净值日，并须启用自动确认")
+            if expected < nav_date:
+                raise ValueError("预计到账日不能早于赎回净值日")
             terms["expected_cash_date"] = expected
         return {"code": fund_code(payload.get("code")), "qty": qty, "strategy": fund_strategy(payload), **terms}
     if side == "fund_void":
@@ -612,6 +613,7 @@ class _Replay:
 
     def __init__(self, state: dict[str, Any], *, config: dict[str, Any] | None = None, catalog: Catalog) -> None:
         self._catalog = catalog
+        self._security_names: dict[str, str] = {}
         self.custody = CustodyBalances()
         self.lots = _FundLots()
         self.trading_accounts = (config or {}).get("trading_accounts")
@@ -634,6 +636,13 @@ class _Replay:
         self.day_closes: dict[str, float] = {}
         self.records = iter(sorted(state["records"], key=lambda row: row["date"]))
         self.record = next(self.records, None)
+
+    def _security_name(self, code: str) -> str:
+        name = self._security_names.get(code)
+        if name is None:
+            name = self._catalog.security_name(code)
+            self._security_names[code] = name
+        return name
 
     def _advance(self, day: str) -> None:
         if day == self.day:
@@ -799,6 +808,9 @@ class _Replay:
             self._apply_fund_shares(event, strategy)
             self.fund_redeem_receivables[order["id"]] = {
                 **order,
+                "nav_date": event["nav_date"],
+                "redemption_rate": order.get("redemption_rate", 0.0),
+                "auto_confirm": True,
                 "confirmed_date": event["date"],
                 "amount": event["amount"],
                 "fee": event["fee"],
@@ -887,7 +899,7 @@ class _Replay:
             self.net_capital[strategy] += transfer_value
         else:
             code, qty, price = event["code"], event["qty"], event["price"]
-            name = self._catalog.security_name(code)
+            name = self._security_name(code)
             row = self.held.setdefault(
                 (strategy, code),
                 {"code": code, "name": name, "strategy": strategy, "count": 0, "avail_count": 0},
@@ -910,6 +922,34 @@ class _Replay:
                 self.cash_by_strategy[strategy] += amount
                 self.net_capital[strategy] -= amount
         self.custody.apply(event, self.cash - cash_before)
+
+    def validation_view(self, day: str, side: str | None) -> dict[str, Any]:
+        """Lightweight view for constraint checks during replay; skips NAV/PnL valuation when unused."""
+        if side in {"deposit", "withdraw", "assign"}:
+            return self.view(day)
+        self._advance(day)
+        strategy_positions: list[dict[str, Any]] = []
+        if side == "sell":
+            strategy_positions = [
+                {"code": code, "strategy": strategy, "count": row["count"]}
+                for (strategy, code), row in self.held.items()
+                if row["count"] > 0
+            ]
+        strategy_funds: dict[str, dict[str, dict[str, Any]]] = {}
+        if side == "fund_redeem":
+            for (strategy, code), qty in self.fund_shares.items():
+                if qty > 0:
+                    strategy_funds.setdefault(strategy, {})[code] = {"qty": float(qty)}
+        return {
+            **self.custody.view(),
+            "strategy_positions": strategy_positions,
+            "strategy_fund_positions": strategy_funds,
+            "fund_pending": self.fund_pending,
+            "fund_redeem_pending": self.fund_redeem_pending,
+            "fund_redeem_receivables": self.fund_redeem_receivables,
+            "cash": round(self.cash, 2),
+            "cash_by_strategy": {key: round(value, 2) or 0.0 for key, value in self.cash_by_strategy.items()},
+        }
 
     def view(self, day: str, prices: dict[str, float] | None = None) -> dict[str, Any]:
         self._advance(day)
@@ -1191,7 +1231,7 @@ def _replay_correction(
                 candidate,
                 stored["id"],
                 event_day,
-                replay.view(event_day),
+                replay.validation_view(event_day, candidate.get("side")),
                 today=today,
                 config=replay_config,
                 allow_book_value=stored.get("transfer_basis") == "book",

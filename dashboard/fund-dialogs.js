@@ -58,12 +58,15 @@ export function createFundDialogs({
     if (!orders.length && !receipt) return '';
     const rows = orders.map(order => {
       const confirmed = !!order.confirmed_date;
-      const status = confirmed ? `在途 · ${money(order.amount)} 元`
-        : order.auto_confirm && order.redemption_rate != null ? '待净值确认' : '待补记实收';
-      const details = confirmed ? (order.expected_cash_date ? `预计 ${order.expected_cash_date}，到日结转` : '未设预计到账日')
-        : [order.nav_date && `净值日 ${order.nav_date}`, order.auto_confirm && order.redemption_rate != null && `费率 ${order.redemption_rate}%`].filter(Boolean).join(' · ');
+      const rate = order.redemption_rate ?? 0;
+      const navDay = order.nav_date || order.date;
+      const status = confirmed ? `在途 · ${money(order.amount)} 元` : '待净值确认';
+      const arrival = order.expected_cash_date ? `预计 ${order.expected_cash_date} 到账` : '未设预计到账日';
+      const details = confirmed
+        ? `${arrival} · 费率 ${rate}%`
+        : `净值日 ${navDay} · 费率 ${rate}% · ${arrival}`;
       const button = (action, label, extra = '') => `<button type="button" class="text-button${extra}" data-redeem-${action}="${esc(order.id)}">${label}</button>`;
-      return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${confirmed && order.auto_confirm ? button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日') : ''}${button('receipt', '补记实收')}${!confirmed ? button('void', '撤销登记', ' fund-void-action') : ''}</div></td></tr>`;
+      return `<tr><td>${esc(fundDisplayName(order.code) || order.code)}<small>${esc([order.code, strategyName(order.strategy), account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · '))}</small><small class="pending-fund-mobile">${esc(order.date)} · ${fundShares(order.qty)} 份</small></td><td class="num">${esc(order.date)}</td><td class="num">${fundShares(order.qty)}</td><td>${esc(status)}${details ? `<small>${esc(details)}</small>` : ''}<div class="pending-fund-actions">${button('schedule', order.expected_cash_date ? '调整到账日' : '设置到账日')}${button('receipt', '登记实收')}${!confirmed ? button('void', '撤销登记', ' fund-void-action') : ''}</div></td></tr>`;
     }).join('');
     return `<section id="fund-redemptions" class="section"><div class="section-heading"><h2>赎回进度</h2></div>${receipt}${rows ? `<div class="table-wrap"><table class="pending-fund-table"><thead><tr><th scope="col">基金</th><th scope="col" class="num">申请日</th><th scope="col" class="num">赎回份额</th><th scope="col">状态 / 操作</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</section>`;
   }
@@ -96,21 +99,12 @@ export function createFundDialogs({
     document.querySelector('#fund-void-impact').textContent = impact;
     error.hidden = true;
     save.textContent = `确认${action}`;
-    save.disabled = deleting;
+    save.disabled = false;
     cancel.textContent = '取消';
     cancel.disabled = false;
 
     const session = createDialogSession(dialog);
     const payload = {request_id: session.requestId, revision: account.revision};
-    if (deleting) {
-      accountRequest(API.etf.eventPreviewDeleteSubscription, {revision: account.revision, event_id: order.id}).then(() => {
-        if (session.isCurrent()) save.disabled = false;
-      }).catch(failure => {
-        if (!session.isCurrent()) return;
-        error.textContent = failure.message;
-        error.hidden = false;
-      });
-    }
     if (deleting) payload.event_id = order.id;
     else Object.assign(payload, {side, voided_pending_id: order.id, date: shanghaiToday()});
     cancel.onclick = () => session.close();
@@ -124,7 +118,7 @@ export function createFundDialogs({
       try {
         if (!session.saved) {
           await accountRequest(deleting ? API.etf.eventDeleteSubscription : API.etf.event, payload);
-          session.session.saved = true;
+          session.saved = true;
           if (!deleting) {
             fundVoidReceipt = {view: view.id, side, message: `${product} · ${type}已撤销。已释放 ${amount}。`};
           }
@@ -167,8 +161,9 @@ export function createFundDialogs({
     const identity = [fundDisplayName(order.code) || order.code, order.code, strategyName(order.strategy),
       account.trading_accounts && custodyName(account, order.trading_account)].filter(Boolean).join(' · ');
     document.querySelector('#redemption-schedule-help').textContent = `${identity}。${credited
-      ? `将 ${money(credited.amount)} 元从现金退回在途，不改赎回份额。` : '有净回款后，按预计到账日自动结转。'}留空暂停自动结转。`;
-    input.min = order.nav_date > today ? order.nav_date : today;
+      ? `将 ${money(credited.amount)} 元从现金退回在途，不改赎回份额。` : '确认净值后转入在途，到预计到账日自动结转成可用现金。'}留空暂停自动结转。`;
+    const anchorDay = order.nav_date || order.date;
+    input.min = anchorDay > today ? anchorDay : today;
     input.value = !credited && order.expected_cash_date >= input.min ? order.expected_cash_date : '';
     input.disabled = false;
     input.setCustomValidity('');
@@ -241,7 +236,7 @@ export function createFundDialogs({
     ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt,
     openSellReminder: (...args) => openSellReminder(...args),
   });
-  openSellReminder = createSellReminderDialog({fundDisplayName, reloadAccount, openFundTrade});
+  openSellReminder = createSellReminderDialog({ownerViews, strategyOptions, fundDisplayName, reloadAccount, openFundTrade});
   const openDcaPlans = createDcaPlansDialog({
     currentAccount, ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, openFundTrade, openFundOrders,
   });

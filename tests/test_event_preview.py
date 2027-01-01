@@ -153,6 +153,7 @@ def test_fund_preview_computes_exact_decimal_qty_and_reserved_redemption_shares(
     )
     assert redeem_preview["holding"]["held"] == 100.0
     assert redeem_preview["holding"]["available"] == 65.0
+    assert redeem_preview["fund"]["expected_cash_date"]
     assert redeem_preview["valid"] is False
     assert "可用份额" in redeem_preview["validation_error"]
 

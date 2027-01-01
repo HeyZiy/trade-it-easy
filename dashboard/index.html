@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="masthead"><div class="masthead-inner">
-    <h1>交易工作台</h1>
+    <a class="brand" href="/"><img class="brand-mark" src="/favicon.svg" alt="" width="24" height="24"><h1>交易工作台</h1></a>
     <div class="masthead-actions"><a id="account-settings" class="header-link" href="/settings" hidden>账户设置</a><a class="header-link" href="/research/timing">ETF 择时研究 →</a></div>
   </div></header>
   <main>
@@ -114,7 +114,7 @@
             <label id="fund-qty-field"><span id="fund-qty-label">份额</span><input name="qty" type="number" min="0.000001" max="1000000000" step="0.000001" required></label>
             <label id="fund-fee-kind-field">申购费<select name="fee_kind"><option value="">选择费型</option><option value="none">免申购费</option><option value="rate">按比例</option><option value="fixed">固定金额</option></select></label>
             <label id="fund-fee-field" hidden><span id="fund-fee-label">实际费率 / %</span><input name="fee" type="number" min="0" step="any"></label>
-            <label hidden>赎回费率 / %<input name="redemption_rate" type="number" min="0" max="99.999999" step="0.000001" placeholder="免手续费填 0" disabled></label>
+            <label hidden>赎回费率 / %<input name="redemption_rate" type="number" min="0" max="99.999999" step="0.000001" placeholder="默认 0" disabled></label>
           </div>
           <div id="fund-redeem-quick" class="sell-day-chips" hidden>
             <button type="button" class="text-button" data-redeem-ratio="1">全部可赎</button>
@@ -124,8 +124,11 @@
           </div>
           <p id="fund-redeem-fee-warn" class="warning" hidden></p>
           <details id="fund-redemption-tools" hidden>
-            <summary id="fund-redemption-nav-summary">赎回净值日</summary>
-            <label>赎回适用净值日<input name="redemption_nav_date" type="date" disabled></label>
+            <summary id="fund-redemption-nav-summary">赎回净值日与到账日</summary>
+            <div class="entry-grid">
+              <label>赎回适用净值日<input name="redemption_nav_date" type="date" disabled></label>
+              <label>预计到账日<input name="expected_cash_date" type="date" disabled></label>
+            </div>
           </details>
           <details id="fund-buy-tools">
             <summary id="fund-buy-tools-label">高级选项</summary>

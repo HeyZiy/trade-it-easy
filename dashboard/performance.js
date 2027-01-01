@@ -100,6 +100,22 @@ function drawChart(account) {
     });
     return path;
   }
+  function areaFor(key) {
+    let area = '', seg = [];
+    const flush = () => {
+      if (seg.length < 2) { seg = []; return; }
+      const firstX = seg[0][0].toFixed(2), lastX = seg.at(-1)[0].toFixed(2);
+      area += `M${firstX},${bottom.toFixed(2)} ` + seg.map(([px, py]) => `L${px.toFixed(2)},${py.toFixed(2)}`).join(' ') + ` L${lastX},${bottom.toFixed(2)} Z `;
+      seg = [];
+    };
+    points.forEach((row,index) => {
+      const v = value(row,key);
+      if (v === null) { flush(); return; }
+      seg.push([x(index), y(v)]);
+    });
+    flush();
+    return area;
+  }
   let grid = '';
   for (let i=0;i<5;i++) {
     const v = min+(max-min)*i/4;
@@ -107,7 +123,7 @@ function drawChart(account) {
   }
   const ticks = [...new Set([0,Math.floor((points.length-1)/2),points.length-1])];
   const labels = ticks.map(index => `<text class="chart-axis" x="${x(index)}" y="${height-6}" text-anchor="${index===0 && points.length>1 ? 'start' : index===points.length-1 && points.length>1 ? 'end' : 'middle'}">${esc(points[index].date.slice(5))}</text>`).join('');
-  stage.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${returnLabel}与同期基准对比曲线"><title>${returnLabel}与同期基准</title>${grid}<line class="chart-zero" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/><path class="chart-benchmark" d="${pathFor('benchmark_nav')}"/><path class="chart-account" d="${pathFor('nav')}"/>${labels}<g id="chart-marker"></g></svg>`;
+  stage.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${returnLabel}与同期基准对比曲线"><title>${returnLabel}与同期基准</title><defs><linearGradient id="chart-area-grad" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#246652" stop-opacity="0.13"/><stop offset="100%" stop-color="#246652" stop-opacity="0.01"/></linearGradient></defs>${grid}<line class="chart-zero" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/><path class="chart-area" d="${areaFor('nav')}"/><path class="chart-benchmark" d="${pathFor('benchmark_nav')}"/><path class="chart-account" d="${pathFor('nav')}"/>${labels}<g id="chart-marker"></g></svg>`;
   const svg = stage.querySelector('svg');
   slider.hidden = points.length < 2;
   slider.min = 0; slider.max = points.length-1; slider.step = 1;

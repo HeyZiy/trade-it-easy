@@ -1,6 +1,6 @@
 import { esc, finite, accountRequest } from './ui-core.js';
 import { API } from './endpoints.js';
-import { money, acceptsFunds, fundShares, shanghaiToday } from './dashboard-format.js';
+import { money, acceptsFunds, fundShares, shanghaiToday, SIDES } from './dashboard-format.js';
 import { custodyName, renderCustodySelect } from './trading-accounts.js';
 import { createDialogSession, fillFundName } from './draft-dialog.js';
 
@@ -29,6 +29,7 @@ export function createFundTradeDialog({
     const options = document.querySelector('#fund-buy-tools');
     const redemptionOptions = document.querySelector('#fund-redemption-tools');
     const redemptionNav = field('redemption_nav_date');
+    const redemptionCashDate = field('expected_cash_date');
     const summary = document.querySelector('#fund-quick-summary');
     const redeemSummary = document.querySelector('#fund-redeem-summary');
     const redeemAvail = document.querySelector('#fund-redeem-avail');
@@ -39,7 +40,7 @@ export function createFundTradeDialog({
     const fundName = document.querySelector('#fund-name');
     const fetchNav = document.querySelector('#fund-fetch-nav');
     const recalcQty = document.querySelector('#fund-recalc-qty');
-    let manualQty = !!edit, fetchedNavKey, feeCode, manualRedemptionNav = false, lastPreview = null;
+    let manualQty = !!edit, fetchedNavKey, feeCode, manualRedemptionNav = false, manualCashDate = false, lastPreview = null;
     const nameState = {};
     const today = shanghaiToday();
     const session = createDialogSession(dialog);
@@ -64,13 +65,13 @@ export function createFundTradeDialog({
     fields.disabled = false;
     save.disabled = false;
     fetchNav.disabled = false;
-    const saveLabel = installment ? '确认补记' : edit ? '保存修改' : receipt ? '补记实收' : registerRedemption ? '保存赎回' : '保存记账';
+    const saveLabel = installment ? '确认补记' : edit ? '保存修改' : receipt ? '登记实收' : registerRedemption ? '保存赎回' : '保存记账';
     save.textContent = saveLabel;
     error.hidden = true;
     const installmentTitle = installment?.row.restoration_terms ? '重新补记定投' : '手动补记定投';
     document.querySelector('#fund-title').textContent = installment ? installmentTitle : edit?.receipt_only ? '更正赎回实收'
       : historical ? (edit ? '修改已有持仓' : '登记已有持仓')
-      : confirming ? '修改已确认申购' : edit ? `修改${SIDES[side]}` : receipt ? '补记赎回实收' : SIDES[side];
+      : confirming ? '修改已确认申购' : edit ? `修改${SIDES[side]}` : receipt ? '登记赎回实收' : SIDES[side];
     document.querySelector('#fund-help').textContent = installment
       ? (installment.row.possible_manual ? '账本已有同日同额的手动申购。请核对基金 App，确认这笔扣款尚未登记后再补记。' : '请先核对基金 App 的实际扣款。扣款计入在途资金，之后按公布净值确认份额。')
       : historical ? '纳入账户当天扣减现金并计入份额。原始买入日用于计算持有期。'
@@ -78,13 +79,15 @@ export function createFundTradeDialog({
       : confirming ? `份额已于 ${edit.date} 入账。修改申购日期会移动扣款流水，确认份额默认保留。` : reminder
       ? `由预约卖出转入赎回（买入 ${reminder.buy_date} · 目标满 ${reminder.target_days} 天）；保存后将自动完结该预约提醒。`
       : registerRedemption
-      ? '填了赎回费率后，查到净值日公布净值即自动扣份额并入账成可用现金；费率未知可留空，事后补记实收。'
+      ? '默认按 0% 赎回费率自动确认；查到净值日公布净值即扣份额转入在途，到预计到账日自动结转成可用现金。有差异可改费率或事后更正实收。'
       : confirmedRedemption ? `按净值算得 ${money(linkedRedemption.amount)} 元。请填平台实际到账金额及日期；不会重复扣份额。`
       : '请按平台实际到账金额记账。';
     redemptionOptions.hidden = !registerRedemption;
     redemptionOptions.open = false;
     redemptionNav.disabled = !registerRedemption;
     redemptionNav.oninvalid = () => { redemptionOptions.open = true; };
+    redemptionCashDate.disabled = !registerRedemption;
+    redemptionCashDate.oninvalid = () => { redemptionOptions.open = true; };
     field('redemption_rate').parentElement.hidden = !registerRedemption;
     field('redemption_rate').disabled = !registerRedemption;
     document.querySelector('#fund-amount-label').textContent = historical ? '纳入金额 / 元' : buy ? '实际扣款 / 元' : '实际到账 / 元';
@@ -125,8 +128,8 @@ export function createFundTradeDialog({
     field('amount').value = edit?.amount ?? installment?.row.amount ?? '';
     field('qty').readOnly = !!linkedRedemption;
     field('qty').value = (linkedRedemption || edit)?.qty ?? (reminder && finite(reminder.planned_qty) ? reminder.planned_qty : '');
-    if (registerRedemption && reminder && finite(reminder.target_fee_rate)) {
-      field('redemption_rate').value = reminder.target_fee_rate;
+    if (registerRedemption) {
+      field('redemption_rate').value = reminder && finite(reminder.target_fee_rate) ? reminder.target_fee_rate : '0';
     }
     field('date').min = account.min_date || (buy ? account.start_date || account.trades.at(-1)?.date : account.trades[0]?.date || receipt?.date) || '';
     field('date').max = account.max_date || today;
@@ -152,6 +155,9 @@ export function createFundTradeDialog({
       if (kind && field('fee').value !== '' && finite(value) && value >= 0) return {kind, value};
       return null;
     }
+
+    const redemptionRate = () => field('redemption_rate').value === '' ? 0 : Number(field('redemption_rate').value);
+    const redemptionNavDay = () => redemptionNav.value || field('date').value;
 
     function buildDraftPayload() {
       const effectiveSide = registerRedemption ? 'fund_redeem_pending' : pending ? 'fund_pending' : side;
@@ -181,12 +187,10 @@ export function createFundTradeDialog({
         payload._receipt_mode = true;
       }
       if (registerRedemption) {
-        payload.nav_date = redemptionNav.value;
-        if (field('redemption_rate').value !== '') {
-          payload.auto_confirm = true;
-          payload.redemption_rate = Number(field('redemption_rate').value);
-          payload.expected_cash_date = redemptionNav.value || field('date').value;
-        }
+        payload.nav_date = redemptionNavDay();
+        payload.auto_confirm = true;
+        payload.redemption_rate = redemptionRate();
+        if (manualCashDate) payload.expected_cash_date = redemptionCashDate.value || null;
       } else if (pending) {
         if (manualNavDay) payload.nav_date = navDay.value;
         if (!accountFee) payload.subscription_fee = draftFeeObject();
@@ -208,7 +212,11 @@ export function createFundTradeDialog({
       if (registerRedemption) {
         redemptionNav.min = field('date').value;
         if (!manualRedemptionNav) redemptionNav.value = field('date').value;
-        document.querySelector('#fund-redemption-nav-summary').textContent = `赎回净值日 · ${redemptionNav.value || '随申请日'}（可改）`;
+        redemptionCashDate.min = redemptionNavDay();
+        let arrivalLabel = '预计下个交易日到账';
+        if (redemptionCashDate.value) arrivalLabel = `预计 ${redemptionCashDate.value} 到账`;
+        else if (manualCashDate) arrivalLabel = '暂不自动结转';
+        document.querySelector('#fund-redemption-nav-summary').textContent = `净值日 ${redemptionNav.value || '随申请日'} · ${arrivalLabel}（可改）`;
       }
       const kind = field('fee_kind').value;
       const usesFee = pending && !accountFee && (kind === 'rate' || kind === 'fixed');
@@ -257,9 +265,13 @@ export function createFundTradeDialog({
       if (location?.id) preview.textContent += ' · 账户现金 ' + money(location.cash) + ' 元';
 
       if (registerRedemption) {
+        if (!manualCashDate && data.fund?.expected_cash_date) {
+          redemptionCashDate.value = data.fund.expected_cash_date;
+          syncFormChrome();
+        }
         const navPrice = account.fund_positions?.[currentCode]?.nav;
         const qtyNum = Number(field('qty').value);
-        const rateNum = field('redemption_rate').value === '' ? null : Number(field('redemption_rate').value);
+        const rateNum = redemptionRate();
         if (finite(qtyNum) && qtyNum > 0 && finite(navPrice) && navPrice > 0) {
           const gross = qtyNum * navPrice;
           preview.textContent += ` · 估值约 ${money(gross)} 元`;
@@ -393,7 +405,15 @@ export function createFundTradeDialog({
       }
       if (event?.target === field('fee_kind') || event?.target === field('fee')) feeCode = field('code').value;
       if (event?.target === field('qty')) manualQty = !!field('qty').value;
-      if (event?.target === redemptionNav) manualRedemptionNav = !!redemptionNav.value && redemptionNav.value !== field('date').value;
+      if (event?.target === redemptionNav) {
+        manualRedemptionNav = !!redemptionNav.value && redemptionNav.value !== field('date').value;
+      }
+      if (event?.target === redemptionCashDate) {
+        manualCashDate = true;
+      } else if (event?.target === redemptionNav || (event?.target === field('date') && registerRedemption)) {
+        manualCashDate = false;
+        redemptionCashDate.value = '';
+      }
       if (event?.target === field('date') && (pending || confirming) && !installment) {
         manualNavDay = false;
         navDay.value = '';
@@ -412,14 +432,15 @@ export function createFundTradeDialog({
     syncFormChrome();
     requestPreview(true);
 
-    if (!receipt?.auto_confirm && receipt?.nav_date && receipt.redemption_rate != null) {
+    if (receipt && !confirmedRedemption && (receipt.nav_date || receipt.date)) {
       const help = document.querySelector('#fund-help');
       const active = () => session.isActive();
       const quoteRequestId = session.requestId;
+      const rate = receipt.redemption_rate ?? 0;
       help.textContent = '正在查询赎回净值；也可直接填写平台实际到账金额。';
       void accountRequest(API.etf.fundNav, {redemption_id: receipt.id}).then(result => {
         if (!active()) return;
-        help.textContent = `净值日 ${result.date} · 赎回费率 ${receipt.redemption_rate}% · 预计回款 ${money(result.estimated_amount)} 元。请按平台实收核对，可修改。`;
+        help.textContent = `净值日 ${result.date} · 赎回费率 ${rate}% · 预计回款 ${money(result.estimated_amount)} 元。请按平台实收核对，可修改。`;
         if (session.requestId === quoteRequestId && !field('amount').value && result.estimated_amount > 0) {
           field('amount').value = result.estimated_amount.toFixed(2);
           form.oninput();
@@ -491,10 +512,10 @@ export function createFundTradeDialog({
             payload.side = 'fund_redeem_pending';
             payload.auto_confirm = true;
             delete payload.amount;
-            payload.nav_date = redemptionNav.value;
-            if (field('redemption_rate').value !== '') {
-              payload.redemption_rate = Number(field('redemption_rate').value);
-              payload.expected_cash_date = redemptionNav.value || field('date').value;
+            payload.nav_date = redemptionNavDay();
+            payload.redemption_rate = redemptionRate();
+            if (manualCashDate || redemptionCashDate.value) {
+              payload.expected_cash_date = redemptionCashDate.value || null;
             }
             if (reminder?.id) payload.reminder_id = reminder.id;
           }

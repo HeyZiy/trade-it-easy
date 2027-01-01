@@ -82,12 +82,12 @@ def test_fund_commands_book_pending_purchase_and_redemption(tmp_path):
     sell = handle_message(message("sell c 110020 300.5", message_id="om_fund_sell"), **options)
     assert "已记账" in sell
     assert "场外赎回 110020 300.5 份" in sell
-    assert "待到账后在看板补记实收" in sell
+    assert "费率 0%" in sell and "待净值确认转在途" in sell and "预计 2025-01-08 到账" in sell
     auto_sell = handle_message(message("sell c 110020 100 0.5%", message_id="om_fund_sell_auto"), **options)
     assert "已记账" in auto_sell
-    assert "费率 0.5%" in auto_sell and "自动确认" in auto_sell
+    assert "费率 0.5%" in auto_sell and "待净值确认转在途" in auto_sell and "预计 2025-01-08 到账" in auto_sell
     dated_sell = handle_message(message("sell c 110020 50 0 2025-01-08", message_id="om_fund_sell_dated"), **options)
-    assert "已记账" in dated_sell and "净值日 2025-01-08" in dated_sell and "费率 0%" in dated_sell
+    assert "已记账" in dated_sell and "净值日 2025-01-08" in dated_sell and "费率 0%" in dated_sell and "预计 2025-01-09 到账" in dated_sell
     dated_buy = handle_message(message("buy c 110020 300 2025-01-08", message_id="om_fund_buy_dated"), **options)
     assert "已记账" in dated_buy and "净值日 2025-01-08" in dated_buy
     bad_rate = handle_message(message("sell c 110020 100 100%", message_id="om_fund_bad_rate"), **options)
@@ -99,17 +99,23 @@ def test_fund_commands_book_pending_purchase_and_redemption(tmp_path):
         "fund_pending", "fund_redeem_pending", "fund_redeem_pending", "fund_redeem_pending", "fund_pending"
     ]
     assert snap.events[-5]["amount"] == 500 and snap.events[-5]["nav_date"] == "2025-01-07"
-    assert snap.events[-4]["qty"] == 300.5 and "auto_confirm" not in snap.events[-4]
+    assert (
+        snap.events[-4]["qty"] == 300.5
+        and snap.events[-4]["auto_confirm"] is True
+        and snap.events[-4]["redemption_rate"] == 0.0
+        and snap.events[-4]["nav_date"] == "2025-01-07"
+        and snap.events[-4]["expected_cash_date"] == "2025-01-08"
+    )
     assert (
         snap.events[-3]["qty"] == 100
         and snap.events[-3]["auto_confirm"] is True
         and snap.events[-3]["redemption_rate"] == 0.5
-        and snap.events[-3]["expected_cash_date"] == "2025-01-07"
+        and snap.events[-3]["expected_cash_date"] == "2025-01-08"
     )
     assert (
         snap.events[-2]["qty"] == 50
         and snap.events[-2]["nav_date"] == "2025-01-08"
-        and snap.events[-2]["expected_cash_date"] == "2025-01-08"
+        and snap.events[-2]["expected_cash_date"] == "2025-01-09"
         and snap.events[-2]["redemption_rate"] == 0.0
     )
     assert snap.events[-1]["amount"] == 300 and snap.events[-1]["nav_date"] == "2025-01-08"
@@ -150,7 +156,7 @@ def test_fund_commands_support_trading_day_offset(tmp_path, monkeypatch):
     assert "未记账" in zero and "+1" in zero
     snap = ledger.snapshot("2025-01-07")
     assert snap.events[-2]["nav_date"] == "2025-01-09"
-    assert snap.events[-2]["expected_cash_date"] == "2025-01-09"
+    assert snap.events[-2]["expected_cash_date"] == "2025-01-10"
     assert snap.events[-1]["nav_date"] == "2025-01-09"
 
 

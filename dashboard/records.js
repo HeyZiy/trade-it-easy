@@ -272,7 +272,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       if (row.side === 'fund_redeem' && row.pending_id && finite(row.qty)) parts.push(`实收 ${money(row.amount)} 元`);
       const owner = strategyName(row.strategy);
       parts.push(row.from_strategy ? `${strategyName(row.from_strategy)} → ${owner}` : owner);
-      if (account.fund_redeem_pending?.[eventId]) parts.push(row.auto_confirm && row.redemption_rate != null ? '待净值自动确认' : '待补记实收');
+      if (account.fund_redeem_pending?.[eventId]) parts.push('待净值自动确认');
       if (row.side === 'fund_redeem_reschedule') parts.push(row.expected_cash_date ? `预计 ${row.expected_cash_date}` : '暂停自动结转');
     }
     entryReceipt = parts.filter(Boolean).join(' · ');

@@ -1,10 +1,10 @@
 import { esc, finite, accountRequest } from './ui-core.js';
 import { API } from './endpoints.js';
-import { fundShares, shanghaiToday } from './dashboard-format.js';
+import { fundShares, shanghaiToday, acceptsFunds } from './dashboard-format.js';
 import { custodyName } from './trading-accounts.js';
 import { createDialogSession } from './draft-dialog.js';
 
-export function createSellReminderDialog({fundDisplayName, reloadAccount, openFundTrade}) {
+export function createSellReminderDialog({ownerViews, strategyOptions, fundDisplayName, reloadAccount, openFundTrade}) {
   function openSellReminder(account, code, strategy = '', {lot = null, reminder = null} = {}) {
     const dialog = document.querySelector('#sell-reminder-dialog');
     const form = document.querySelector('#sell-reminder-form');
