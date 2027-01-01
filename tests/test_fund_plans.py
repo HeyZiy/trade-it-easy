@@ -104,7 +104,7 @@ def _load_plans(account):
 
 
 def _dca_status(account, *, today=None):
-    return _ledger(account, today=today).valuation(include_dca=True).dca
+    return _ledger(account, today=today).valuation(include_dca=True).payload["dca"]
 
 
 def _record_due(account, *, run_day=None):
@@ -249,7 +249,7 @@ def test_dca_confirmation_waits_two_trading_days_for_configured_fund(account, we
     assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
     assert ledger.reconcile({"funds"}, asof="2025-01-08").funds["confirmed"] == [pending["id"]]
     assert ledger.snapshot().events[-1]["qty"] == 50
-    assert ledger.snapshot().cash == 890
+    assert ledger.snapshot().raw["cash"] == 890
 
 
 def test_record_due_subscription_with_fee_and_postponement(account, weekend_calendar):
@@ -349,21 +349,21 @@ def test_missed_day_is_listed_and_can_be_recorded_manually(account, weekend_cale
     assert recorded["date"] == ("2025-01-06" if dated else "2025-01-07")
     assert recorded["nav_date"] == "2025-01-06"
     if dated:
-        assert ledger.snapshot("2025-01-06").cash == 905
+        assert ledger.snapshot("2025-01-06").raw["cash"] == 905
     assert ledger.apply(RecordDcaInstallment(payload)) == recorded
     with pytest.raises(ValueError, match="同一补记标识的内容不一致"):
         ledger.apply(RecordDcaInstallment(payload | {"amount": 96}))
     with pytest.raises(ValueError, match="已有流水"):
         ledger.apply(RecordDcaInstallment(payload | {"request_id": str(uuid4())}))
     view = ledger.snapshot("2025-01-07")
-    assert view.cash == 895 and view.pending_fund_value == 95
+    assert view.raw["cash"] == 895 and view.raw["pending_fund_value"] == 95
     status = _dca_status(account)
     assert status["sources"][recorded["id"]] == "manual" and status["recorded_today"] == []
     assert status["plans"][0]["installments"][0]["status"] == "pending"
     assert status["plans"][0]["installments"][0]["amount"] == 95
     void_event(account, recorded["id"])
     assert _dca_status(account)["plans"][0]["installments"][0]["status"] == "voided"
-    assert ledger.snapshot("2025-01-07").cash == 990
+    assert ledger.snapshot("2025-01-07").raw["cash"] == 990
 
 
 @pytest.mark.parametrize("removed_status", ["voided", "deleted"])
@@ -402,7 +402,7 @@ def test_removed_installment_can_be_recorded_again(account, weekend_calendar, re
         assert _record_due(account) == []
         row = _dca_status(account)["plans"][0]["installments"][0]
         assert (row["status"], row["amount"]) == ("pending", expected_amount)
-        assert ledger.snapshot("2025-01-07").pending_fund_value == expected_amount
+        assert ledger.snapshot("2025-01-07").raw["pending_fund_value"] == expected_amount
         current = restored
 
 
@@ -423,7 +423,7 @@ def test_deleted_dca_installment_stays_deleted_after_scheduler_retry(account, we
     ledger = PortfolioLedger(account)
     ledger.apply(DeleteSubscription(entry["id"], request_id=str(uuid4()), revision=ledger.snapshot().revision))
     assert _record_due(account) == []
-    assert ledger.snapshot("2025-01-07").cash == 990
+    assert ledger.snapshot("2025-01-07").raw["cash"] == 990
     status = _dca_status(account)
     assert status["recorded_today"] == []
     assert status["plans"][0]["installments"][0]["status"] == "deleted"
@@ -436,7 +436,7 @@ def test_same_day_manual_records_require_reconciliation_and_do_not_double_charge
     assert status["plans"][0]["installments"][0]["possible_manual"]
     assert _record_due(account) == []
     ledger = PortfolioLedger(account)
-    assert ledger.snapshot("2025-01-07").cash == 900
+    assert ledger.snapshot("2025-01-07").raw["cash"] == 900
 
     payload = dict(
         id=plan["id"],
@@ -451,7 +451,7 @@ def test_same_day_manual_records_require_reconciliation_and_do_not_double_charge
     )
     entry = ledger.apply(RecordDcaInstallment(payload))
     assert _record_due(account) == []
-    assert ledger.snapshot("2025-01-07").cash == 800
+    assert ledger.snapshot("2025-01-07").raw["cash"] == 800
     assert _dca_status(account)["sources"][entry["id"]] == "manual"
 
 
@@ -565,11 +565,11 @@ def test_void_then_snapshot_replay_is_consistent(account, weekend_calendar):
     pending_id = _record_due(account)[0]["id"]
     ledger = PortfolioLedger(account)
     before = ledger.snapshot("2025-01-07")
-    assert before.pending_fund_value == 100.0 and before.cash == 890.0
+    assert before.raw["pending_fund_value"] == 100.0 and before.raw["cash"] == 890.0
     void_event(account, pending_id)
     after = ledger.snapshot("2025-01-07")
-    assert after.pending_fund_value == 0 and after.cash == 990.0
-    assert after.cash_by_strategy["core"] == 990.0 and after.fund_pending == {}
+    assert after.raw["pending_fund_value"] == 0 and after.raw["cash"] == 990.0
+    assert after.raw["cash_by_strategy"]["core"] == 990.0 and after.raw["fund_pending"] == {}
 
 
 # ---------- 告警与日期边界 ----------

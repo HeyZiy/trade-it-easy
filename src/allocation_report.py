@@ -6,36 +6,24 @@ import json
 from pathlib import Path
 
 from data_provider import fund_names
-from src import json_store, portfolio_config
-from src.account_advice import MIN_TRADE_AMOUNT, allocation_view
-from src.portfolio_ledger import PortfolioValuation
-from src.portfolio_ledger._custody import UNKNOWN, reserved_redemption_shares
+from src import booking_command, json_store, portfolio_config
+from src.portfolio_ledger import MIN_TRADE_AMOUNT, PortfolioValuation, UNKNOWN, available_fund_shares
 from src.task_io import notify, save_report
 
 
 def _booking_command(key, side, code, qty):
-    shortcut = portfolio_config.OWNER_SHORTCUTS.get(key)
-    if not shortcut or not isinstance(qty, (int, float)) or qty <= 0 or not float(qty).is_integer():
-        return ""
-    command = "sell" if side == "sell" else "buy"
-    return f"\n记账指令：{command} {shortcut} {code} {int(qty)} 〔成交价〕"
+    return booking_command.format_listed_command(key, side, code, qty)
 
 
 def _fund_command(key, side, code, value):
-    shortcut = portfolio_config.OWNER_SHORTCUTS.get(key)
-    if not shortcut or not isinstance(value, (int, float)) or value <= 0:
-        return ""
-    command = "sell" if side == "sell" else "buy"
-    text = f"{value:.2f}" if side == "buy" else f"{round(value, 6):g}"
-    return f"\n记账指令：{command} {shortcut} {code} {text}"
+    return booking_command.format_fund_command(key, side, code, value)
 
 
 def _fund_sell_command(key, product, amount, view):
     nav, qty = product.get("nav"), product.get("qty")
     if not nav or nav <= 0 or not qty:
         return ""
-    reserved = float(reserved_redemption_shares(view, key, product["code"], None))
-    available = max(0, round(qty - reserved, 6))
+    available = available_fund_shares(view, key, product["code"], qty=qty)
     shares = min(available, round(abs(amount) / nav, 2))
     return _fund_command(key, "sell", product["code"], shares)
 
@@ -60,8 +48,7 @@ def _group_sell_plan(key, group, amount, view):
             nav, qty = product.get("nav"), product.get("qty")
             if not nav or nav <= 0 or not qty:
                 continue
-            reserved = float(reserved_redemption_shares(view, key, product["code"], None))
-            available = max(0, round(qty - reserved, 6))
+            available = available_fund_shares(view, key, product["code"], qty=qty)
             shares = min(available, round(remaining / nav, 2))
             if shares <= 0:
                 continue
@@ -83,20 +70,12 @@ def _group_sell_plan(key, group, amount, view):
 def allocation_actions(valuation: PortfolioValuation):
     if valuation.equity is None:
         return None
-    config = valuation._config_snap.config
-    state = valuation._state
+    config = valuation.config
     view = valuation.payload
     names = {code: name for code, name in (valuation.fund_names or {}).items() if name}
     actions = {}
     for key, name in portfolio_config.ALLOCATION_NAMES.items():
-        strategy = allocation_view(
-            state,
-            view,
-            key,
-            config=config,
-            ledger_rev=valuation.revision,
-            names=names,
-        )
+        strategy = valuation.allocation_view(key)
         if strategy["status"] != "已分配":
             continue
         grouped = {row["code"] for row in config.get(key, ()) if portfolio_config.grouped(row)}
@@ -195,20 +174,9 @@ def deferred_sell_actions(valuation: PortfolioValuation, suppressed: dict[str, d
     """Identify core/allocation sell actions covered by a future pending sell reminder."""
     if not suppressed or valuation.equity is None:
         return {}
-    config = valuation._config_snap.config
-    state = valuation._state
-    view = valuation.payload
-    names = {code: name for code, name in (valuation.fund_names or {}).items() if name}
     deferred: dict[str, dict] = {}
     for key in portfolio_config.ALLOCATION_NAMES:
-        strategy = allocation_view(
-            state,
-            view,
-            key,
-            config=config,
-            ledger_rev=valuation.revision,
-            names=names,
-        )
+        strategy = valuation.allocation_view(key)
         if strategy["status"] != "已分配":
             continue
         for group in strategy["allocation_groups"]:
@@ -231,12 +199,12 @@ def render_sell_reminders_section(reminders, *, actions=None, valuation=None, ne
     missing = {r["code"] for r in reminders if r["code"] not in names}
     if missing:
         names.update(fund_names.lookup(missing))
-    accounts = ((valuation._config_snap.config if valuation else None) or {}).get("trading_accounts", {}).get("accounts", {})
+    accounts = ((valuation.config if valuation else None) or {}).get("trading_accounts", {}).get("accounts", {})
 
     rebalance_sell_codes = set()
     core_codes = set()
     if valuation is not None:
-        for row in valuation._config_snap.config.get("core", ()):
+        for row in valuation.config.get("core", ()):
             if row["code"].startswith(portfolio_config.FUND_PREFIX):
                 core_codes.add(row["code"].removeprefix(portfolio_config.FUND_PREFIX))
             core_codes.update(row.get("fund_codes", ()))
@@ -248,7 +216,7 @@ def render_sell_reminders_section(reminders, *, actions=None, valuation=None, ne
                     rebalance_sell_codes.add(parts[2])
                 elif valuation is not None:
                     group_id = parts[1]
-                    for row in valuation._config_snap.config.get("core", ()):
+                    for row in valuation.config.get("core", ()):
                         if row["code"] == group_id:
                             rebalance_sell_codes.update(row.get("fund_codes", ()))
 
@@ -281,22 +249,7 @@ def render_sell_reminders_section(reminders, *, actions=None, valuation=None, ne
         qty = row.get("planned_qty")
         source_view = view if view is not None else (valuation.payload if valuation is not None else None)
         if qty is None and row.get("planned_scope", "all") == "all" and source_view is not None:
-            if acc != UNKNOWN and "custody_positions" in source_view:
-                held = sum(
-                    pos["qty"]
-                    for pos in source_view["custody_positions"]
-                    if (pos["kind"], pos["strategy"], pos["code"], pos["account"]) == ("fund", strategy, code, acc)
-                )
-                reserved = float(reserved_redemption_shares(source_view, strategy, code, acc))
-            else:
-                held = (
-                    source_view.get("strategy_fund_positions", {})
-                    .get(strategy, {})
-                    .get(code, {})
-                    .get("qty", 0) or 0
-                )
-                reserved = float(reserved_redemption_shares(source_view, strategy, code, None))
-            qty = max(0, round(held - reserved, 6)) or None
+            qty = available_fund_shares(source_view, strategy, code, trading_account=acc) or None
         cmd = _fund_command(strategy, "sell", code, qty).lstrip("\n") if qty else ""
         if cmd:
             lines.append(cmd)

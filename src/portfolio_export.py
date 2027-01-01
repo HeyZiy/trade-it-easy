@@ -9,9 +9,8 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from data_provider.security_names import security_name
-from src.account_advice import allocation_groups
 from src.portfolio_config import ALLOCATION_NAMES, OWNER_NAMES, fund_only
-from src.portfolio_ledger import PortfolioLedger
+from src.portfolio_ledger import PortfolioLedger, allocation_groups
 from src.trading_calendar import SHANGHAI
 
 STRATEGIES = OWNER_NAMES
@@ -224,7 +223,7 @@ def export_workbook(path, *, now):
     now = now.astimezone(SHANGHAI)
     val = PortfolioLedger(path).valuation(now.date(), now=now)
     view = val.payload
-    config = val._config_snap.config
+    config = val.config
     names = {code: name for code, name in (view.get("fund_names") or {}).items() if name}
     price_day = view["valuation_date"]
     book = Workbook()

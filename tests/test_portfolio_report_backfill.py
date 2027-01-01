@@ -361,10 +361,10 @@ def test_sell_reminder_command_scopes_held_and_reserved_to_same_custody_account(
     monkeypatch.setattr(allocation_report.fund_names, "lookup", lambda codes: {code: "测试基金" for code in codes})
     val = SimpleNamespace(
         fund_names={"020884": "测试基金"},
-        _config_snap=SimpleNamespace(config={"trading_accounts": {"accounts": {
+        config={"trading_accounts": {"accounts": {
             "acc_a": {"name": "账户A"},
             "acc_b": {"name": "账户B"},
-        }}}),
+        }}},
         payload={
             "strategy_fund_positions": {"core": {"020884": {"qty": 300.0}}},
             "fund_redeem_pending": {

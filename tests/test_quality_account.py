@@ -53,7 +53,7 @@ def account(env, tmp_path):
 
 
 def quality(path):
-    return next(s for s in PortfolioLedger(path).valuation().strategies if s["id"] == "quality")
+    return next(s for s in PortfolioLedger(path).valuation().payload["strategies"] if s["id"] == "quality")
 
 
 def event(path, side, **fields):
@@ -105,7 +105,7 @@ def test_partial_fill_consumes_only_remaining_plan_and_keeps_realized_pnl(accoun
     assert all(o["code"] != "600001" for o in quality(account)["suggestions"])
     assert quality(account)["pnl"] == 685
     assert quality(account)["cash"] == 13685
-    assert PortfolioLedger(account).valuation().cash_by_strategy["core"] == 100000
+    assert PortfolioLedger(account).valuation().payload["cash_by_strategy"]["core"] == 100000
 
 
 def test_actual_old_position_drives_exit_and_next_day_rechecks_entries(account, env):
@@ -323,7 +323,7 @@ def test_quality_cannot_spend_other_strategies_cash_and_budget_changes_preserve_
     with pytest.raises(ValueError, match="质量动量现金不足"):
         event(account, "buy", code="600001", qty=1300, price=10, fee=0)
     portfolio_config.set_budgets(account, {"core": 0.83, "rotation": 0.07, "quality": 0.1})
-    assert PortfolioLedger(account).valuation().cash_by_strategy == before["cash_by_strategy"]
+    assert PortfolioLedger(account).valuation().payload["cash_by_strategy"] == before["cash_by_strategy"]
     invalid = portfolio_config.example()
     invalid["budgets"]["quality"] = 0.2
     with pytest.raises(ValueError, match="100%"):

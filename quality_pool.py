@@ -23,12 +23,11 @@ from src.task_io import notify, save_report
 
 logger = logging.getLogger(__name__)
 FAILED_MESSAGE = "账户建议更新失败，请检查日志。"
-_last_run_result = {}
 
 
-def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=None,
-        recalculate: bool = False, manual: bool = False) -> str:
-    from src.account_advice import QualityCycleReport, publish_quality_cycle
+def run_cycle(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=None,
+              recalculate: bool = False, manual: bool = False):
+    from src.account_advice import QualityCycleReport, StrategyCycleResult, publish_quality_cycle
 
     failed = False
     try:
@@ -58,8 +57,8 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
     notify_text = outcome.notify_text
     if failed:
         status, message = "failed", FAILED_MESSAGE
-    elif outcome.issue or "名单更新中，暂停建议" in outcome.full_text or "本轮暂停" in outcome.full_text:
-        status, message = "paused", outcome.issue or "数据不完整，本轮暂停建议"
+    elif outcome.issue:
+        status, message = "paused", outcome.issue
     else:
         status = "success"
         if outcome.reused:
@@ -69,9 +68,7 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
         else:
             message = f"V{RULESET_VERSION} 已重算，正式建议已更新" if not dry_run else "只读试运行完成"
     if manual and status != "success":
-        _last_run_result.clear()
-        _last_run_result.update(status=status, message=message, report=None)
-        return full_text
+        return StrategyCycleResult(status=status, message=message, text=full_text, report=None)
     if status == "success" and not (dry_run or manual) and outcome.watchlist_codes is not None:
         from src.mx_zixuan import sync_watchlist
 
@@ -89,11 +86,15 @@ def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=Non
     report = f"{title}\n\n{full_text}"
     path = save_report(report, prefix, report_date=today.isoformat())
     logger.info("报告已保存: %s", path)
-    _last_run_result.clear()
-    _last_run_result.update(status=status, message=message, report=path)
     if not (no_notify or manual) and (dry_run or outcome.has_actionable_orders):
         notify(f"{title}\n\n{notify_text}")
-    return report
+    return StrategyCycleResult(status=status, message=message, text=report, report=path)
+
+
+def run(today: date, dry_run: bool = False, *, no_notify: bool = False, feed=None,
+        recalculate: bool = False, manual: bool = False) -> str:
+    return run_cycle(today, dry_run=dry_run, no_notify=no_notify, feed=feed,
+                     recalculate=recalculate, manual=manual).text
 
 
 def run_preview(mode: str, now: datetime) -> dict:
@@ -148,11 +149,10 @@ def main() -> int:
     if skip:
         result = {"status": "skipped", "message": "今天不是 A 股交易日，跳过执行", "report": None}
     else:
-        _last_run_result.clear()
         try:
             options = {"manual": True} if args.manual_recalculate else {"recalculate": True} if args.recalculate else {}
-            run(today, dry_run=dry_run, no_notify=args.no_notify, **options)
-            result = dict(_last_run_result) or result
+            cycle = run_cycle(today, dry_run=dry_run, no_notify=args.no_notify, **options)
+            result = {"status": cycle.status, "message": cycle.message, "report": cycle.report}
             if dry_run:
                 result.update(status="dry_run", message="只读试运行完成")
         except Exception as error:

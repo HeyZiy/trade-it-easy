@@ -40,7 +40,7 @@ Pro 接口）；`TushareFetcher` 类仍在，需要时在本列表显式加入�
 """
 
 from data_provider.fetchers.base import BaseFetcher
-from .manager import DataFetcherManager, get_fetcher, realtime_prices
+from .manager import DataFetcherManager, get_fetcher, latest_live_prices, realtime_prices
 from .codes import (
     normalize_stock_code, canonical_stock_code, is_etf_code,
     is_bse_code, is_st_stock, is_kc_cy_stock,

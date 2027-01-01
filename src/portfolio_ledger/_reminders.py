@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from src import portfolio_config
 from src.portfolio_ledger._custody import UNKNOWN, reserved_redemption_shares
-from src.portfolio_ledger._ports import TradingCalendar
-from src.portfolio_ledger._replay import current_owners, fund_code, positive
+from src.portfolio_ledger._ports import Catalog, TradingCalendar
+from src.portfolio_ledger._replay import fund_code, positive, replay_fund_lots
 from src.trading_calendar import SHANGHAI
 
 logger = logging.getLogger(__name__)
@@ -157,111 +157,28 @@ def project_sell_date(
     return result
 
 
-def _consume_fifo(queue: list[dict[str, Any]], qty: Decimal) -> list[dict[str, Any]]:
-    """Consume `qty` shares from the head of `queue` and return the moved/consumed slices."""
-    remaining = qty
-    taken: list[dict[str, Any]] = []
-    while remaining > 0 and queue:
-        head = queue[0]
-        head_qty: Decimal = head["qty"]
-        if head_qty <= remaining:
-            taken.append(head)
-            queue.pop(0)
-            remaining -= head_qty
-        else:
-            taken.append({**head, "qty": remaining})
-            head["qty"] = head_qty - remaining
-            remaining = Decimal(0)
-    return taken
-
-
 def compute_fund_lots(
     state: dict[str, Any],
     *,
     calendar: TradingCalendar,
     today: date,
     config: dict[str, Any] | None = None,
+    catalog: Catalog | None = None,
 ) -> dict[str, Any]:
-    """Derive remaining off-exchange fund lots (FIFO) and per-slice holding summaries from ledger events."""
-    today_iso = today.isoformat()
-    queues: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    pending_orders: dict[str, dict[str, Any]] = {}
-    redeem_reserved: dict[tuple[str, str, str], Decimal] = {}
+    """Format FIFO off-exchange fund lots and per-slice holding summaries from the single replay pass."""
+    from src.portfolio_ledger._ports import CatalogAdapter
 
-    for raw in state.get("events", ()):
-        if raw["date"] > today_iso:
-            continue
-        event = current_owners(raw)
-        side = event["side"]
-        strategy = event.get("strategy", "core")
-        account = event.get("trading_account", UNKNOWN)
-        code = event.get("code")
-        if not code:
-            continue
-
-        if side == "fund_pending":
-            pending_orders[event["id"]] = event
-        elif side == "fund_void":
-            pending_orders.pop(event["voided_pending_id"], None)
-        elif side == "fund_redeem_pending":
-            key = (strategy, code, account)
-            redeem_reserved[key] = redeem_reserved.get(key, Decimal(0)) + Decimal(str(event["qty"]))
-        elif side == "fund_redeem_void":
-            # Look up voided redemption order qty from prior events
-            voided_id = event["voided_pending_id"]
-            for prev in state.get("events", ()):
-                if prev["id"] == voided_id:
-                    key = (current_owners(prev).get("strategy", "core"), prev["code"], prev.get("trading_account", UNKNOWN))
-                    redeem_reserved[key] = max(Decimal(0), redeem_reserved.get(key, Decimal(0)) - Decimal(str(prev["qty"])))
-                    break
-        elif side in {"fund_buy", "fund_confirm"}:
-            if side == "fund_confirm":
-                pending_orders.pop(event["pending_id"], None)
-            buy_date_str = event.get("original_buy_date") or event.get("nav_date") or event["date"]
-            qty = Decimal(str(event["qty"]))
-            queues.setdefault((strategy, code, account), []).append(
-                {
-                    "lot_id": event.get("pending_id") or event["id"],
-                    "event_id": event["id"],
-                    "side": side,
-                    "code": code,
-                    "strategy": strategy,
-                    "trading_account": account,
-                    "buy_date": buy_date_str,
-                    "original_qty": qty,
-                    "qty": qty,
-                }
-            )
-        elif side == "fund_redeem_confirm":
-            pending_id = event["pending_id"]
-            key = (strategy, code, account)
-            redeem_reserved[key] = max(Decimal(0), redeem_reserved.get(key, Decimal(0)) - Decimal(str(event["qty"])))
-            _consume_fifo(queues.setdefault(key, []), Decimal(str(event["qty"])))
-        elif side == "fund_redeem" and not event.get("receipt_only"):
-            key = (strategy, code, account)
-            if "pending_id" in event:
-                redeem_reserved[key] = max(Decimal(0), redeem_reserved.get(key, Decimal(0)) - Decimal(str(event["qty"])))
-            _consume_fifo(queues.setdefault(key, []), Decimal(str(event["qty"])))
-        elif side == "assign" and event.get("kind") == "fund":
-            src_key = (event["from_strategy"], code, account)
-            dst_key = (strategy, code, account)
-            moved = _consume_fifo(queues.setdefault(src_key, []), Decimal(str(event["qty"])))
-            for piece in moved:
-                queues.setdefault(dst_key, []).append({**piece, "strategy": strategy})
-        elif side == "custody_transfer" and event.get("kind") == "fund":
-            src_key = (strategy, code, account)
-            dst_key = (strategy, code, event["to_account"])
-            moved = _consume_fifo(queues.setdefault(src_key, []), Decimal(str(event["qty"])))
-            for piece in moved:
-                queues.setdefault(dst_key, []).append({**piece, "trading_account": event["to_account"]})
-
+    queues, redeem_pending = replay_fund_lots(
+        state,
+        today.isoformat(),
+        config=config,
+        catalog=catalog or CatalogAdapter(),
+    )
+    pending_view = {"fund_redeem_pending": redeem_pending}
     lots: list[dict[str, Any]] = []
     by_slice: dict[str, dict[str, Any]] = {}
-    for (strategy, code, account), queue in sorted(queues.items()):
-        active = [row for row in queue if row["qty"] > 0]
-        if not active:
-            continue
-        reserved = redeem_reserved.get((strategy, code, account), Decimal(0))
+    for (strategy, code, account), active in queues.items():
+        reserved = reserved_redemption_shares(pending_view, strategy, code, account)
         slice_lots: list[dict[str, Any]] = []
         lag = portfolio_config.fund_confirm_lag(config or {}, code)
         for row in active:

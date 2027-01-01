@@ -5,6 +5,7 @@ import { API } from './endpoints.js';
 import { number, money, fundShares, acceptsFunds, shanghaiToday } from './dashboard-format.js';
 
 import { renderCustodySelect } from './trading-accounts.js';
+import { createDialogSession } from './draft-dialog.js';
 
 export function createEntryDialog({
   ownerViews, strategyOptions, strategyName,
@@ -24,8 +25,6 @@ export function createEntryDialog({
     let confirmationReason = '';
     let confirmedSubmitter = null;
     let lastPreview = null;
-    let previewSeq = 0;
-    let previewTimer = null;
     const referenceQty = options.edit ? null : suggestion?.qty;
 
     for (const option of form.elements.namedItem('side').options) option.disabled = false;
@@ -34,8 +33,7 @@ export function createEntryDialog({
     save.textContent = options.edit ? '保存修改' : '保存记账';
     fields.disabled = false; refresh.hidden = true;
     success.hidden = !options.success; success.textContent = options.success || '';
-    let requestId = crypto.randomUUID();
-    let saving = false;
+    const session = createDialogSession(dialog);
     const field = name => form.elements.namedItem(name);
     let rowAccount = account.trading_accounts && options.tradingAccount;
     field('trading_account').replaceChildren();
@@ -243,9 +241,7 @@ export function createEntryDialog({
     }
 
     function requestPreview(immediate = false) {
-      clearTimeout(previewTimer);
-      const mySeq = ++previewSeq;
-      const run = async () => {
+      return session.runPreview(async isStale => {
         const side = field('side').value;
         const refPrice = ['buy', 'sell'].includes(side) && !options.edit && field('code').value === suggestion?.code && side === suggestion?.side
           ? suggestion?.price : null;
@@ -256,19 +252,17 @@ export function createEntryDialog({
             reference_price: finite(refPrice) ? Number(refPrice) : null,
             payload: buildDraftPayload(),
           });
-          if (mySeq !== previewSeq || !dialog.open || form.oninput !== handleInput) return false;
+          if (isStale()) return false;
           applyPreview(data);
           return !rowAccount || data.custody?.selected === rowAccount;
         } catch (failure) {
-          if (mySeq === previewSeq && dialog.open && form.oninput === handleInput) {
+          if (!isStale()) {
             error.textContent = failure.message;
             error.hidden = false;
           }
           return false;
         }
-      };
-      if (immediate) return run();
-      previewTimer = setTimeout(run, 80);
+      }, {immediate});
     }
 
     function handleInput(event) {
@@ -277,7 +271,7 @@ export function createEntryDialog({
         kind.value = '';
         delete field('trading_account').dataset.context;
       }
-      requestId = crypto.randomUUID();
+      session.resetRequestId();
       error.hidden = true;
       confirmedSubmitter = null;
       syncFormChrome();
@@ -307,12 +301,10 @@ export function createEntryDialog({
       form.oninput();
       field('qty').focus();
     };
-    document.querySelector('#event-cancel').onclick = () => { if (!saving) dialog.close(); };
-    dialog.oncancel = event => { if (saving) event.preventDefault(); };
+    document.querySelector('#event-cancel').onclick = () => session.close();
     form.onsubmit = async event => {
       event.preventDefault();
-      if (saving || fields.disabled) return;
-      clearTimeout(previewTimer);
+      if (session.saving || fields.disabled) return;
       if (!await requestPreview(true)) return;
       if (!form.reportValidity()) return;
       const submitter = event.submitter === next ? next : save;
@@ -325,23 +317,23 @@ export function createEntryDialog({
         armedNote.hidden = false;
         return;
       }
-      saving = true; save.disabled = true; next.disabled = true; fields.disabled = true; error.hidden = true;
+      session.saving = true; save.disabled = true; next.disabled = true; fields.disabled = true; error.hidden = true;
       const side = field('side').value;
-      const payload = {request_id: requestId, revision: account.revision, ...buildDraftPayload()};
+      const payload = {request_id: session.requestId, revision: account.revision, ...buildDraftPayload()};
       if (options.edit) payload.event_id = options.edit.id;
       if (lastPreview?.holding?.kind === 'fund' && side === 'assign') payload.kind = 'fund';
       if (payload.fee === null) delete payload.fee;
       async function finish() {
-        saving = true;
+        session.saving = true;
         refresh.disabled = true;
         try {
           await reloadAccount();
         } catch (failure) {
-          saving = false; refresh.disabled = false; refresh.hidden = false;
+          session.saving = false; refresh.disabled = false; refresh.hidden = false;
           error.textContent = '本笔已保存，账户刷新失败。请点击“刷新账户”核对后继续。'; error.hidden = false;
           return;
         }
-        saving = false;
+        session.saving = false;
         if (!keepOpen) dialog.close();
         const receipt = showEntryReceipt(options.edit?.id || payload.request_id, !!options.edit);
         if (keepOpen) {
@@ -356,7 +348,7 @@ export function createEntryDialog({
       try {
         await accountRequest(options.edit ? API.etf.eventEdit : API.etf.event, payload);
       } catch (failure) {
-        saving = false; fields.disabled = false;
+        session.saving = false; fields.disabled = false;
         error.textContent = failure.message; error.hidden = false; save.disabled = false; next.disabled = false;
         return;
       }

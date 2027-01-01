@@ -18,10 +18,19 @@ from src.trading_calendar import SHANGHAI
     (True, ["--dry-run"], [True]),
 ])
 def test_main_runs_only_when_allowed(monkeypatch, trading, args, calls):
+    from src.account_advice import StrategyCycleResult
+
     seen = []
     monkeypatch.setattr(entry, "is_trading_day", lambda _: trading)
     monkeypatch.setattr(entry, "setup_logging", lambda **_: None)
-    monkeypatch.setattr(entry, "run", lambda today, *, dry_run, no_notify: seen.append(dry_run))
+    monkeypatch.setattr(
+        entry,
+        "run_cycle",
+        lambda today, *, dry_run, no_notify: (
+            seen.append(dry_run),
+            StrategyCycleResult(status="success", message="ok", text="ok"),
+        )[1],
+    )
     monkeypatch.setattr(sys, "argv", ["quality_pool.py", *args])
     assert entry.main() == 0
     assert seen == calls
@@ -65,9 +74,9 @@ def test_manual_formal_unchanged_reports_recalculation_without_side_effects(monk
 
     monkeypatch.setattr(account_advice, "publish_quality_cycle", publish)
     monkeypatch.setattr(entry, "require_manual_market", lambda *a, **kw: None, raising=False)
-    entry.run(day, manual=True)
-    assert entry._last_run_result["status"] == "success"
-    assert "已重算" in entry._last_run_result["message"] and "未变" in entry._last_run_result["message"]
+    cycle = entry.run_cycle(day, manual=True)
+    assert cycle.status == "success"
+    assert "已重算" in cycle.message and "未变" in cycle.message
 
 
 def test_preview_rolls_to_next_trading_day_only_after_close(monkeypatch):

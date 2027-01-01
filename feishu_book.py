@@ -8,10 +8,9 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from data_provider.security_names import is_listed_code
-from src import portfolio_config
+from src import booking_command, portfolio_config
 from src.config import setup_env
-from src.portfolio_ledger import DEFAULT_PATH, PortfolioLedger, RecordEvent, StaleRevisionError
-from src.portfolio_ledger._reminders import nth_trading_day_after
+from src.portfolio_ledger import DEFAULT_PATH, PortfolioLedger, RecordEvent, StaleRevisionError, nth_trading_day_after
 from src.strategy_jobs import LABELS as JOB_LABELS, ScheduleConflict, StrategyBusy, StrategyJobs
 from src.trading_calendar import SHANGHAI
 
@@ -47,48 +46,7 @@ USAGE = (
 
 
 def _trade_fields(content):
-    fields = content.strip().split(maxsplit=6)
-    if len(fields) < 4 or len(content) > 200 or len(content.strip().splitlines()) != 1:
-        raise ValueError(USAGE)
-    side, owner, code, value, *rest = fields
-    strategy = OWNER_SHORTCUTS.get(owner.lower()) or OWNERS.get(owner)
-    if side not in TRADE_COMMANDS or not strategy or not re.fullmatch(r"[0-9]{6}", code):
-        raise ValueError(USAGE)
-    if is_listed_code(code):
-        if not rest:
-            raise ValueError(USAGE)
-        qty, price, *account = [value, *rest]
-        if len(account) > 1:
-            account = [" ".join(account)]
-        if not re.fullmatch(r"[0-9]{1,12}", qty) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?", price):
-            raise ValueError("份额请填正整数，成交价请填正数。")
-        return dict(side=side, strategy=strategy, code=code, qty=int(qty), price=float(price)), account
-    if side == "buy":
-        if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value):
-            raise ValueError("申购金额请填正数，最多两位小数。")
-        order = dict(side="fund_pending", strategy=strategy, code=code, amount=float(value))
-    else:
-        if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", value):
-            raise ValueError("赎回份额请填正数，最多六位小数。")
-        order = dict(side="fund_redeem_pending", strategy=strategy, code=code, qty=float(value))
-        if rest and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,4})?%?", rest[0]):
-            rate = float(rest[0].rstrip("%"))
-            if not 0 <= rate < 100:
-                raise ValueError("赎回费率须在 0%（含）至 100%（不含）之间。")
-            order["redemption_rate"] = rate
-            rest = rest[1:]
-    if rest and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", rest[0]):
-        order["nav_date"] = rest[0]
-        rest = rest[1:]
-    elif rest and re.fullmatch(r"[+-][0-9]{1,2}", rest[0]):
-        offset = int(rest[0])
-        if offset <= 0:
-            raise ValueError("净值日偏移仅支持 +1 等正整数（留空即当天，补记历史请在看板操作）。")
-        order["nav_day_offset"] = offset
-        rest = rest[1:]
-    if len(rest) > 1:
-        rest = [" ".join(rest)]
-    return order, rest
+    return booking_command.parse_booking_command(content, usage=USAGE)
 
 
 FILL_REQUIRED = ("证券代码", "买卖标识", "成交价格", "成交数量", "成交时间")

@@ -62,7 +62,7 @@ def update(path, *, code="510300", price=2, eligible=True, issue=None, dry_run=F
 
 
 def strategy(path):
-    return next(row for row in PortfolioLedger(path).valuation().strategies if row["id"] == "rotation")
+    return next(row for row in PortfolioLedger(path).valuation().payload["strategies"] if row["id"] == "rotation")
 
 
 def test_publish_changes_no_money_positions_nav_or_transactions(account):
@@ -231,9 +231,9 @@ def test_same_day_shares_do_not_fund_new_purchase(account):
 
 
 def test_render_includes_booking_command_template_with_price_placeholder():
-    from src.etf.rotation_advice import render
+    from src.account_advice import render_orders
 
-    text = render(
+    text = render_orders(
         [
             {"side": "sell", "code": "588000", "name": "科创50ETF", "qty": 3300, "amount": 4375.8},
             {"side": "buy", "code": "159981", "name": "能源化工ETF", "qty": 2400, "amount": 4531.2},
@@ -243,7 +243,7 @@ def test_render_includes_booking_command_template_with_price_placeholder():
     )
     assert "记账指令：sell r 588000 3300 〔成交价〕" in text
     assert "记账指令：buy r 159981 2400 〔成交价〕" in text
-    assert "记账指令" not in render(
+    assert "记账指令" not in render_orders(
         [{"side": "buy", "code": "159981", "name": "能源化工ETF", "qty": 2400, "amount": 4531.2}],
         "建议已更新",
     )

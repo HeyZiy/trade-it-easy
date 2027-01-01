@@ -84,7 +84,7 @@ def test_composites_chain_daily_and_continue_from_last_saved_level(ledger):
     )
     core = 1 + 0.30 * 0.10 + 0.35 * 0.20 + 0.05 * -0.02 + 0.30 * 0.001
     assert state["benchmark_series"]["core"]["navs"]["2025-01-06"] == pytest.approx(core)
-    assert ledger.valuation().history[-1]["benchmark_nav"] == pytest.approx(1.064 * 0.948)
+    assert ledger.valuation().payload["history"][-1]["benchmark_nav"] == pytest.approx(1.064 * 0.948)
     calls.clear()
     bench_ledger.reconcile({"benchmarks"})
     assert not calls
@@ -104,11 +104,11 @@ def test_legacy_price_benchmark_is_not_displayed_under_new_label(ledger):
     write_ledger_raw(ledger.path, state)
 
     view = ledger.valuation()
-    assert view.benchmark_name == "沪深300全收益60% + 中证全债40%"
-    assert view.history[-1]["benchmark_nav"] is None
+    assert view.payload["benchmark_name"] == "沪深300全收益60% + 中证全债40%"
+    assert view.payload["history"][-1]["benchmark_nav"] is None
     ledger.reconcile({"benchmarks"})
     assert read_ledger_raw(ledger.path)["records"][-1]["benchmark_nav"] == 1.06
-    assert ledger.valuation().history[-1]["benchmark_nav"] == pytest.approx(1.064)
+    assert ledger.valuation().payload["history"][-1]["benchmark_nav"] == pytest.approx(1.064)
 
 
 def test_missing_intermediate_session_blocks_compounding_and_retries(ledger):
@@ -121,7 +121,7 @@ def test_missing_intermediate_session_blocks_compounding_and_retries(ledger):
     assert state["records"] == records
     assert state["benchmark_series"]["etf"]["navs"] == {"2025-01-04": 1}
     assert state["benchmark_series"]["core"]["navs"]["2025-01-07"] > 1
-    assert ledger.valuation().history[-1]["benchmark_nav"] is None
+    assert ledger.valuation().payload["history"][-1]["benchmark_nav"] is None
 
     ledger.reconcile({"benchmarks"})
     state = read_ledger_raw(ledger.path)
@@ -136,8 +136,8 @@ def test_invalid_account_close_is_excluded_from_comparison(ledger):
     state = read_ledger_raw(ledger.path)
     assert state["records"][1]["nav"] is None
     val = ledger.valuation()
-    assert val.history[1]["benchmark_nav"] is None
-    assert val.history[2]["benchmark_nav"] == pytest.approx(1.064 * 0.948)
+    assert val.payload["history"][1]["benchmark_nav"] is None
+    assert val.payload["history"][2]["benchmark_nav"] == pytest.approx(1.064 * 0.948)
 
 
 def test_explicit_collection_cutoff_does_not_calculate_future_records(ledger):

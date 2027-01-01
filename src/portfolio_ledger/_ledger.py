@@ -58,6 +58,12 @@ from src.portfolio_ledger._replay import (
     money,
     net_subscription,
 )
+from src.portfolio_ledger._sleeves import (
+    allocation_view as _allocation_view,
+    available_fund_shares as _available_fund_shares,
+    strategy_facts,
+    strategy_views,
+)
 from src.portfolio_ledger._store import (
     DEFAULT_PATH,
     REDEMPTION_ORDERS,
@@ -76,6 +82,7 @@ from src.portfolio_ledger._store import (
 from src.portfolio_ledger._valuation import (
     close_record,
     closing_prices,
+    is_record_current,
     merge_closing_prices,
     valid_records,
     valuation_codes,
@@ -294,10 +301,20 @@ class LedgerSnapshot:
     raw: dict[str, Any]
     _state: dict[str, Any]
 
-    def __getattr__(self, name: str) -> Any:
-        if name in self.raw:
-            return self.raw[name]
-        raise AttributeError(name)
+    @property
+    def fund_positions(self) -> dict[str, Any]:
+        return self.raw["fund_positions"]
+
+    def pending_fund_codes(self) -> tuple[str, ...]:
+        orders = {
+            row["code"]
+            for key in ("fund_pending", "fund_redeem_pending", "fund_redeem_receivables")
+            for row in self.raw[key].values()
+        }
+        return tuple(sorted(self.fund_positions.keys() | orders))
+
+    def sleeve_facts(self, key: str) -> dict[str, Any]:
+        return strategy_facts(self._state, self.raw, key, config=self.config)
 
     def asof_revision(self, asof: str | None = None, *, include_transfers: bool = False) -> str:
         return ledger_revision(self._state, asof=asof, include_transfers=include_transfers)
@@ -329,10 +346,52 @@ class PortfolioValuation:
     _state: dict[str, Any]
     _config_snap: ConfigSnapshot
 
-    def __getattr__(self, name: str) -> Any:
-        if name in self.payload:
-            return self.payload[name]
-        raise AttributeError(name)
+    @property
+    def config(self) -> dict[str, Any]:
+        return self._config_snap.config
+
+    @property
+    def revision(self) -> str:
+        return self.payload["revision"]
+
+    @property
+    def equity(self) -> float | None:
+        return self.payload["equity"]
+
+    @property
+    def cash(self) -> float:
+        return self.payload["cash"]
+
+    @property
+    def positions(self) -> list[dict[str, Any]]:
+        return self.payload["positions"]
+
+    @property
+    def fund_names(self) -> dict[str, str]:
+        return self.payload["fund_names"]
+
+    def allocation_view(self, key: str) -> dict[str, Any]:
+        names = {code: name for code, name in (self.fund_names or {}).items() if name}
+        return _allocation_view(
+            self._state,
+            self.payload,
+            key,
+            config=self.config,
+            ledger_rev=self.revision,
+            names=names,
+        )
+
+    def available_fund_shares(
+        self,
+        owner: str,
+        code: str,
+        *,
+        qty: float | None = None,
+        trading_account: str | None = None,
+    ) -> float:
+        return _available_fund_shares(
+            self.payload, owner, code, qty=qty, trading_account=trading_account
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.payload)
@@ -616,8 +675,6 @@ class PortfolioLedger:
         config: ConfigSnapshot | dict[str, Any] | None = None,
     ) -> PortfolioValuation:
         """Compute full mark-to-market valuation, asset allocation, history, and optional DCA status."""
-        from src import account_advice
-
         state = _load_raw(self.path)
         if close_override is not None:
             state["records"] = sorted(
@@ -668,7 +725,7 @@ class PortfolioLedger:
             ),
             2,
         )
-        strategies = account_advice.strategy_views(
+        strategies = strategy_views(
             state,
             view,
             config=cfg,
@@ -758,6 +815,7 @@ class PortfolioLedger:
                 config=cfg,
                 calendar=self.adapters.calendar,
                 today=day,
+                catalog=self.adapters.catalog,
             )
             reminders_path = reminders_path_for(self.path)
             try:
@@ -838,8 +896,6 @@ class PortfolioLedger:
             return {"can_delete": True}
 
         if isinstance(query, CashRebalancePreviewQuery):
-            from src import account_advice
-
             price_day = valuation_day(today, calendar=self.adapters.calendar, now=self.adapters.clock.now())
             with locked_bundle(self.path):
                 state = _load_raw(self.path)
@@ -850,7 +906,7 @@ class PortfolioLedger:
                 if view["equity"] is None:
                     raise ValidationError("部分持仓待估值，请先补齐估值数据再进行现金再平衡")
                 strategies = {
-                    key: account_advice.strategy_facts(state, view, key, config=cfg)
+                    key: strategy_facts(state, view, key, config=cfg)
                     for key in portfolio_config.OWNER_NAMES
                 }
                 configured = set(cfg["budgets"])
@@ -1511,18 +1567,6 @@ class PortfolioLedger:
         healed: list[str] = []
         lingering: list[str] = []
 
-        def is_current(state: dict[str, Any], row: dict[str, Any] | None) -> bool:
-            if row is None:
-                return False
-            nav = row.get("nav")
-            return (
-                isinstance(nav, (int, float))
-                and math.isfinite(nav)
-                and nav > 0
-                and not row.get("issues")
-                and row.get("revision") == ledger_revision(state, asof=row["date"])
-            )
-
         def collect_one(day_str: str) -> dict[str, Any]:
             with locked_bundle(self.path):
                 state = _load_raw(self.path)
@@ -1555,7 +1599,7 @@ class PortfolioLedger:
                 continue
             day_key = day.isoformat()
             existing = next((r for r in state.get("records", []) if r["date"] == day_key), None)
-            if is_current(state, existing):
+            if is_record_current(state, existing):
                 continue
             try:
                 state = collect_one(day_key)
@@ -1564,7 +1608,7 @@ class PortfolioLedger:
                 lingering.append(f"{day}（采集失败）")
                 continue
             row = next((r for r in state.get("records", []) if r["date"] == day_key), None)
-            if is_current(state, row):
+            if is_record_current(state, row):
                 healed.append(day_key)
             elif row is not None:
                 lingering.append(f"{day}（{'；'.join(row.get('issues', [])) or '估值无效'}）")

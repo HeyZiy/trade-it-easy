@@ -28,12 +28,7 @@ class QuoteRefresh:
         active_ledger = ledger or PortfolioLedger(path)
         snap = active_ledger.snapshot(today)
         price_day = valuation_day(today, calendar=active_ledger.adapters.calendar, now=now)
-        orders = {
-            row["code"]
-            for key in ("fund_pending", "fund_redeem_pending", "fund_redeem_receivables")
-            for row in snap.raw[key].values()
-        }
-        fund_codes = tuple(sorted(snap.fund_positions.keys() | orders))
+        fund_codes = snap.pending_fund_codes()
         request = (path, today, price_day, snap.revision, fund_codes)
         with self._lock:
             if self._state.get("running") or self._state.get("funds", {}).get("running"):

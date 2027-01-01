@@ -205,7 +205,7 @@ def test_delete_confirmed_subscription_replays_cash_shares_and_keeps_audit(path,
     confirmation = ledger.snapshot().events[-1]
     assert confirmation["qty"] == 7.62
     before = ledger.snapshot("2025-01-07")
-    assert before.cash_by_strategy["core"] == before.custody_cash["unlocated"] == 940
+    assert before.raw["cash_by_strategy"]["core"] == before.raw["custody_cash"]["unlocated"] == 940
     assert before.fund_positions["019736"]["qty"] == pytest.approx(45.62)
 
     req_id = str(uuid4())
@@ -219,8 +219,8 @@ def test_delete_confirmed_subscription_replays_cash_shares_and_keeps_audit(path,
     state = read_ledger_raw(path)
     assert state["events"][3:] == [keep] and state["subscription_deletions"] == [deletion]
     after = ledger.snapshot("2025-01-07")
-    assert after.cash == after.cash_by_strategy["core"] == after.custody_cash["unlocated"] == 950
-    assert after.pending_fund_value == 0
+    assert after.raw["cash"] == after.raw["cash_by_strategy"]["core"] == after.raw["custody_cash"]["unlocated"] == 950
+    assert after.raw["pending_fund_value"] == 0
     assert after.fund_positions["019736"]["qty"] == 38
     assert after.fund_positions["019736"]["nav"] == 1.31
     with pytest.raises(ValueError, match="原申购已删除"):
@@ -236,7 +236,7 @@ def test_delete_single_subscription_from_ledger(path, side):
     ledger.apply(DeleteSubscription(entry["id"], request_id=str(uuid4()), revision=ledger.snapshot().revision))
     after = ledger.snapshot("2025-01-07")
     assert len(after.events) == 3 and after.revision != before
-    assert after.cash == 1000 and after.pending_fund_value == 0 and not after.fund_positions
+    assert after.raw["cash"] == 1000 and after.raw["pending_fund_value"] == 0 and not after.fund_positions
 
 
 def test_delete_subscription_rejects_dependent_redemption_atomically(path):
@@ -365,8 +365,8 @@ def test_edit_replays_same_day_close_and_next_day_availability(path):
     before_sale = position_before(sale)
     assert (before_transfer["avail_count"], before_transfer["close"]) == (0, 4)
     assert (before_sale["avail_count"], before_sale["close"]) == (100, 4)
-    assert snap.cash_by_strategy == {"core": 650, "rotation": 500, "quality": 0, "holding_area": 0}
-    assert snap.strategy_pnl == {"core": -50, "rotation": 200, "quality": 0, "holding_area": 0}
+    assert snap.raw["cash_by_strategy"] == {"core": 650, "rotation": 500, "quality": 0, "holding_area": 0}
+    assert snap.raw["strategy_pnl"] == {"core": -50, "rotation": 200, "quality": 0, "holding_area": 0}
 
 
 def test_fund_assignment_preserves_account_value_and_moves_future_pnl(path):
@@ -401,8 +401,8 @@ def test_fund_assignment_preserves_account_value_and_moves_future_pnl(path):
     state["fund_navs"] = {"110020": {"2025-01-07": 1.3}}
     write_ledger_raw(path, state)
     after_repricing = ledger.snapshot("2025-01-07")
-    assert after_repricing.strategy_pnl["core"] == 20.02
-    assert after_repricing.strategy_pnl["holding_area"] == 168.49
+    assert after_repricing.raw["strategy_pnl"]["core"] == 20.02
+    assert after_repricing.raw["strategy_pnl"]["holding_area"] == 168.49
     state.pop("fund_navs")
     write_ledger_raw(path, state)
 

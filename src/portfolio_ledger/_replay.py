@@ -531,12 +531,89 @@ def make_event(
     return event
 
 
+def _consume_fifo(queue: list[dict[str, Any]], qty: Decimal) -> list[dict[str, Any]]:
+    """Consume `qty` shares from the head of `queue` and return the moved/consumed slices."""
+    remaining = qty
+    taken: list[dict[str, Any]] = []
+    while remaining > 0 and queue:
+        head = queue[0]
+        head_qty: Decimal = head["qty"]
+        if head_qty <= remaining:
+            taken.append(head)
+            queue.pop(0)
+            remaining -= head_qty
+        else:
+            taken.append({**head, "qty": remaining})
+            head["qty"] = head_qty - remaining
+            remaining = Decimal(0)
+    return taken
+
+
+class _FundLots:
+    """In-memory FIFO off-exchange fund lot tracker updated during replay."""
+
+    def __init__(self) -> None:
+        self._queues: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+
+    def add(self, event: dict[str, Any], strategy: str) -> None:
+        account = event.get("trading_account", UNKNOWN)
+        code = event["code"]
+        qty = Decimal(str(event["qty"]))
+        buy_date = event.get("original_buy_date") or event.get("nav_date") or event["date"]
+        self._queues.setdefault((strategy, code, account), []).append(
+            {
+                "lot_id": event.get("pending_id") or event["id"],
+                "event_id": event["id"],
+                "side": event["side"],
+                "code": code,
+                "strategy": strategy,
+                "trading_account": account,
+                "buy_date": buy_date,
+                "original_qty": qty,
+                "qty": qty,
+            }
+        )
+
+    def consume(self, event: dict[str, Any], strategy: str) -> None:
+        account = event.get("trading_account", UNKNOWN)
+        key = (strategy, event["code"], account)
+        _consume_fifo(self._queues.setdefault(key, []), Decimal(str(event["qty"])))
+
+    def assign(self, event: dict[str, Any]) -> None:
+        account = event.get("trading_account", UNKNOWN)
+        code = event["code"]
+        src_key = (event["from_strategy"], code, account)
+        dst_key = (event["strategy"], code, account)
+        moved = _consume_fifo(self._queues.setdefault(src_key, []), Decimal(str(event["qty"])))
+        for piece in moved:
+            self._queues.setdefault(dst_key, []).append({**piece, "strategy": event["strategy"]})
+
+    def transfer_custody(self, event: dict[str, Any]) -> None:
+        account = event.get("trading_account", UNKNOWN)
+        target = event["to_account"]
+        strategy = event.get("strategy", "core")
+        code = event["code"]
+        src_key = (strategy, code, account)
+        dst_key = (strategy, code, target)
+        moved = _consume_fifo(self._queues.setdefault(src_key, []), Decimal(str(event["qty"])))
+        for piece in moved:
+            self._queues.setdefault(dst_key, []).append({**piece, "trading_account": target})
+
+    def active_queues(self) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+        return {
+            key: [row for row in queue if row["qty"] > 0]
+            for key, queue in sorted(self._queues.items())
+            if any(row["qty"] > 0 for row in queue)
+        }
+
+
 class _Replay:
     """Chronological state accumulator for Portfolio Ledger replay."""
 
     def __init__(self, state: dict[str, Any], *, config: dict[str, Any] | None = None, catalog: Catalog) -> None:
         self._catalog = catalog
         self.custody = CustodyBalances()
+        self.lots = _FundLots()
         self.trading_accounts = (config or {}).get("trading_accounts")
         self.units = self.cash = 0.0
         self.cash_by_strategy = cash_allocation({}, 0)
@@ -670,6 +747,7 @@ class _Replay:
         if side in {"fund_buy", "fund_confirm"}:
             self.fund_shares[key] = held + qty
             self.fund_cost[key] = cost + amount
+            self.lots.add(event, strategy)
             if side == "fund_confirm":
                 del self.fund_pending[event["pending_id"]]
                 return 0.0
@@ -678,6 +756,7 @@ class _Replay:
             raise ValueError("赎回份额超过已确认持仓")
         self.fund_shares[key] = held - qty
         self.fund_cost[key] = cost * (held - qty) / held
+        self.lots.consume(event, strategy)
         return float(amount)
 
     def _apply_fund_assignment(self, event: dict[str, Any]) -> None:
@@ -692,6 +771,7 @@ class _Replay:
         self.fund_shares[target_key] = self.fund_shares.get(target_key, Decimal(0)) + qty
         self.fund_cost[source_key] = cost - transferred_cost
         self.fund_cost[target_key] = self.fund_cost.get(target_key, Decimal(0)) + transferred_cost
+        self.lots.assign(event)
         transfer_value = round(assets[source] - self._strategy_assets(self.marks, mark)[source], 2)
         self._flow_units(source, -transfer_value, assets)
         self._flow_units(target, transfer_value, assets)
@@ -730,6 +810,8 @@ class _Replay:
             return
         cash_before = self.cash
         if side == "custody_transfer":
+            if event.get("kind") == "fund":
+                self.lots.transfer_custody(event)
             self.custody.apply(event, 0)
             return
         if side in {"deposit", "withdraw"}:
@@ -943,6 +1025,21 @@ def daily_views(state, days, *, config, catalog):
             event = next(events, None)
         replay._advance(day)
         yield day, replay
+
+
+def replay_fund_lots(
+    state: dict[str, Any],
+    asof: str,
+    *,
+    config: dict[str, Any] | None = None,
+    catalog: Catalog,
+) -> tuple[dict[tuple[str, str, str], list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """Replay events up to asof once and return active FIFO fund lots and pending Redemption Orders."""
+    replay = _Replay(state, config=config, catalog=catalog)
+    for event in state["events"]:
+        if event["date"] <= asof:
+            replay.apply(event)
+    return replay.lots.active_queues(), dict(replay.fund_redeem_pending)
 
 
 def replay_snapshot(

@@ -16,16 +16,20 @@ from src.trading_calendar import SHANGHAI
 VALUATION_CUTOFF = time(18, 30)
 
 
+def is_record_current(state: dict[str, Any], row: dict[str, Any] | None) -> bool:
+    """Return True when a closing record has a valid NAV, no issues, and matches current revision."""
+    return (
+        row is not None
+        and positive(row.get("nav"))
+        and not row.get("issues")
+        and row.get("revision") == ledger_revision(state, asof=row["date"])
+    )
+
+
 def valid_records(state: dict[str, Any], today: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Filter close records up to today against historical revision hashes."""
     records = sorted((r for r in state["records"] if r["date"] <= today), key=lambda r: r["date"])
-    valid = [
-        r
-        for r in records
-        if positive(r.get("nav"))
-        and not r["issues"]
-        and r["revision"] == ledger_revision(state, asof=r["date"])
-    ]
+    valid = [r for r in records if is_record_current(state, r)]
     return records, valid
 
 

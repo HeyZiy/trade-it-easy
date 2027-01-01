@@ -189,17 +189,3 @@ def on_event(signal, event, strategy, today, *, account_revision, dismissed,
         updated.pop("rebalance", None)
     return updated
 
-
-def render(suggestions, status, *, strategy=None) -> str:
-    """任务报告与网页消费同一份建议结果。"""
-    shortcut = portfolio_config.OWNER_SHORTCUTS.get(strategy)
-    lines = [status]
-    for item in suggestions:
-        action = "卖出" if item["side"] == "sell" else "买入"
-        lines.append(f"- {action} {item['name']}({item['code']}) 约 {item['qty']:,} 份"
-                     f" · 约 {item['amount']:,.2f} 元")
-        qty = item["qty"]
-        if shortcut and isinstance(qty, (int, float)) and qty > 0 and float(qty).is_integer():
-            command = "sell" if item["side"] == "sell" else "buy"
-            lines.append(f"记账指令：{command} {shortcut} {item['code']} {int(qty)} 〔成交价〕")
-    return "\n".join(lines)

@@ -3,6 +3,7 @@ import { finite, accountRequest } from './ui-core.js';
 import { API } from './endpoints.js';
 
 import { money, shanghaiToday, fundShares } from './dashboard-format.js';
+import { createDialogSession } from './draft-dialog.js';
 
 function custodyName(account, id) {
   return account.trading_accounts?.accounts[id]?.name || '待归属';
@@ -47,7 +48,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
       max: account.max_date || shanghaiToday(),
       value: edit?.date || shanghaiToday(),
     });
-    let seq = 0, timer;
+    const session = createDialogSession(dialog);
     const applyPreview = data => {
       const diff = data.cash_adjust?.difference;
       const validNum = finite(diff);
@@ -59,8 +60,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
       field('amount').value = validNum ? String(diff) : '';
       field('actual').setCustomValidity(data.validation_error || '');
     };
-    const refreshPreview = async () => {
-      const mySeq = ++seq;
+    const refreshPreview = (immediate = false) => session.runPreview(async isStale => {
       const raw = field('actual').value;
       if (!raw || !finite(Number(raw))) {
         preview.hidden = true;
@@ -76,59 +76,56 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
           actual_cash: Number(raw),
           payload: {side: 'cash_adjust', trading_account: id, date: field('date').value},
         });
-        if (mySeq === seq && dialog.open) applyPreview(data);
+        if (!isStale()) applyPreview(data);
       } catch (failure) {
-        if (mySeq === seq && dialog.open) {
+        if (!isStale()) {
           error.textContent = failure.message;
           error.hidden = false;
         }
       }
-    };
+    }, {immediate});
     const submit = form.querySelector('[type=submit]');
     const fields = form.querySelector('fieldset');
     fields.disabled = submit.disabled = false;
-    let requestId = crypto.randomUUID(), saved = false;
     form.oninput = () => {
-      requestId = crypto.randomUUID();
+      session.resetRequestId();
       error.hidden = true;
-      clearTimeout(timer);
-      timer = setTimeout(refreshPreview, 80);
+      refreshPreview();
     };
-    field('cancel').onclick = () => { if (!submit.disabled) dialog.close(); };
-    dialog.oncancel = e => { if (submit.disabled) e.preventDefault(); };
+    field('cancel').onclick = () => session.close();
     form.onsubmit = async e => {
       e.preventDefault();
-      if (submit.disabled) return;
-      clearTimeout(timer);
-      await refreshPreview();
+      if (session.saving) return;
+      await refreshPreview(true);
       if (!form.reportValidity()) return;
       const payload = {
         side: 'cash_adjust',
         trading_account: id,
         amount: Number(field('amount').value),
         date: field('date').value,
-        request_id: requestId,
+        request_id: session.requestId,
         revision: account.revision,
       };
       if (edit) payload.event_id = edit.id;
-      fields.disabled = submit.disabled = true;
+      session.saving = fields.disabled = submit.disabled = true;
       try {
-        if (!saved) {
+        if (!session.saved) {
           await accountRequest(edit ? API.etf.eventEdit : API.etf.event, payload);
-          saved = true;
+          session.saved = true;
         }
         await reloadAccount();
         dialog.close();
-        showEntryReceipt(edit?.id || requestId, !!edit);
+        showEntryReceipt(edit?.id || session.requestId, !!edit);
       } catch (failure) {
-        error.textContent = saved ? '校准已保存，请刷新账户。' : failure.message;
+        error.textContent = session.saved ? '校准已保存，请刷新账户。' : failure.message;
         error.hidden = false;
       } finally {
-        fields.disabled = saved;
+        session.saving = false;
+        fields.disabled = session.saved;
         submit.disabled = false;
       }
     };
-    refreshPreview();
+    refreshPreview(true);
     dialog.showModal();
   }
 
@@ -157,7 +154,7 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
     const submit = form.querySelector('[type=submit]');
     const fields = form.querySelector('fieldset');
     fields.disabled = submit.disabled = false;
-    let requestId = crypto.randomUUID(), saved = false;
+    const session = createDialogSession(dialog);
     accountRequest(API.etf.eventPreview, {
       revision: account.revision,
       event_id: edit?.id || null,
@@ -169,43 +166,43 @@ export function createCustodyDialogs({strategyName, reloadAccount, showEntryRece
         code: row?.code || '',
       },
     }).then(data => {
-      if (!dialog.open) return;
+      if (!session.isCurrent()) return;
       target.replaceChildren(...(data.custody?.target_options || []).map(opt => new Option(opt.name, opt.id)));
       if (edit?.to_account) target.value = edit.to_account;
     }).catch(failure => {
-      if (dialog.open) { error.textContent = failure.message; error.hidden = false; }
+      if (session.isCurrent()) { error.textContent = failure.message; error.hidden = false; }
     });
-    form.oninput = () => { requestId = crypto.randomUUID(); error.hidden = true; };
-    field('cancel').onclick = () => { if (!submit.disabled) dialog.close(); };
-    dialog.oncancel = e => { if (submit.disabled) e.preventDefault(); };
+    form.oninput = () => { session.resetRequestId(); error.hidden = true; };
+    field('cancel').onclick = () => session.close();
     form.onsubmit = async e => {
       e.preventDefault();
-      if (submit.disabled) return;
+      if (session.saving) return;
       const payload = {
         side: 'custody_transfer',
         kind: row?.kind || 'cash',
         trading_account: id,
         to_account: target.value,
         date: field('date').value,
-        request_id: requestId,
+        request_id: session.requestId,
         revision: account.revision,
       };
       if (row) Object.assign(payload, {strategy: row.strategy, code: row.code, qty: Number(field('quantity').value)});
       else payload.amount = Number(field('quantity').value);
       if (edit) payload.event_id = edit.id;
-      fields.disabled = submit.disabled = true;
+      session.saving = fields.disabled = submit.disabled = true;
       try {
-        if (!saved) {
+        if (!session.saved) {
           await accountRequest(edit ? API.etf.eventEdit : API.etf.event, payload);
-          saved = true;
+          session.saved = true;
         }
         await reloadAccount();
         dialog.close();
       } catch (failure) {
-        error.textContent = saved ? '划转已保存，请刷新账户。' : failure.message;
+        error.textContent = session.saved ? '划转已保存，请刷新账户。' : failure.message;
         error.hidden = false;
       } finally {
-        fields.disabled = saved;
+        session.saving = false;
+        fields.disabled = session.saved;
         submit.disabled = false;
       }
     };

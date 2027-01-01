@@ -107,9 +107,9 @@ class PreviewQualityFeed(DefaultQualityFeed):
 
 class ManualQualityFeed(DefaultQualityFeed):
     def fetch_realtime_prices(self, codes: list[str]) -> dict[str, float]:
-        from data_provider.fetchers.amazingdata.market import get_latest_prices
+        from data_provider import latest_live_prices
 
-        return get_latest_prices(codes)
+        return latest_live_prices(codes)
 
 
 def restore_state(raw: dict) -> dict:

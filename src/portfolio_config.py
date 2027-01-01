@@ -432,7 +432,7 @@ def set_budgets(account, budgets):
         not isinstance(budgets, dict)
         or set(budgets) - STRATEGY_NAMES.keys()
         or any(type(w) not in (int, float) or not math.isfinite(w) or not 0 <= w <= 1 for w in budgets.values())
-        or sum(budgets.values()) > 1
+        or sum(budgets.values()) > 1 + 1e-10
     ):
         raise ValueError("预算合计不能超过100%" if isinstance(budgets, dict) and not (set(budgets) - STRATEGY_NAMES.keys()) else "预算配置无效")
     path = path_for(account)
@@ -440,7 +440,6 @@ def set_budgets(account, budgets):
         old = _read(path)
         updated = {**old, "budgets": budgets}
         validate(updated)
-        previous = old.get("trading_accounts", {}).get("accounts", {})
         _archive(path, old)
         _archive(path, updated)
         save(path, updated)
@@ -454,11 +453,13 @@ def classify_asset(account, payload):
         raise ValueError("请选择有效的资产类别")
     path = path_for(account)
     with locked(path):
-        config = _read(path)
-        config.setdefault("asset_classes", {})[f"{kind}:{code}"] = category
         old = _read(path)
         if revision(old) != payload.get("revision"):
             raise ValueError("配置已被其他页面或手工修改，请刷新后重试")
+        updated = {
+            **old,
+            "asset_classes": {**old.get("asset_classes", {}), f"{kind}:{code}": category},
+        }
         _archive(path, old)
-        _archive(path, config)
-        save(path, config)
+        _archive(path, updated)
+        save(path, updated)

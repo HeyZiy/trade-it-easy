@@ -112,4 +112,4 @@ def is_trading_day(day: Optional[date] = None) -> bool:
     _ensure_loaded()
     if not _trading_dates:
         return True
-    return (day or datetime.now().date()) in _trading_dates
+    return (day or shanghai_today()) in _trading_dates

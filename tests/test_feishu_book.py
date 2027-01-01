@@ -42,7 +42,7 @@ def test_feishu_buy_sell_and_redelivery_use_shared_ledger(tmp_path):
     assert "份额超过长期配置持仓（100 份）" in handle_message(too_much, path=path, allowed_open_id="ou_owner")
     snap = ledger.snapshot("2025-01-07")
     assert [e["side"] for e in snap.events[3:]] == ["buy", "sell"]
-    assert snap.positions[0]["count"] == 100
+    assert snap.positions_for()[0]["qty"] == 100
 
 
 def test_trade_command_requires_price(tmp_path):

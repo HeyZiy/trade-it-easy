@@ -275,7 +275,7 @@ def test_t2_waits_for_calendar_and_exact_nav_then_counts_from_expected_day(path,
     assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: ("2025-01-02", 1.0))
     assert not ledger.reconcile({"funds"}, asof="2025-01-08").funds.get("confirmed")
-    assert ledger.snapshot().cash == 4900
+    assert ledger.snapshot().raw["cash"] == 4900
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
     assert ledger.reconcile({"funds"}, asof="2025-01-09").funds["confirmed"] == [order["id"]]
     event = ledger.snapshot().events[-1]
@@ -299,7 +299,7 @@ def test_confirmation_rechecks_settings_if_lag_changes_during_nav_fetch(path, mo
 
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", fetch)
     assert not ledger.reconcile({"funds"}, asof="2025-01-07").funds.get("confirmed")
-    assert order["id"] in ledger.snapshot().fund_pending
+    assert order["id"] in ledger.snapshot().raw["fund_pending"]
     assert ledger.reconcile({"funds"}, asof="2025-01-08", now=datetime(2025, 1, 8, 18, tzinfo=SH)).funds["confirmed"] == [order["id"]]
 
 
@@ -326,15 +326,15 @@ def test_backdated_subscription_uses_calendar_and_moves_cash_with_order(path, mo
     add = RecordEvent(draft, request_id=str(uuid4()), revision=ledger.snapshot().revision)
     order = ledger.apply(add)
     assert ledger.apply(add) == order
-    assert ledger.snapshot("2025-01-04").cash == 4900
+    assert ledger.snapshot("2025-01-04").raw["cash"] == 4900
     edit = EditEvent(order["id"], {**draft, "date": "2025-01-08"},
                      request_id=str(uuid4()), revision=ledger.snapshot().revision)
     moved = ledger.apply(edit)
     assert moved == ledger.apply(edit) == ledger.snapshot().events[-1]
     assert moved["id"] == order["id"]
     assert moved["date"] == moved["nav_date"] == "2025-01-08"
-    assert ledger.snapshot("2025-01-07").cash == 5010
-    assert ledger.snapshot().cash == 4910
+    assert ledger.snapshot("2025-01-07").raw["cash"] == 5010
+    assert ledger.snapshot().raw["cash"] == 4910
     assert ledger.needs_history_rebuild()
     monkeypatch.setattr(BenchmarkAdapter, "daily_returns", lambda *args: {})
     ledger.rebuild_history(date(2025, 1, 8), fetch=lambda codes, day: {"588000": 2})
@@ -355,7 +355,7 @@ def test_subscription_waits_for_next_session_or_explicit_nav_date(path, monkeypa
         assert entry["nav_date"] == expected
     monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda *_: pytest.fail("提前查净值"))
     ledger.reconcile({"funds"}, asof="2025-01-10", now=datetime(2025, 1, 10, tzinfo=SH))
-    assert ledger.snapshot().pending_fund_value == 200
+    assert ledger.snapshot().raw["pending_fund_value"] == 200
 
 
 def test_confirmed_subscription_moves_debit_across_entries_and_checks_later_cash(path, monkeypatch):
@@ -382,8 +382,8 @@ def test_confirmed_subscription_moves_debit_across_entries_and_checks_later_cash
     assert updated["date"] == "2025-01-09"
     assert updated["nav_date"] == "2025-01-07"
     early = ledger.snapshot("2025-01-07")
-    assert early.cash == 150
-    assert early.fund_pending[order["id"]]["nav_date"] == "2025-01-07"
+    assert early.raw["cash"] == 150
+    assert early.raw["fund_pending"][order["id"]]["nav_date"] == "2025-01-07"
     assert not early.fund_positions
     assert ledger.snapshot().fund_positions["000051"]["qty"] == 50
 
@@ -395,7 +395,7 @@ def test_original_purchase_date_preserves_legacy_valuation_and_cash(path):
     edited = ledger.apply(EditEvent(old["id"], {**old["request"], "original_buy_date": "2024-02-06"},
                                     request_id=str(uuid4()), revision=before.revision))
     assert (edited["date"], edited["nav_date"], edited["nav"]) == ("2025-01-06", "2025-01-03", 2)
-    assert ledger.snapshot().cash == before.cash
+    assert ledger.snapshot().raw["cash"] == before.raw["cash"]
     assert ledger.snapshot().fund_positions == before.fund_positions
     assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["buy_date"] == "2024-02-06"
 

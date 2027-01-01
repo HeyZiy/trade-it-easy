@@ -300,9 +300,9 @@ def test_quality_entry_syncs_only_on_non_dry_run_success_and_reuses_snapshot(acc
     assert "## 自选股同步" in notices[-1]
 
     # 同日重跑继续使用当日 watchlist_snapshot（幂等差异同步，支持首次同步失败后重试）。
-    entry.run(DAY)
+    rerun = entry.run_cycle(DAY)
     assert synced == [("600001", "600002"), ("600001", "600002")]
-    assert "复用" in entry._last_run_result["message"]
+    assert "复用" in rerun.message
 
 
 def test_quality_entry_keeps_success_status_when_mx_sync_fails(account, env):
@@ -318,10 +318,10 @@ def test_quality_entry_keeps_success_status_when_mx_sync_fails(account, env):
         lambda codes, **kwargs: mx_zixuan.SyncResult(status="failed", target_count=len(codes), error="超时"),
     )
 
-    report = entry.run(DAY)
-    assert entry._last_run_result["status"] == "success"
-    assert "自选股同步失败：超时" in entry._last_run_result["message"]
-    assert "同步失败：超时" in report
+    cycle = entry.run_cycle(DAY)
+    assert cycle.status == "success"
+    assert "自选股同步失败：超时" in cycle.message
+    assert "同步失败：超时" in cycle.text
 
 
 def test_entry_error_suppresses_watchlist_codes_and_sync(account, env):
@@ -401,6 +401,7 @@ def test_paused_cycle_skips_sync(env, tmp_path):
             full_text="本轮暂停",
             has_actionable_orders=False,
             watchlist_codes=("600001",),
+            issue="本轮暂停",
         ),
     )
     env.setattr(
@@ -408,6 +409,6 @@ def test_paused_cycle_skips_sync(env, tmp_path):
         lambda codes, **kwargs: (synced.append(tuple(codes)), mx_zixuan.SyncResult(status="ok"))[1],
     )
 
-    entry.run(DAY)
-    assert entry._last_run_result["status"] == "paused"
+    cycle = entry.run_cycle(DAY)
+    assert cycle.status == "paused"
     assert synced == []

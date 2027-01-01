@@ -73,7 +73,7 @@ def test_account_code_only_renames_without_rewriting_ledger_or_nav(tmp_path):
         )
     )
     assert "name" not in ledger.snapshot().events[-1]
-    assert ledger.valuation().trades[0]["name"] == "科创50ETF"
+    assert ledger.valuation().payload["trades"][0]["name"] == "科创50ETF"
 
 
 def test_strategy_names_follow_cache_changes_without_reimport():

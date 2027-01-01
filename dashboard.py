@@ -17,7 +17,6 @@ import re
 import time
 from typing import Callable
 
-from src.account_advice import strategy_identity
 from src.dashboard_quotes import QuoteRefresh
 from src.dashboard_timing import QueueFull, TimingReports
 from src.portfolio_config import (
@@ -47,6 +46,7 @@ from src.portfolio_ledger import (
     RecordEvent,
     SaveDcaPlan,
     SaveSellReminder,
+    strategy_identity,
     SellDatePreviewQuery,
     fund_code,
 )

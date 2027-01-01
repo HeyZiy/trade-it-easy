@@ -85,12 +85,12 @@ def test_two_platforms_reconcile_through_confirmation_and_refund(ledger_obj):
     post(ledger_obj, "fund_redeem", code="000001", qty=10, amount=10, trading_account="platform2")
     post(ledger_obj, "assign", code="000001", qty=10, kind="fund", from_strategy="core", trading_account="platform2", strategy="holding_area")
 
-    view = ledger_obj.snapshot(DAY)
-    assert view.fund_positions["000001"]["qty"] == 290
-    assert view.custody_cash == {"unlocated": 1200, "platform1": 200, "platform2": 310}
-    assert sum(view.custody_cash.values()) == view.cash
-    assert view.equity == 2100 and view.units == 2100
-    assert {(r["account"], r["strategy"]): r["qty"] for r in view.custody_positions if r["kind"] == "fund"} == {
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["fund_positions"]["000001"]["qty"] == 290
+    assert view["custody_cash"] == {"unlocated": 1200, "platform1": 200, "platform2": 310}
+    assert sum(view["custody_cash"].values()) == view["cash"]
+    assert view["equity"] == 2100 and view["units"] == 2100
+    assert {(r["account"], r["strategy"]): r["qty"] for r in view["custody_positions"] if r["kind"] == "fund"} == {
         ("platform1", "core"): 100,
         ("platform2", "core"): 180,
         ("platform2", "holding_area"): 10,
@@ -111,9 +111,9 @@ def test_redemption_reservation_and_receipt_stay_at_origin_platform(ledger_obj):
         post(ledger_obj, "fund_redeem", pending_id=order["id"], amount=89, trading_account="platform2")
     receipt = post(ledger_obj, "fund_redeem", pending_id=order["id"], amount=89)
     assert receipt["trading_account"] == "platform1"
-    view = ledger_obj.snapshot(DAY)
-    assert view.custody_cash["platform1"] == 89
-    assert view.custody_cash["platform2"] == 0
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["custody_cash"]["platform1"] == 89
+    assert view["custody_cash"]["platform2"] == 0
 
 
 def test_automatic_redemption_keeps_platform_after_full_exit_and_receipt_correction(ledger_obj):
@@ -144,7 +144,7 @@ def test_automatic_redemption_keeps_platform_after_full_exit_and_receipt_correct
 
     f1 = day8_ledger.reconcile({"funds"}, asof="2025-01-07").funds
     assert (f1.get("redemptions_confirmed", []), f1.get("redemptions_credited", [])) == ([order["id"]], [])
-    assert day8_ledger.snapshot("2025-01-07").custody_cash["platform1"] == 0
+    assert day8_ledger.snapshot("2025-01-07").raw["custody_cash"]["platform1"] == 0
     f2 = day8_ledger.reconcile({"funds"}, asof="2025-01-08").funds
     assert (f2.get("redemptions_confirmed", []), f2.get("redemptions_credited", [])) == ([], [order["id"]])
 
@@ -156,9 +156,9 @@ def test_automatic_redemption_keeps_platform_after_full_exit_and_receipt_correct
     req = str(uuid4())
     corrected = day8_ledger.apply(EditEvent(receipt["id"], update, request_id=req, revision=snap.revision))
     assert "scheduled" not in corrected
-    view = day8_ledger.snapshot("2025-01-08")
-    assert view.custody_cash["platform1"] == 98.49 and view.custody_cash["platform2"] == 0
-    assert [(row["account"], row["qty"]) for row in view.custody_positions if row["kind"] == "fund"] == [("platform2", 100)]
+    view = day8_ledger.snapshot("2025-01-08").raw
+    assert view["custody_cash"]["platform1"] == 98.49 and view["custody_cash"]["platform2"] == 0
+    assert [(row["account"], row["qty"]) for row in view["custody_positions"] if row["kind"] == "fund"] == [("platform2", 100)]
 
 
 def test_claim_transfer_and_historical_correction(ledger_obj):
@@ -169,7 +169,7 @@ def test_claim_transfer_and_historical_correction(ledger_obj):
     with pytest.raises(ValueError, match="交易账户现金不足"):
         post(ledger_obj, "buy", code="510300", qty=100, price=4)
     post(ledger_obj, "buy", code="510300", qty=100, price=2)
-    before = ledger_obj.snapshot(DAY)
+    before = ledger_obj.snapshot(DAY).raw
     with pytest.raises(ValueError, match="交易账户现金不足"):
         ledger_obj.apply(
             EditEvent(
@@ -182,27 +182,27 @@ def test_claim_transfer_and_historical_correction(ledger_obj):
     post(ledger_obj, "custody_transfer", kind="cash", amount=50, trading_account="broker", to_account="platform1")
     post(ledger_obj, "deposit", amount=30, trading_account="platform1")
     post(ledger_obj, "withdraw", amount=10, trading_account="platform1")
-    view = ledger_obj.snapshot(DAY)
-    assert view.custody_cash == {"unlocated": 1700, "broker": 50, "platform1": 70}
-    assert view.cash == 1820 and view.pnl == before.pnl
-    assert view.equity - before.equity == 20
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["custody_cash"] == {"unlocated": 1700, "broker": 50, "platform1": 70}
+    assert view["cash"] == 1820 and view["pnl"] == before["pnl"]
+    assert view["equity"] - before["equity"] == 20
 
 
 def test_cash_adjust_spreads_difference_by_cash_share_without_touching_nav(ledger_obj):
     move(ledger_obj, 300, "platform1")
     post(ledger_obj, "cash_transfer", from_strategy="core", strategy="holding_area", amount=600)
-    before = ledger_obj.snapshot(DAY)
+    before = ledger_obj.snapshot(DAY).raw
     adjustment = post(ledger_obj, "cash_adjust", trading_account="unlocated", amount=3.17)
     assert adjustment["amount"] == 3.17
-    view = ledger_obj.snapshot(DAY)
-    assert view.custody_cash == {"unlocated": 1703.17, "platform1": 300}
-    assert view.cash == 2003.17
-    assert view.cash_by_strategy == {"core": 1402.22, "rotation": 0, "quality": 0, "holding_area": 600.95}
-    assert sum(view.cash_by_strategy.values()) == view.cash
-    assert view.units == before.units and view.equity == before.equity + 3.17
-    assert view.pnl == before.pnl + 3.17
-    for key in view.strategy_pnl:
-        assert view.strategy_pnl[key] == pytest.approx(before.strategy_pnl[key] + view.cash_by_strategy[key] - before.cash_by_strategy[key])
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["custody_cash"] == {"unlocated": 1703.17, "platform1": 300}
+    assert view["cash"] == 2003.17
+    assert view["cash_by_strategy"] == {"core": 1402.22, "rotation": 0, "quality": 0, "holding_area": 600.95}
+    assert sum(view["cash_by_strategy"].values()) == view["cash"]
+    assert view["units"] == before["units"] and view["equity"] == before["equity"] + 3.17
+    assert view["pnl"] == before["pnl"] + 3.17
+    for key in view["strategy_pnl"]:
+        assert view["strategy_pnl"][key] == pytest.approx(before["strategy_pnl"][key] + view["cash_by_strategy"][key] - before["cash_by_strategy"][key])
 
 
 def test_cash_adjust_negative_difference_cannot_push_cash_below_zero(ledger_obj):
@@ -215,9 +215,9 @@ def test_cash_adjust_negative_difference_cannot_push_cash_below_zero(ledger_obj)
         post(ledger_obj, "cash_adjust", trading_account="unlocated", amount=0)
     negative = post(ledger_obj, "cash_adjust", trading_account="unlocated", amount=-40)
     assert negative["amount"] == -40
-    view = ledger_obj.snapshot(DAY)
-    assert view.cash == 1960 and view.custody_cash == {"unlocated": 1660, "platform1": 300}
-    assert view.cash_by_strategy == {"core": 1960, "rotation": 0, "quality": 0, "holding_area": 0}
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["cash"] == 1960 and view["custody_cash"] == {"unlocated": 1660, "platform1": 300}
+    assert view["cash_by_strategy"] == {"core": 1960, "rotation": 0, "quality": 0, "holding_area": 0}
 
 
 def test_cash_adjust_can_be_corrected_and_replayed(ledger_obj):
@@ -228,8 +228,8 @@ def test_cash_adjust_can_be_corrected_and_replayed(ledger_obj):
     edit_cmd = EditEvent(first["id"], edit_payload, request_id=req_id, revision=ledger_obj.snapshot().revision)
     corrected = ledger_obj.apply(edit_cmd)
     assert corrected["amount"] == 5
-    view = ledger_obj.snapshot(DAY)
-    assert view.cash == 2005 and view.custody_cash == {"unlocated": 1705, "platform1": 300}
+    view = ledger_obj.snapshot(DAY).raw
+    assert view["cash"] == 2005 and view["custody_cash"] == {"unlocated": 1705, "platform1": 300}
     assert ledger_obj.apply(edit_cmd) == corrected
     post(ledger_obj, "cash_transfer", from_strategy="core", strategy="holding_area", amount=1000)
     before = ledger_obj.snapshot().events
@@ -256,6 +256,6 @@ def test_two_recurring_plans_charge_their_own_platforms_once(ledger_obj):
     events = ledger_obj.reconcile({"dca"}, asof=DAY).dca_recorded
     assert {e["trading_account"] for e in events} == {"platform1", "platform2"}
     assert ledger_obj.reconcile({"dca"}, asof=DAY).dca_recorded == ()
-    view = ledger_obj.snapshot("2025-01-07")
-    assert view.custody_cash == {"unlocated": 1600, "platform1": 150, "platform2": 150}
-    assert view.pending_fund_value == 100 and view.equity == 2100
+    view = ledger_obj.snapshot("2025-01-07").raw
+    assert view["custody_cash"] == {"unlocated": 1600, "platform1": 150, "platform2": 150}
+    assert view["pending_fund_value"] == 100 and view["equity"] == 2100

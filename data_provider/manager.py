@@ -56,6 +56,15 @@ def realtime_prices(codes: Sequence[str], manager: Optional["DataFetcherManager"
     return fm.get_realtime_prices(codes)
 
 
+def latest_live_prices(codes: Sequence[str]) -> dict[str, float]:
+    """Fetch strict live prices through the data_provider seam for manual recalculations."""
+    if not codes:
+        return {}
+    from data_provider.fetchers.amazingdata.market import get_latest_prices
+
+    return get_latest_prices(codes)
+
+
 class DataFetcherManager:
     """
     数据源策略管理器

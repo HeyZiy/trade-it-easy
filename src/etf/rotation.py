@@ -383,9 +383,9 @@ def rotation_snapshot(decision_date: Optional[date] = None, *,
     if closed_only:
         prices = {}
     elif strict_live:
-        from data_provider.fetchers.amazingdata.market import get_latest_prices
+        from data_provider import latest_live_prices
 
-        prices = get_latest_prices(price_codes + extra)
+        prices = latest_live_prices(price_codes + extra)
     else:
         prices = fetch_prices(price_codes + extra)
     rows, diag = build_rows(bars, prices, decision_date=decision_date,

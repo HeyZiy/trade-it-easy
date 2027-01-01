@@ -31,24 +31,30 @@ LABEL = "跨资产动量"
 
 
 def _account_advice(trade_date, rows, prices, diag, *, dry_run=False, error=None, manual=False):
-    from src.account_advice import publish_rotation
+    from src.account_advice import RotationCycleReport, publish_rotation_cycle
     from src.portfolio_ledger import DEFAULT_PATH
 
     if manual:
-        return publish_rotation(trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
-                                publication_guard=lambda: require_manual_market(date.fromisoformat(trade_date), publishing=True))
+        return publish_rotation_cycle(
+            trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
+            publication_guard=lambda: require_manual_market(date.fromisoformat(trade_date), publishing=True),
+        )
     try:
-        return publish_rotation(trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
-                                dry_run=dry_run, error=error)
+        return publish_rotation_cycle(
+            trade_date, rows, prices, diag, path=Path(DEFAULT_PATH),
+            dry_run=dry_run, error=error,
+        )
     except Exception:
         logger.exception("投资账户轮动建议生成失败")
         if not dry_run:
             try:
-                publish_rotation(trade_date, [], {}, {}, path=Path(DEFAULT_PATH),
-                                 error="账户建议生成失败，等待更新")
+                publish_rotation_cycle(
+                    trade_date, [], {}, {}, path=Path(DEFAULT_PATH),
+                    error="账户建议生成失败，等待更新",
+                )
             except Exception:
                 logger.exception("投资账户建议暂停状态保存失败")
-        return "账户建议生成失败，请检查日志"
+        return RotationCycleReport("账户建议生成失败，请检查日志", issue="账户建议生成失败，请检查日志")
 
 
 def _fmt_score(row) -> str:
@@ -104,12 +110,14 @@ def _pool_and_held(trade_date):
     held = []
     if account.exists():
         snap = PortfolioLedger(account).snapshot(trade_date)
-        held = [r["code"] for r in snap.raw["strategy_positions"] if r["strategy"] == "rotation"]
+        held = [r["code"] for r in snap.positions_for(sleeve="rotation")]
     return pool, held
 
 
-def run(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool = False) -> str:
-    """获取当日截面，发布投资账户建议并生成报告。"""
+def run_cycle(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool = False):
+    """获取当日截面，发布投资账户建议并返回结构化结果。"""
+    from src.account_advice import StrategyCycleResult
+
     trade_date = trade_date or date.today().isoformat()
     decision_date = date.fromisoformat(trade_date)
     try:
@@ -127,7 +135,7 @@ def run(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool
         raise
     if manual and (diag.get("realtime_missing") or any(code not in prices for code in held)):
         raise ValueError("实时行情不完整，未更新正式建议。")
-    account_advice = _account_advice(trade_date, rows, prices, diag, dry_run=dry_run, manual=manual)
+    outcome = _account_advice(trade_date, rows, prices, diag, dry_run=dry_run, manual=manual)
     lines = [
         f"# {LABEL} — {trade_date}",
         "",
@@ -145,8 +153,20 @@ def run(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool
     if diag["realtime_missing"]:
         lines.append(f"- 实时价缺失 {diag['realtime_missing']}/{diag['n']} 只，收盘价仅供展示，本次暂停建议")
     lines += ["", "## 今日截面", "", *_cross_section_table(rows),
-              "", "## 投资账户建议", "", account_advice, ""]
-    return "\n".join(lines)
+              "", "## 投资账户建议", "", outcome.text, ""]
+    paused = bool(missing_codes or diag["realtime_missing"] or outcome.issue)
+    if dry_run:
+        status, message = "dry_run", "只读试运行完成"
+    elif paused:
+        status, message = "paused", outcome.issue or "行情数据不完整，本次暂停建议"
+    else:
+        status, message = "success", "已重算正式调仓建议"
+    return StrategyCycleResult(status=status, message=message, text="\n".join(lines))
+
+
+def run(dry_run: bool = False, trade_date: Optional[str] = None, *, manual: bool = False) -> str:
+    """获取当日截面，发布投资账户建议并生成报告。"""
+    return run_cycle(dry_run=dry_run, trade_date=trade_date, manual=manual).text
 
 
 def run_preview(now: datetime) -> dict:
@@ -216,7 +236,7 @@ def main() -> int:
         logger.info("非交易日 --force：本次只读，不保存建议")
 
     try:
-        report = run(dry_run=dry_run, trade_date=now.date().isoformat(), manual=True) if args.manual_recalculate else run(dry_run=dry_run)
+        cycle = run_cycle(dry_run=dry_run, trade_date=now.date().isoformat(), manual=True) if args.manual_recalculate else run_cycle(dry_run=dry_run)
     except (ValueError, ScheduleConflict) as e:
         if not args.manual_recalculate:
             logger.exception("运行失败")
@@ -228,18 +248,12 @@ def main() -> int:
         return 1
 
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-    print("\n" + report)
-    report_path = save_report(report, "etf_rotation_advice_dry_run" if dry_run else "etf_rotation_advice")
-    if dry_run:
-        status, message = "dry_run", "只读试运行完成"
-    elif "本次暂停建议" in report:
-        status, message = "paused", "行情数据不完整，本次暂停建议"
-    else:
-        status, message = "success", "已重算正式调仓建议"
-    write_result_file(args.result_file, status=status, message=message, report=report_path)
+    print("\n" + cycle.text)
+    report_path = save_report(cycle.text, "etf_rotation_advice_dry_run" if dry_run else "etf_rotation_advice")
+    write_result_file(args.result_file, status=cycle.status, message=cycle.message, report=report_path)
 
     if not (args.no_notify or args.manual_recalculate):
-        notify(report)
+        notify(cycle.text)
 
     logger.info("运行完成")
     return 0
