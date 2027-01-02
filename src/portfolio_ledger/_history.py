@@ -6,7 +6,7 @@ from uuid import uuid4
 from src import portfolio_config
 from src.portfolio_ledger import _valuation as account_valuation
 from src.portfolio_ledger._custody import UNKNOWN
-from src.portfolio_ledger._replay import (cash_allocation, current_owners, money, positive, replay_snapshot,
+from src.portfolio_ledger._replay import (cash_allocation, current_owners, is_external_funding, money, positive, replay_snapshot,
                                          validate_day, validate_history)
 from src.portfolio_ledger._store import first_date, nav_anchor, ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
 from src.trading_calendar import shanghai_today
@@ -140,7 +140,7 @@ def _apply(state, changes, *, today, config, catalog):
     # 保留原有同日顺序。新增入金在当日最先入账，新增交易在当日最后入账。
     incoming.update(e["id"] for e in events if e.get("linked_buy"))
     events.sort(key=lambda e: (e["date"], e["id"] not in incoming))
-    if not events or events[0]["side"] != "deposit":
+    if not events or (events[0]["side"] != "deposit" and not is_external_funding(events[0])):
         raise ValueError("请先补录首笔入金，入金日期不能晚于交易")
     state["events"] = events
     validate_history(state, today=today, config=config, catalog=catalog)

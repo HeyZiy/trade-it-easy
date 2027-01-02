@@ -14,6 +14,7 @@ export function createFundTradeDialog({
     const save = document.querySelector('#fund-save');
     const error = document.querySelector('#fund-error');
     const preview = document.querySelector('#fund-preview');
+    const fundingField = document.querySelector('#fund-funding-field');
     const field = name => form.elements.namedItem(name);
     const buy = side !== 'fund_redeem';
     const registerRedemption = !buy && !edit && !receipt;
@@ -99,6 +100,10 @@ export function createFundTradeDialog({
       : buy ? '申购日期' : linkedRedemption ? '到账日期' : '赎回日期';
     document.querySelector('#fund-qty-field').hidden = pending || confirmedRedemption;
     document.querySelector('#fund-nav-field').hidden = pending;
+    const showFunding = buy && !installment;
+    fundingField.hidden = !showFunding;
+    field('funding').disabled = !showFunding;
+    field('funding').value = (edit?.funding === 'external' || account.fund_pending?.[edit?.pending_id]?.funding === 'external') ? 'external' : 'cash';
     navDay.parentElement.hidden = !!installment;
     navDay.oninvalid = () => { options.open = true; };
     field('nav').oninvalid = () => { options.open = true; };
@@ -190,6 +195,7 @@ export function createFundTradeDialog({
         const fee = draftFeeObject();
         if (fee) payload.subscription_fee = fee;
       }
+      if (showFunding) payload.funding = field('funding').value;
       return payload;
     }
 
@@ -243,10 +249,13 @@ export function createFundTradeDialog({
       summary.textContent = [shifted && `净值日 ${navDay.value}`, confirmation, (accountFee || confirming) && feeLabel].filter(Boolean).join(' · ');
       summary.hidden = !(pending || confirming) || !summary.textContent;
       preview.hidden = confirming;
-      preview.textContent = owner.value
-        ? `${strategyName(owner.value)}现金 ${money(data.owner_cash)} 元 · ${registerRedemption ? '可申请赎回' : '持有'} ${fundShares(registerRedemption ? available : held)} 份${finite(data.cash_delta) ? ` · 记账后现金 ${money(data.owner_cash_after)} 元` : ''}`
-        : '请选择所属策略。';
-      if (location?.id) preview.textContent += ' · 账户现金 ' + money(location.cash) + ' 元';
+      const isExternal = showFunding && field('funding').value === 'external';
+      preview.textContent = !owner.value
+        ? '请选择所属策略。'
+        : isExternal
+        ? `外部直买 · 不扣${strategyName(owner.value)}现金，计入累计净投入`
+        : `${strategyName(owner.value)}现金 ${money(data.owner_cash)} 元 · ${registerRedemption ? '可申请赎回' : '持有'} ${fundShares(registerRedemption ? available : held)} 份${finite(data.cash_delta) ? ` · 记账后现金 ${money(data.owner_cash_after)} 元` : ''}`;
+      if (location?.id && !isExternal) preview.textContent += ' · 账户现金 ' + money(location.cash) + ' 元';
 
       if (registerRedemption) {
         if (!manualCashDate && data.fund?.expected_cash_date) {
@@ -498,6 +507,7 @@ export function createFundTradeDialog({
           };
           if (account.trading_accounts) payload.trading_account = field('trading_account').value;
           if (edit) payload.event_id = edit.id;
+          if (showFunding) payload.funding = field('funding').value;
           if (registerRedemption) {
             payload.side = 'fund_redeem_pending';
             payload.auto_confirm = true;

@@ -12,6 +12,7 @@ from src.portfolio_ledger import (
     DeleteSubscriptionPreviewQuery,
     EditContextQuery,
     EditEvent,
+    EventPreviewQuery,
     FILENAME,
     FixedClock,
     PortfolioLedger,
@@ -612,3 +613,216 @@ def test_cash_rebalance_requires_full_valuation_and_current_revision(path):
         ledger.preview(CashRebalancePreviewQuery(stale))
     with pytest.raises(ValueError, match="待估值"):
         ledger.preview(CashRebalancePreviewQuery(ledger.snapshot().revision))
+
+
+def test_external_fund_buy_moves_before_anchor_and_deletes_cleanly(path):
+    ledger = PortfolioLedger(path)
+    before = ledger.snapshot("2025-01-07")
+    target = _record(
+        path,
+        "fund_buy",
+        date="2025-01-06",
+        strategy="holding_area",
+        code="163406",
+        amount=600,
+        qty=300,
+        nav=2,
+        nav_date="2025-01-06",
+        funding="external",
+    )
+    after_buy = ledger.snapshot("2025-01-07")
+    assert after_buy.raw["cash"] == before.raw["cash"]
+    assert after_buy.raw["cash_by_strategy"]["holding_area"] == 0.0
+    assert after_buy.raw["strategy_pnl"]["holding_area"] == 0.0
+
+    rev = after_buy.revision
+    ctx = ledger.preview(EditContextQuery(target["id"], rev))
+    assert ctx["min_date"] == "1990-12-19"
+
+    payload = {
+        "side": "fund_buy",
+        "strategy": "holding_area",
+        "code": "163406",
+        "date": "2024-12-20",
+        "amount": 600,
+        "qty": 300,
+        "nav": 2,
+        "nav_date": "2024-12-20",
+        "funding": "external",
+    }
+    preview = ledger.preview(EventPreviewQuery(event_id=target["id"], payload=payload, revision=rev))
+    assert preview["valid"] is True
+    assert preview["cash_delta"] == 0.0
+
+    after_event = ledger.apply(EditEvent(target["id"], payload, request_id=str(uuid4()), revision=rev))
+    assert after_event["date"] == "2024-12-20"
+    assert after_event["funding"] == "external"
+    raw = read_ledger_raw(path)
+    assert raw["history_pending"] is True
+    assert raw["events"][0]["id"] == target["id"]
+
+    after_move = ledger.snapshot("2025-01-07")
+    assert after_move.raw["cash"] == before.raw["cash"]
+    assert after_move.raw["strategy_pnl"]["holding_area"] == 0.0
+    assert after_move.fund_positions["163406"]["qty"] == 300.0
+
+    ledger.apply(DeleteSubscription(target["id"], request_id=str(uuid4()), revision=after_move.revision))
+    after_delete = ledger.snapshot("2025-01-07")
+    assert after_delete.raw["cash"] == before.raw["cash"]
+    assert not after_delete.fund_positions
+
+
+def test_external_listed_buy_skips_cash_and_tracks_fee_pnl(path):
+    ledger = PortfolioLedger(path)
+    before = ledger.snapshot("2025-01-07")
+    assert before.raw["cash_by_strategy"]["rotation"] == 0.0
+    preview = ledger.preview(
+        EventPreviewQuery(
+            payload={
+                "side": "buy",
+                "strategy": "rotation",
+                "code": "510300",
+                "date": "2025-01-06",
+                "qty": 100,
+                "price": 5.0,
+                "fee": 5.0,
+                "funding": "external",
+            },
+            revision=before.revision,
+        )
+    )
+    assert preview["valid"] is True
+    assert preview["cash_delta"] == 0.0
+    _record(
+        path,
+        "buy",
+        date="2025-01-06",
+        strategy="rotation",
+        code="510300",
+        qty=100,
+        price=5.0,
+        fee=5.0,
+        funding="external",
+    )
+    after = ledger.snapshot("2025-01-07")
+    assert after.raw["cash"] == before.raw["cash"]
+    assert after.raw["cash_by_strategy"]["rotation"] == 0.0
+    assert after.raw["strategy_pnl"]["rotation"] == -5.0
+
+
+def test_external_fund_pending_confirm_edit_and_void(path, monkeypatch):
+    monkeypatch.setattr("data_provider.fund_nav.latest_fund_nav", lambda code, day: (day, 2.0))
+    ledger = PortfolioLedger(path)
+    before = ledger.snapshot("2025-01-07")
+    order = _record(
+        path,
+        "fund_pending",
+        date="2025-01-06",
+        strategy="holding_area",
+        code="163406",
+        amount=400,
+        nav_date="2025-01-06",
+        subscription_fee={"kind": "none", "value": 0},
+        funding="external",
+    )
+    assert ledger.snapshot("2025-01-07").raw["cash"] == before.raw["cash"]
+    ledger.reconcile({"funds"}, asof="2025-01-07")
+    confirm = next(row for row in read_ledger_raw(path)["events"] if row["side"] == "fund_confirm")
+    rev = ledger.snapshot().revision
+    ctx = ledger.preview(EditContextQuery(confirm["id"], rev))
+    assert ctx["min_date"] == "1990-12-19"
+    assert ctx["event"]["funding"] == "external"
+    ledger.apply(
+        EditEvent(
+            confirm["id"],
+            {
+                "side": "fund_confirm",
+                "strategy": "holding_area",
+                "code": "163406",
+                "date": confirm["date"],
+                "subscription_date": "2024-12-28",
+                "amount": 400,
+                "qty": confirm["qty"],
+                "nav": 2.0,
+                "nav_date": "2024-12-28",
+                "funding": "external",
+            },
+            request_id=str(uuid4()),
+            revision=rev,
+        )
+    )
+    assert next(row for row in read_ledger_raw(path)["events"] if row["id"] == order["id"])["date"] == "2024-12-28"
+    assert ledger.snapshot("2025-01-07").raw["cash"] == before.raw["cash"]
+
+    # Voiding an external pending subscription must also leave cash untouched.
+    void_order = _record(
+        path,
+        "fund_pending",
+        date="2025-01-07",
+        strategy="holding_area",
+        code="001821",
+        amount=300,
+        nav_date="2025-01-07",
+        subscription_fee={"kind": "none", "value": 0},
+        funding="external",
+    )
+    _record(path, "fund_void", date="2025-01-07", strategy="holding_area", code="001821", voided_pending_id=void_order["id"])
+    after_void = ledger.snapshot("2025-01-07")
+    assert after_void.raw["cash"] == before.raw["cash"]
+    assert after_void.raw["cash_by_strategy"]["holding_area"] == 0.0
+    assert "001821" not in after_void.raw["fund_pending"]
+
+
+def test_external_funding_rejects_invalid_sides_and_values(path):
+    with pytest.raises(ValueError, match="仅买入或申购"):
+        _record(path, "sell", code="588000", qty=100, price=2, fee=0, funding="external")
+    with pytest.raises(ValueError, match="资金来源无效"):
+        _record(
+            path,
+            "fund_buy",
+            date="2025-01-06",
+            strategy="holding_area",
+            code="163406",
+            amount=100,
+            qty=50,
+            nav=2,
+            nav_date="2025-01-06",
+            funding="card",
+        )
+
+
+def test_edit_fund_buy_switches_cash_to_external_and_backdates(path):
+    ledger = PortfolioLedger(path)
+    _record(path, "deposit", date="2025-01-06", amount=500, strategy="holding_area")
+    target = _record(
+        path,
+        "fund_buy",
+        date="2025-01-06",
+        strategy="holding_area",
+        code="163406",
+        amount=500,
+        qty=250,
+        nav=2,
+        nav_date="2025-01-06",
+    )
+    rev = ledger.snapshot().revision
+    payload = {
+        "side": "fund_buy",
+        "strategy": "holding_area",
+        "code": "163406",
+        "date": "2025-01-03",
+        "amount": 500,
+        "qty": 250,
+        "nav": 2,
+        "nav_date": "2025-01-03",
+    }
+    cash_preview = ledger.preview(EventPreviewQuery(event_id=target["id"], payload=payload, revision=rev))
+    assert cash_preview["valid"] is False
+    assert "现金不足" in cash_preview["validation_error"]
+    ext_preview = ledger.preview(EventPreviewQuery(event_id=target["id"], payload={**payload, "funding": "external"}, revision=rev))
+    assert ext_preview["valid"] is True
+    assert ext_preview["cash_delta"] == 0.0
+    ledger.apply(EditEvent(target["id"], {**payload, "funding": "external"}, request_id=str(uuid4()), revision=rev))
+    after = ledger.snapshot("2025-01-07")
+    assert after.raw["cash_by_strategy"]["holding_area"] == 500.0
+    assert after.fund_positions["163406"]["date"] == "2025-01-03"

@@ -290,6 +290,7 @@ class EventDraft:
         self.fee_kind = holding_kind(self.code) if (self.trade and len(self.code) == 6 and self.code.isdigit()) else None
         self.cash_delta: float | None = None
         rules = (self.config or {}).get("trade_fees", {})
+        external = side in {"buy", "fund_buy", "fund_pending"} and payload.get("funding") == "external"
         if self.trade:
             rule = None if self.editing else rules.get(self.fee_kind or "")
             has_amount = self.qty is not None and self.qty > 0 and self.price is not None and self.price > 0
@@ -305,7 +306,11 @@ class EventDraft:
             elif rule is None:
                 self.fee = 0.0
             if self.amount is not None and self.fee is not None:
-                self.cash_delta = round(-self.amount - self.fee if side == "buy" else self.amount - self.fee, 2)
+                self.cash_delta = (
+                    0.0
+                    if external
+                    else round(-self.amount - self.fee if side == "buy" else self.amount - self.fee, 2)
+                )
         elif side in {
             "deposit",
             "withdraw",
@@ -317,11 +322,15 @@ class EventDraft:
         }:
             if self.amount_input is not None and self.amount_input > 0:
                 self.amount = round(self.amount_input, 2)
-                self.cash_delta = round(
-                    -self.amount
-                    if side in {"withdraw", "cash_transfer", "fund_buy", "fund_pending"}
-                    else self.amount,
-                    2,
+                self.cash_delta = (
+                    0.0
+                    if external
+                    else round(
+                        -self.amount
+                        if side in {"withdraw", "cash_transfer", "fund_buy", "fund_pending"}
+                        else self.amount,
+                        2,
+                    )
                 )
 
     # ------------------------------------------------------------------ validation
@@ -414,6 +423,8 @@ class EventDraft:
         if side == "buy" and self.qty is not None and self.qty > 0 and self.qty % 100 != 0:
             return ValidationIssue("qty", "买入份额须为100份的整数倍。")
         custody = self.custody
+        if "funding" in payload and payload.get("funding") not in (None, "", "cash", "external"):
+            return ValidationIssue("funding", "资金来源无效")
         if (
             not self.assign
             and self.cash_delta is not None
@@ -448,11 +459,16 @@ class EventDraft:
         if not isinstance(day, str):
             return ValidationIssue("date", "请选择有效日期")
         if not self.history:
-            return None if self.side == "deposit" else ValidationIssue(None, "请先登记入金")
+            return (
+                None
+                if self.side == "deposit"
+                or (self.side in {"buy", "fund_buy", "fund_pending"} and self.payload.get("funding") == "external")
+                else ValidationIssue(None, "请先登记入金")
+            )
         if day < self.history[-1]["date"]:
             if self.side not in {"fund_pending", "fund_buy"}:
                 return ValidationIssue("date", "发生日期不能早于上笔流水")
-            if day < self.history[0]["date"]:
+            if day < self.history[0]["date"] and self.payload.get("funding") != "external":
                 return ValidationIssue("date", "申购日期不能早于首笔入金")
         return None
 
@@ -478,6 +494,10 @@ class EventDraft:
             self.commission = event.get("commission", 0.0)
             self.stamp_duty = event.get("stamp_duty", 0.0)
             self.automatic_fee = True
-        self.cash_delta = round(-self.amount - self.fee if self.side == "buy" else self.amount - self.fee, 2)
+        self.cash_delta = (
+            0.0
+            if self.side == "buy" and event.get("funding") == "external"
+            else round(-self.amount - self.fee if self.side == "buy" else self.amount - self.fee, 2)
+        )
         if self.owner_cash is not None:
             self.owner_cash_after = round(self.owner_cash + self.cash_delta, 2)

@@ -7,7 +7,7 @@ import threading
 from data_provider.closing_prices import HistoryPrices
 from src.portfolio_ledger import _benchmarks, _valuation
 from src.portfolio_ledger._history import backup
-from src.portfolio_ledger._replay import daily_views, positive
+from src.portfolio_ledger._replay import daily_views, is_external_funding, positive
 from src.portfolio_ledger._store import nav_anchor, ledger_revision, locked_bundle, read_ledger_raw, write_ledger_raw
 from src.trading_calendar import SHANGHAI
 
@@ -21,7 +21,7 @@ def rebuild_records(state, sessions, fetch, *, config, catalog):
         return []
     old = {r["date"]: r for r in state["records"]}
     days = sorted({d for d in sessions if d > anchor})
-    flows = [e for e in state["events"] if e["side"] in {"deposit", "withdraw"}]
+    flows = [e for e in state["events"] if e["side"] in {"deposit", "withdraw"} or is_external_funding(e)]
     dependency = None
     # 旧记录中的 positions 可能含缺价时的账面价格，禁止它们进入下一日的入金估值。
     source = {**state, "records": [old[anchor]],

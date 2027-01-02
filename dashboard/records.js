@@ -71,7 +71,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       <div id="record-results"></div></section>`;
   }
 
-  const typeLabels = {pending_assign:'在途申购归属划转', fund_buy:'纳入已有持仓'};
+  const typeLabels = {pending_assign:'在途申购归属划转', fund_buy:'场外申购'};
   const recordType = row => row.kind === 'pending' ? 'pending_assign' : row.side;
 
   function recordAccounts(row) {
@@ -93,7 +93,8 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
   }
 
   function recordLabel(row) {
-    if (typeLabels[recordType(row)]) return typeLabels[recordType(row)];
+    const ext = row.funding === 'external' ? ' · 外部直买' : '';
+    if (typeLabels[recordType(row)]) return typeLabels[recordType(row)] + ext;
     if (row.side === 'fund_redeem' && row.pending_id) return row.scheduled ? '赎回按预计日结转' : '场外赎回实收';
     if (['fund_pending', 'fund_confirm', 'fund_void'].includes(row.side)) {
       const account = currentAccount();
@@ -102,9 +103,9 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
       const label = row.confirmation ? '场外申购 · 已确认' : row.side === 'fund_pending'
         ? (account.fund_pending?.[row.id] ? '场外申购 · 待确认' : '场外申购 · 已撤销')
         : SIDES[row.side];
-      return `${label} · ${source}`;
+      return `${label} · ${source}${ext}`;
     }
-    return SIDES[row.side] || row.side;
+    return (SIDES[row.side] || row.side) + ext;
   }
 
   function recordAmount(row) {

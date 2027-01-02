@@ -70,6 +70,9 @@ export function createEntryDialog({
       for (const key of ['side', 'date', 'code', 'qty', 'price', 'fee', 'strategy', 'from_strategy', 'amount']) {
         if (options.edit[key] !== undefined) field(key).value = options.edit[key];
       }
+      field('funding').value = options.edit.funding === 'external' ? 'external' : 'cash';
+    } else {
+      field('funding').value = 'cash';
     }
     const kind = field('kind');
     kind.value = options.edit ? options.edit.kind || 'listed' : suggestion?.kind || '';
@@ -95,6 +98,7 @@ export function createEntryDialog({
           strategy: field('strategy').value,
         });
         if (options.edit || field('fee').value !== '') payload.fee = field('fee').value === '' ? null : Number(field('fee').value);
+        if (side === 'buy') payload.funding = field('funding').value;
       } else {
         Object.assign(payload, {
           amount: field('amount').value === '' ? null : Number(field('amount').value),
@@ -142,6 +146,8 @@ export function createEntryDialog({
       document.querySelector('#entry-qty-label').textContent = assign ? '划转份额' : '成交份额';
       document.querySelector('[data-cash-field]').hidden = trade || assign;
       field('amount').disabled = trade || assign;
+      document.querySelector('#entry-funding-field').hidden = side !== 'buy';
+      field('funding').disabled = side !== 'buy';
       field('amount').parentElement.firstChild.textContent = cashTransfer ? '划转金额 / 元' : side === 'withdraw' ? '转出金额 / 元' : '到账金额 / 元';
       const owner = internal ? source.value : field('strategy').value;
       const code = field('code').value;
@@ -223,6 +229,8 @@ export function createEntryDialog({
       if (preview.hidden) preview.textContent = '';
       else if (cashTransfer) {
         preview.textContent = `${ownerName}划出 ${money(data.amount)} 元后剩余 ${money(data.owner_cash_after)} 元；${strategyName(field('strategy').value)}收到后余额 ${money(data.target_cash_after)} 元。账户总现金不变。`;
+      } else if (side === 'buy' && field('funding').value === 'external') {
+        preview.textContent = `成交金额 ${money(data.amount)} 元 · 手续费 ${money(data.fee || 0)} 元${feeDetails}。外部直买 · 不扣${ownerName || '所选策略'}现金，计入累计净投入。`;
       } else {
         const delta = data.cash_delta || 0;
         preview.textContent = `${trade ? `成交金额 ${money(data.amount)} 元 · 手续费 ${money(data.fee || 0)} 元${feeDetails}。` : ''}现金${delta >= 0 ? '增加' : '减少'} ${money(Math.abs(delta))} 元；${ownerName || '所选策略'}记账后余额 ${finite(data.owner_cash_after) ? money(data.owner_cash_after) : '—'} 元。`;

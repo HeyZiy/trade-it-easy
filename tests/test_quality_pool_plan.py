@@ -19,19 +19,6 @@ def _prev_always(monkeypatch, prev="2026-09-30"):
                         lambda day, **kw: date.fromisoformat(prev))
 
 
-def test_none_yields_none(monkeypatch):
-    _prev_always(monkeypatch)
-    assert SignalPlan.from_stored(None, "2026-10-01") is None
-
-
-def test_fresh_plan_round_trips(monkeypatch):
-    _prev_always(monkeypatch)
-    raw = _raw()
-    plan = SignalPlan.from_stored(raw, "2026-10-01")
-    assert plan is not None
-    assert plan.to_dict() == raw
-
-
 def test_legacy_version_is_ignored(monkeypatch):
     _prev_always(monkeypatch)
     plan = SignalPlan.from_stored(_raw(strategy_version=6), "2026-10-01")

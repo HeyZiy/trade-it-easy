@@ -109,6 +109,36 @@ def cash_allocation(values: Any, total: float) -> dict[str, float]:
     return allocated
 
 
+EXTERNAL_FUNDING_SIDES = frozenset({"buy", "fund_buy", "fund_pending"})
+
+
+def is_external_funding(event: dict[str, Any]) -> bool:
+    """Whether a purchase event brings its own outside capital instead of spending ledger cash."""
+    return event.get("side") in EXTERNAL_FUNDING_SIDES and event.get("funding") == "external"
+
+
+def _validate_funding(value: Any, side: str) -> str:
+    if value in (None, "", "cash"):
+        return "cash"
+    if value != "external":
+        raise ValueError("资金来源无效")
+    if side not in EXTERNAL_FUNDING_SIDES and side != "fund_confirm":
+        raise ValueError("仅买入或申购支持外部直买")
+    return "external"
+
+
+def _attach_flow_prices(event: dict[str, Any], view: dict[str, Any]) -> None:
+    event["valuation_prices"] = dict(view["prices"])
+    funds = view["fund_positions"]
+    if funds:
+        event["fund_valuation_prices"] = {code: row["book_price"] for code, row in funds.items()}
+    if any(key != "core" for key in view["strategy_fund_positions"]):
+        event["strategy_fund_valuation_prices"] = {
+            key: {code: row["book_price"] for code, row in positions.items()}
+            for key, positions in view["strategy_fund_positions"].items()
+        }
+
+
 def fund_code(value: Any) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{6}", value):
         raise ValueError("请输入六位场外基金代码")
@@ -269,10 +299,13 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
     amount = payload.get("amount")
     if not positive(amount) or round(amount, 2) != amount:
         raise ValueError("实际金额须为正数，最多两位小数")
-    if side in {"fund_buy", "fund_pending"} and amount > view["cash_by_strategy"][strategy]:
+    funding = _validate_funding(payload.get("funding"), side) if side in EXTERNAL_FUNDING_SIDES else "cash"
+    if side in {"fund_buy", "fund_pending"} and funding != "external" and amount > view["cash_by_strategy"][strategy]:
         shortfall = amount - view["cash_by_strategy"][strategy]
         raise ValueError(f"{day} {portfolio_config.OWNER_NAMES[strategy]}现金不足，还差 {shortfall:.2f} 元")
     result: dict[str, Any] = {"code": code, "amount": amount, "strategy": strategy}
+    if funding == "external":
+        result["funding"] = "external"
     if side == "fund_buy" and "original_buy_date" in payload:
         raise ValueError("请直接填写申购日期，不再单独登记原始买入日")
     if receipt_only and redemption:
@@ -403,6 +436,8 @@ def make_event(
     if dca is not None:
         event["dca"] = dca
     normalized = current_owners(payload)
+    if "funding" in normalized:
+        _validate_funding(normalized["funding"], side)
     if side in FUND_TRADES:
         fund_payload = normalized
         fund_subscription_fee = (config or {}).get("fund_subscription_fee")
@@ -474,12 +509,15 @@ def make_event(
         strategy = normalized["strategy"]
         if strategy not in portfolio_config.OWNER_NAMES:
             raise ValueError("策略标记无效")
-        if side == "buy" and round(qty * price + fee, 2) > view["cash_by_strategy"][strategy]:
+        funding = _validate_funding(normalized.get("funding"), side) if side == "buy" else "cash"
+        if side == "buy" and funding != "external" and round(qty * price + fee, 2) > view["cash_by_strategy"][strategy]:
             shortfall = round(qty * price + fee, 2) - view["cash_by_strategy"][strategy]
             raise ValueError(f"该策略现金不足，还差 {shortfall:.2f} 元")
         if side == "sell" and round(view["cash_by_strategy"][strategy] + qty * price - fee, 2) < 0:
             raise ValueError("该策略现金不足以扣除费用")
         event.update(code=code, qty=qty, price=price, fee=float(fee), strategy=strategy)
+        if funding == "external":
+            event["funding"] = "external"
     else:
         strategy = normalized["strategy"]
         if strategy not in portfolio_config.OWNER_NAMES:
@@ -494,15 +532,9 @@ def make_event(
         event["amount"] = amount
         event["strategy"] = strategy
         if side in {"deposit", "withdraw"}:
-            event["valuation_prices"] = dict(view["prices"])
-            funds = view["fund_positions"]
-            if funds:
-                event["fund_valuation_prices"] = {code: row["book_price"] for code, row in funds.items()}
-            if any(key != "core" for key in view["strategy_fund_positions"]):
-                event["strategy_fund_valuation_prices"] = {
-                    key: {code: row["book_price"] for code, row in positions.items()}
-                    for key, positions in view["strategy_fund_positions"].items()
-                }
+            _attach_flow_prices(event, view)
+    if is_external_funding(event):
+        _attach_flow_prices(event, view)
     if event.get("kind") != "pending" and side not in REDEMPTION_ORDERS and not event.get("receipt_only"):
         if side == "fund_redeem" and "pending_id" in event:
             normalized = {**normalized, "trading_account": event["trading_account"]}
@@ -721,6 +753,18 @@ class _Replay:
         elif delta > 0:
             self.units_by_strategy[key] = asset + delta
 
+    def _record_external_flow(self, strategy: str, delta: float, event: dict[str, Any]) -> None:
+        self.marks.update(event.get("valuation_prices", {}))
+        assets = self._strategy_assets(
+            self.marks,
+            event.get("fund_valuation_prices"),
+            event.get("strategy_fund_valuation_prices"),
+        )
+        equity = math.fsum(assets.values())
+        self._flow_units(strategy, delta, assets)
+        self.units += delta / (equity / self.units) if self.units else delta
+        self.net_flows += delta
+
     def _apply_fund_trade(self, event: dict[str, Any]) -> None:
         side = event["side"]
         strategy = event.get("strategy", "core")
@@ -729,9 +773,17 @@ class _Replay:
                 **{k: v for k, v in event.items() if k != "request"},
                 "strategy": strategy,
             }
+            if is_external_funding(event):
+                self._record_external_flow(strategy, event["amount"], event)
+                self.net_capital[strategy] += event["amount"]
+                return
             change = -event["amount"]
         elif side == "fund_void":
-            del self.fund_pending[event["voided_pending_id"]]
+            order = self.fund_pending.pop(event["voided_pending_id"])
+            if order.get("funding") == "external":
+                self._record_external_flow(strategy, -event["amount"], event)
+                self.net_capital[strategy] -= event["amount"]
+                return
             change = event["amount"]
         elif event.get("receipt_only"):
             del self.fund_redeem_receivables[event["pending_id"]]
@@ -739,6 +791,11 @@ class _Replay:
         else:
             if side == "fund_redeem" and "pending_id" in event:
                 del self.fund_redeem_pending[event["pending_id"]]
+            if side == "fund_buy" and is_external_funding(event):
+                self._record_external_flow(strategy, float(event["amount"]), event)
+                change = self._apply_fund_shares(event, strategy)
+                self.net_capital[strategy] -= change
+                return
             change = self._apply_fund_shares(event, strategy)
         self.cash += change
         self.cash_by_strategy[strategy] += change
@@ -905,16 +962,21 @@ class _Replay:
                 {"code": code, "name": name, "strategy": strategy, "count": 0, "avail_count": 0},
             )
             row["name"] = name
-            self.marks[code] = price
             if side == "buy":
+                amount = round(qty * price + event["fee"], 2)
+                external = is_external_funding(event)
+                if external:
+                    self._record_external_flow(strategy, amount, event)
+                self.marks[code] = price
                 row["count"] += qty
                 if event.get("settled"):
                     row["avail_count"] += qty
-                amount = round(qty * price + event["fee"], 2)
-                self.cash -= amount
-                self.cash_by_strategy[strategy] -= amount
+                if not external:
+                    self.cash -= amount
+                    self.cash_by_strategy[strategy] -= amount
                 self.net_capital[strategy] += amount
             else:
+                self.marks[code] = price
                 row["count"] -= qty
                 row["avail_count"] = max(0, row["avail_count"] - qty)
                 amount = round(qty * price - event["fee"], 2)
@@ -923,9 +985,9 @@ class _Replay:
                 self.net_capital[strategy] -= amount
         self.custody.apply(event, self.cash - cash_before)
 
-    def validation_view(self, day: str, side: str | None) -> dict[str, Any]:
+    def validation_view(self, day: str, side: str | None, *, external: bool = False) -> dict[str, Any]:
         """Lightweight view for constraint checks during replay; skips NAV/PnL valuation when unused."""
-        if side in {"deposit", "withdraw", "assign"}:
+        if side in {"deposit", "withdraw", "assign"} or external:
             return self.view(day)
         self._advance(day)
         strategy_positions: list[dict[str, Any]] = []
@@ -1131,15 +1193,25 @@ def replay_edit(
         debit_day = validate_day(payload.get("subscription_date", pending["date"]), today=today)
         if debit_day > day:
             raise ValueError("申购日期不能晚于份额确认日")
-        events[pending_index] = {**pending, "date": debit_day, "nav_date": payload.get("nav_date")}
+        updated_pending = {**pending, "date": debit_day, "nav_date": payload.get("nav_date")}
+        if debit_day != pending["date"]:
+            for price_key in ("valuation_prices", "fund_valuation_prices", "strategy_fund_valuation_prices"):
+                updated_pending.pop(price_key, None)
+        if "funding" in payload:
+            next_funding = _validate_funding(payload.get("funding"), "fund_pending")
+            if next_funding == "external":
+                updated_pending["funding"] = "external"
+            else:
+                updated_pending.pop("funding", None)
+        events[pending_index] = updated_pending
     elif old["side"] in {"fund_pending", "fund_buy"}:
         events[index] = {**old, "date": day}
     elif not min_day <= day <= max_day:
         raise ValueError("更正日期须在相邻流水日期之间")
     if old["side"] in SUBSCRIPTION_EVENTS:
         events.sort(key=lambda row: row["date"])
-        if events[0]["side"] != "deposit":
-            raise ValueError("申购日期不能早于首笔入金")
+        if events[0]["side"] != "deposit" and not is_external_funding(events[0]):
+            raise ValueError("申购日期不能早于首笔入金或外部直买")
         index = next(i for i, row in enumerate(events) if row["id"] == old["id"])
     if old.get("receipt_only"):
         if payload.get("pending_id", old["pending_id"]) != old["pending_id"]:
@@ -1231,7 +1303,7 @@ def _replay_correction(
                 candidate,
                 stored["id"],
                 event_day,
-                replay.validation_view(event_day, candidate.get("side")),
+                replay.validation_view(event_day, candidate.get("side"), external=is_external_funding(candidate)),
                 today=today,
                 config=replay_config,
                 allow_book_value=stored.get("transfer_basis") == "book",

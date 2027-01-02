@@ -331,8 +331,9 @@ export function createPortfolioView({
   }
 
   function rotationPositionTable(strategy) {
+    const rotation = strategy.id === 'rotation';
     const suggestions = strategy.suggestions || [];
-    const crossSection = strategy.cross_section || [];
+    const crossSection = rotation ? (strategy.cross_section || []) : [];
     const metricsByCode = new Map(crossSection.map(row => [row.code, row]));
     const fmtScore = v => finite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(4)}` : '—';
     const fmtR2 = v => finite(v) ? v.toFixed(2) : '—';
@@ -347,13 +348,12 @@ export function createPortfolioView({
     }).join('')}</tbody></table></div></details>` : '';
 
     const codes = [...new Set([...strategy.positions.map(row=>row.code),...suggestions.map(row=>row.code)])];
-    const status = `<p class="subtle${strategy.id==='rotation' ? ' rotation-status' : ''}">${esc(strategy.advice_status || '等待交易日更新')}${strategy.signal_date ? ` · 信号日期 ${esc(strategy.signal_date)}` : ''}</p>`;
+    const status = `<p class="subtle${rotation ? ' rotation-status' : ''}">${esc(strategy.advice_status || '等待交易日更新')}${strategy.signal_date ? ` · 信号日期 ${esc(strategy.signal_date)}` : ''}</p>`;
     if (!codes.length) return `${status}<div class="empty">暂无持仓与调仓信号</div>${crossSectionPanel}`;
     const rows = sortRows(codes.map(code=>{
       const position = strategy.positions.find(row=>row.code===code);
       const index = suggestions.findIndex(row=>row.code===code);
       const item = suggestions[index];
-      const rotation = strategy.id==='rotation';
       const anchor = rotation && item ? ` id="rotation-order-${index}" tabindex="-1"` : '';
       const metric = metricsByCode.get(code);
       const warnings = metric?.warnings || [];
@@ -370,6 +370,9 @@ export function createPortfolioView({
         ? `持有 ${number(position.count)} 份 · ${amount(position.market_value)}${finite(position.market_value) ? ' 元' : ''}`
         : '未持仓';
       const mobileMetrics = metric ? `<br>斜率 ${fmtScore(metric.score)} · R² ${fmtR2(metric.r2)} · 近5日 ${fmtRet5(metric.ret5)}` : '';
+      const metricCells = rotation
+        ? `<td class="num">${fmtScore(metric?.score)}</td><td class="num${r2Warn ? ' is-warn' : ''}">${fmtR2(metric?.r2)}</td><td class="num${ret5Warn ? ' is-warn' : ''}">${fmtRet5(metric?.ret5)}</td>`
+        : '';
       return {
         name: position?.name || item?.name || code,
         qty: finite(position?.count) ? position.count : null,
@@ -378,10 +381,13 @@ export function createPortfolioView({
         score: finite(metric?.score) ? metric.score : null,
         r2: finite(metric?.r2) ? metric.r2 : null,
         ret5: finite(metric?.ret5) ? metric.ret5 : null,
-        html: `<tr${anchor}${item ? ' class="allocation-attention"' : ''}><td>${esc(position?.name || item?.name || code)}<small>${esc(code)}</small><span class="allocation-mobile-values">${mobileHolding}${reference}${mobileMetrics}</span></td><td class="num">${number(position?.count || 0)}</td><td class="num">${quotePrice({close:quote})}</td><td class="num">${position ? amount(position.market_value) : '—'}</td><td class="num">${fmtScore(metric?.score)}</td><td class="num${r2Warn ? ' is-warn' : ''}">${fmtR2(metric?.r2)}</td><td class="num${ret5Warn ? ' is-warn' : ''}">${fmtRet5(metric?.ret5)}</td><td>${signal}</td><td>${positionActions(code,strategy.id,(position?.count || 0)>0,item ? {...item,index} : null)}${item ? `<button type="button" class="text-button signal-dismiss" data-dismiss="${index}">本轮忽略</button>` : ''}</td></tr>`,
+        html: `<tr${anchor}${item ? ' class="allocation-attention"' : ''}><td>${esc(position?.name || item?.name || code)}<small>${esc(code)}</small><span class="allocation-mobile-values">${mobileHolding}${reference}${mobileMetrics}</span></td><td class="num">${number(position?.count || 0)}</td><td class="num">${quotePrice({close:quote})}</td><td class="num">${position ? amount(position.market_value) : '—'}</td>${metricCells}<td>${signal}</td><td>${positionActions(code,strategy.id,(position?.count || 0)>0,item ? {...item,index} : null)}${item ? `<button type="button" class="text-button signal-dismiss" data-dismiss="${index}">本轮忽略</button>` : ''}</td></tr>`,
       };
     }), sorts.rotation, (row,key)=>row[key]);
-    return `${status}<div class="table-wrap"><table class="allocation-table rotation-allocation-table${strategy.id==='rotation' ? ' rotation-orders' : ''}"><thead><tr>${sortTh('标的','name',sorts.rotation)}${sortTh('持有份额','qty',sorts.rotation,true)}${sortTh('参考价 / 元','price',sorts.rotation,true)}${sortTh('持仓市值 / 元','amount',sorts.rotation,true)}${sortTh('20日斜率','score',sorts.rotation,true)}${sortTh('R²','r2',sorts.rotation,true)}${sortTh('近5日','ret5',sorts.rotation,true)}<th scope="col">本轮信号 / 提示</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}</tbody></table></div>${crossSectionPanel}`;
+    const metricHeaders = rotation
+      ? `${sortTh('20日斜率','score',sorts.rotation,true)}${sortTh('R²','r2',sorts.rotation,true)}${sortTh('近5日','ret5',sorts.rotation,true)}`
+      : '';
+    return `${status}<div class="table-wrap"><table class="allocation-table rotation-allocation-table${rotation ? ' rotation-orders' : ''}"><thead><tr>${sortTh('标的','name',sorts.rotation)}${sortTh('持有份额','qty',sorts.rotation,true)}${sortTh('参考价 / 元','price',sorts.rotation,true)}${sortTh('持仓市值 / 元','amount',sorts.rotation,true)}${metricHeaders}<th scope="col">本轮信号 / 提示</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}</tbody></table></div>${crossSectionPanel}`;
   }
 
   function bindReconciliation(account) {

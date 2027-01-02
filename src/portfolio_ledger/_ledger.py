@@ -48,6 +48,7 @@ from src.portfolio_ledger._replay import (
     current_owners,
     display_event,
     fund_code,
+    is_external_funding,
     make_event,
     positive,
     redemption_proceeds,
@@ -495,7 +496,9 @@ def _edit_location(
         raise ValidationError("撤销流水不可更正")
     if old["side"] in SUBSCRIPTION_EVENTS:
         latest = old["date"] if old["side"] == "fund_confirm" else today.isoformat()
-        return index, first_date(state), latest
+        order = _subscription_order(events, old)
+        earliest = "1990-12-19" if is_external_funding(order) else first_date(state)
+        return index, earliest, latest
     min_day = events[index - 1]["date"] if index else "1990-12-19"
     max_day = events[index + 1]["date"] if index + 1 < len(events) else today.isoformat()
     return index, min_day, max_day
@@ -892,7 +895,8 @@ class PortfolioLedger:
             index, min_day, max_day = _edit_location(state, {"event_id": query.event_id, "revision": query.revision}, today)
             event = display_event(state["events"][index])
             if event["side"] == "fund_confirm":
-                event = {**event, "subscription_date": _subscription_order(state["events"], event)["date"]}
+                order = _subscription_order(state["events"], event)
+                event = {**event, "subscription_date": order["date"], "funding": order.get("funding", "cash")}
             before = {**state, "events": state["events"][:index]}
             snap = replay_snapshot(before, event["date"], config=cfg, catalog=self.adapters.catalog)
             return {

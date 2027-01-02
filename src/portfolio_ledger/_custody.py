@@ -77,7 +77,9 @@ def prepare_custody(
         event["to_account"] = target
     if (outgoing or (side == "custody_transfer" and event.get("code"))) and event["qty"] > held.get(account, 0):
         raise ValueError("份额超过所选交易账户持仓")
-    if side == "buy":
+    if side in {"buy", "fund_buy", "fund_pending"} and event.get("funding") == "external":
+        debit = 0
+    elif side == "buy":
         debit = round(event["price"] * event["qty"] + event["fee"], 2)
     elif side == "sell":
         debit = round(event["fee"] - event["price"] * event["qty"], 2)

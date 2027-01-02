@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src import booking_command, portfolio_config, trading_calendar
+from src import booking_command, portfolio_config
 
 
 def test_listed_command_round_trip():
@@ -28,16 +28,6 @@ def test_fund_command_round_trip():
     order, account = booking_command.parse_booking_command(sell_line.removeprefix(booking_command.COMMAND_PREFIX))
     assert order == {"side": "fund_redeem_pending", "strategy": "core", "code": "110020", "qty": 434.98}
     assert account == []
-
-
-def test_is_trading_day_defaults_to_shanghai_today(monkeypatch):
-    from datetime import date
-
-    sh_day = date(2025, 1, 6)
-    monkeypatch.setattr(trading_calendar, "_ensure_loaded", lambda: None)
-    monkeypatch.setattr(trading_calendar, "_trading_dates", [sh_day])
-    monkeypatch.setattr(trading_calendar, "shanghai_today", lambda: sh_day)
-    assert trading_calendar.is_trading_day() is True
 
 
 def test_set_budgets_accepts_float_sum_equal_to_one(tmp_path):

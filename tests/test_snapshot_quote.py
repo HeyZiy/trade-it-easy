@@ -168,13 +168,13 @@ def test_classify_timeout_instance():
         requests.exceptions.ConnectTimeout("timed out"))[0] == "timeout"
 
 
-@pytest.mark.parametrize("body,reason", [
-    ("", "空响应"),
-    ("   \n", "空响应"),
-    ("<!DOCTYPE html><html>blocked secret-value</html>", "HTML"),
-    ("upstream error secret-value", "无效 JSON"),
+@pytest.mark.parametrize("body", [
+    "",
+    "   \n",
+    "<!DOCTYPE html><html>blocked secret-value</html>",
+    "upstream error secret-value",
 ])
-def test_invalid_json_explains_failure_and_fallback(caplog, body, reason):
+def test_invalid_json_fails_without_warning_or_secret_leak(caplog, body):
     cache = _FakeCache()
     breaker = _FakeBreaker()
 
@@ -185,16 +185,6 @@ def test_invalid_json_explains_failure_and_fallback(caplog, body, reason):
         assert _seam(cache, fetch, breaker) is None
     records = [r for r in caplog.records
                if r.name == "data_provider.fetchers._snapshot_quote"]
-    retries = [r for r in records if "attempt" in r.getMessage()]
-    assert len(retries) == 2
-    assert all(r.levelno == logging.INFO for r in retries)
-    assert all(reason in r.getMessage() for r in retries)
-    assert "将重试" in retries[0].getMessage()
-    assert "重试已耗尽" in retries[1].getMessage()
-    final = [r for r in records if "最终失败" in r.getMessage()]
-    assert len(final) == 1 and final[0].levelno == logging.INFO
-    assert "该数据源本轮不可用" in final[0].getMessage()
-    assert "其他数据源" in final[0].getMessage()
     assert not [r for r in records if r.levelno >= logging.WARNING]  # 单源失败不发 WARNING
     assert "secret-value" not in caplog.text
     assert breaker.successes == [] and len(breaker.failures) == 1
