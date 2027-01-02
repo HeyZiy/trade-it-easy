@@ -826,3 +826,38 @@ def test_edit_fund_buy_switches_cash_to_external_and_backdates(path):
     after = ledger.snapshot("2025-01-07")
     assert after.raw["cash_by_strategy"]["holding_area"] == 500.0
     assert after.fund_positions["163406"]["date"] == "2025-01-03"
+
+
+def test_same_day_external_fund_buys_use_pre_trade_nav(path):
+    ledger = PortfolioLedger(path)
+    before = ledger.snapshot("2025-01-07")
+    # Two same-day external buys whose amount != qty * nav (e.g. fee or historical cost).
+    _record(
+        path,
+        "fund_buy",
+        date="2025-01-06",
+        strategy="holding_area",
+        code="006567",
+        amount=1200.0,
+        qty=400.0,
+        nav=2.9,
+        nav_date="2025-01-06",
+        funding="external",
+    )
+    _record(
+        path,
+        "fund_buy",
+        date="2025-01-06",
+        strategy="holding_area",
+        code="020884",
+        amount=600.0,
+        qty=400.0,
+        nav=1.55,
+        nav_date="2025-01-06",
+        funding="external",
+    )
+    after = ledger.snapshot("2025-01-07")
+    assert after.raw["cash"] == before.raw["cash"]
+    assert after.raw["cash_by_strategy"]["holding_area"] == 0.0
+    expected_units = before.raw["units"] + 1800.0 / (before.raw["equity"] / before.raw["units"])
+    assert after.raw["units"] == pytest.approx(expected_units, abs=1e-9)

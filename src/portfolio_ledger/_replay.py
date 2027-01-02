@@ -666,6 +666,8 @@ class _Replay:
         self.net_flows = 0.0
         self.day: str | None = None
         self.day_closes: dict[str, float] = {}
+        self._day_nav: float | None = None
+        self._day_strategy_nav: dict[str, float] = {}
         self.records = iter(sorted(state["records"], key=lambda row: row["date"]))
         self.record = next(self.records, None)
 
@@ -685,6 +687,8 @@ class _Replay:
                 row["avail_count"] = row["count"]
         self.day = day
         self.day_closes = {}
+        self._day_nav = None
+        self._day_strategy_nav = {}
         while self.record and self.record["date"] <= day:
             marks = self.day_closes if self.record["date"] == day else self.marks
             if "closing_prices" in self.record:
@@ -755,14 +759,28 @@ class _Replay:
 
     def _record_external_flow(self, strategy: str, delta: float, event: dict[str, Any]) -> None:
         self.marks.update(event.get("valuation_prices", {}))
-        assets = self._strategy_assets(
-            self.marks,
-            event.get("fund_valuation_prices"),
-            event.get("strategy_fund_valuation_prices"),
-        )
-        equity = math.fsum(assets.values())
-        self._flow_units(strategy, delta, assets)
-        self.units += delta / (equity / self.units) if self.units else delta
+        # Reuse the day's pre-trade NAV so same-day external buys with fee/rounding
+        # gaps cannot distort each other's unit issuance based on event order.
+        if self._day_nav is None or strategy not in self._day_strategy_nav:
+            assets = self._strategy_assets(
+                self.marks,
+                event.get("fund_valuation_prices"),
+                event.get("strategy_fund_valuation_prices"),
+            )
+            if self._day_nav is None:
+                equity = math.fsum(assets.values())
+                self._day_nav = equity / self.units if (self.units and equity > 0) else 1.0
+            if strategy not in self._day_strategy_nav:
+                units, asset = self.units_by_strategy[strategy], assets[strategy]
+                self._day_strategy_nav[strategy] = asset / units if (units > 0 and asset > 0) else 1.0
+        nav = self._day_nav
+        strategy_nav = self._day_strategy_nav[strategy]
+        strat_units = self.units_by_strategy[strategy]
+        if strat_units > 0:
+            self.units_by_strategy[strategy] = max(0.0, strat_units + delta / strategy_nav)
+        elif delta > 0:
+            self.units_by_strategy[strategy] = delta / strategy_nav
+        self.units += delta / nav
         self.net_flows += delta
 
     def _apply_fund_trade(self, event: dict[str, Any]) -> None:
