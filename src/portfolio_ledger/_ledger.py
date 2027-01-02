@@ -819,6 +819,7 @@ class PortfolioLedger:
                 today=day,
                 config=cfg,
                 calendar=self.adapters.calendar,
+                catalog=self.adapters.catalog,
             )
         load_reminders = include_dca if include_reminders is None else include_reminders
         if load_reminders:
@@ -1129,6 +1130,7 @@ class PortfolioLedger:
                     today=today,
                     calendar=self.adapters.calendar,
                     request_id=request_id or "",
+                    catalog=self.adapters.catalog,
                 )
                 if existing is not None:
                     return existing

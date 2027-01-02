@@ -304,7 +304,7 @@ def test_confirmation_rechecks_settings_if_lag_changes_during_nav_fetch(path, mo
 
 
 def test_changing_lag_reprojects_existing_lots_without_rewriting_ledger(path):
-    _record(path, "fund_buy", code="096001", qty=50, amount=100, original_buy_date="2025-01-03")
+    _record(path, "fund_buy", code="096001", qty=50, amount=100, date="2025-01-03")
     ledger = PortfolioLedger(path)
     before = path.read_bytes()
     assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["confirm_date"] == "2025-01-06"
@@ -388,22 +388,55 @@ def test_confirmed_subscription_moves_debit_across_entries_and_checks_later_cash
     assert ledger.snapshot().fund_positions["000051"]["qty"] == 50
 
 
-def test_original_purchase_date_preserves_legacy_valuation_and_cash(path):
+def test_direct_subscription_date_moves_cash_and_shares_independently_of_valuation_day(path):
     ledger = PortfolioLedger(path)
     old = _record(path, "fund_buy", code="110020", amount=100, qty=50, nav=2, nav_date="2025-01-03")
     before = ledger.snapshot()
-    edited = ledger.apply(EditEvent(old["id"], {**old["request"], "original_buy_date": "2024-02-06"},
+    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["buy_date"] == "2025-01-06"
+    assert ledger.snapshot("2025-01-03").raw["cash"] == 5000
+    edited = ledger.apply(EditEvent(old["id"], {**old["request"], "date": "2025-01-03"},
                                     request_id=str(uuid4()), revision=before.revision))
-    assert (edited["date"], edited["nav_date"], edited["nav"]) == ("2025-01-06", "2025-01-03", 2)
+    assert "original_buy_date" not in edited
+    assert ledger.snapshot("2025-01-03").raw["cash"] == 4900
+    assert ledger.snapshot("2025-01-03").fund_positions["110020"]["qty"] == 50
     assert ledger.snapshot().raw["cash"] == before.raw["cash"]
     assert ledger.snapshot().fund_positions == before.fund_positions
-    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["buy_date"] == "2024-02-06"
+    assert ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"][0]["buy_date"] == "2025-01-03"
+
+
+def test_direct_subscription_rejects_two_purchase_dates_on_create_and_edit(path):
+    ledger = PortfolioLedger(path)
+    fields = dict(code="110020", amount=100, qty=50)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="请直接填写申购日期"):
+        _record(path, "fund_buy", **fields, original_buy_date="2025-01-03")
+    assert path.read_bytes() == before
+    old = _record(path, "fund_buy", **fields)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="请直接填写申购日期"):
+        ledger.apply(EditEvent(old["id"], {**old["request"], "original_buy_date": "2025-01-03"},
+                               request_id=str(uuid4()), revision=ledger.snapshot().revision))
+    assert path.read_bytes() == before
+
+
+def test_legacy_purchase_date_survives_unrelated_history_correction(path):
+    ledger = PortfolioLedger(path)
+    buy = _record(path, "fund_buy", code="110020", amount=100, qty=50)
+    state = read_ledger_raw(path)
+    legacy = next(row for row in state["events"] if row["id"] == buy["id"])
+    legacy["original_buy_date"] = "2025-01-03"
+    path.write_text(json.dumps(state), encoding="utf-8")
+    _record(path, "fund_buy", code="000051", amount=50, qty=10, date="2025-01-02")
+    lots = ledger.valuation(include_dca=True).to_dict()["fund_lots"]["lots"]
+    assert next(row["buy_date"] for row in lots if row["code"] == "110020") == "2025-01-03"
+    assert ledger.snapshot("2025-01-03").raw["cash"] == 4950
+    assert ledger.snapshot("2025-01-06").raw["cash"] == 4850
 
 
 def test_fifo_lots_preserve_buy_dates_across_redeem_assign_and_pending_redemption(path):
     _record(path, "fund_buy", date="2025-01-06", code="000051", qty=100, amount=100, nav=1, nav_date="2025-01-03")
     _record(path, "fund_buy", date="2025-01-08", code="000051", qty=100, amount=100, nav=1, nav_date="2025-01-08")
-    # FIFO redeem 120 -> consumes all 100 from 01-03 and 20 from 01-08 (leaves 80 from 01-08)
+    # FIFO redeem 120 -> consumes all 100 from 01-06 and 20 from 01-08 (leaves 80 from 01-08)
     _record(path, "fund_redeem", date="2025-01-09", code="000051", qty=120, amount=120)
     # Assign 30 to holding_area -> preserves 01-08 buy_date!
     _record(path, "assign", date="2025-01-09", kind="fund", code="000051", qty=30, from_strategy="core", strategy="holding_area")

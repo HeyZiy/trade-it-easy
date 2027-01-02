@@ -27,10 +27,10 @@
 
 ```bash
 # 仓库根目录，项目 conda 解释器
-python -m research.tools.national_team.national_team            # 增量更新 + 报告
-python -m research.tools.national_team.national_team --start 20260901 --end 20261121
-python -m research.tools.national_team.national_team --no-account   # 不关联 core 持仓
-python -m research.tools.national_team.national_team --no-fetch     # 只用缓存
+python -m research.studies.national_team.national_team            # 增量更新 + 报告
+python -m research.studies.national_team.national_team --start 20260901 --end 20261121
+python -m research.studies.national_team.national_team --no-account   # 不关联 core 持仓
+python -m research.studies.national_team.national_team --no-fetch     # 只用缓存
 ```
 
 缓存：`research/data/national_team/{shares,navs}.csv`（长表，增量合并，可删可重建）。

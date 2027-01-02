@@ -118,7 +118,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
 
   function recordCsv(rows) {
     const account = currentAccount();
-    const cells = [['交易日期','净值日','流水ID','关联订单ID','单位净值','类型','代码','交易账户','转入账户','来源策略','所属策略','份额','价格或金额 / 元','手续费 / 元','现金分配明细','确认日','确认流水ID','原始买入日']];
+    const cells = [['交易日期','净值日','流水ID','关联订单ID','单位净值','类型','代码','交易账户','转入账户','来源策略','所属策略','份额','价格或金额 / 元','手续费 / 元','现金分配明细','确认日','确认流水ID']];
     for (const row of rows) {
       const [source, destination] = recordAccounts(row);
       const orderId = row.pending_id || row.voided_pending_id || (['fund_buy','fund_pending','fund_redeem_pending'].includes(row.side) ? row.id : '');
@@ -126,7 +126,7 @@ export function createRecords({currentAccount, strategyName, fundDisplayName}) {
         source ? custodyName(account,source) : '', destination ? custodyName(account,destination) : '',
         strategyName(row.from_strategy) || row.from_strategy,
         strategyName(row.strategy) || row.strategy, row.qty, recordAmount(row), recordFee(row), recordCashAllocations(row),
-        row.confirmation?.date, row.confirmation?.id, row.original_buy_date]);
+        row.confirmation?.date, row.confirmation?.id]);
     }
     const lines = cells.map(row => row.map(value => {
       const text = String(value ?? '');

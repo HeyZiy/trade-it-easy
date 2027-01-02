@@ -11,7 +11,6 @@
   --loss: #2a7553; --loss-soft: #ebf5f0;
   --warn-ink: #704e1d; --warn-bg: #fdf5e6; --warn-border: #d9ad5f;
   --shadow-card: 0 1px 2px rgba(16,53,44,.04), 0 4px 14px rgba(16,53,44,.03);
-  --shadow-sticky: 0 6px 18px rgba(16,53,44,.08);
   --shadow-elevated: 0 12px 32px rgba(16,53,44,.14);
 }
 * { box-sizing: border-box; }
@@ -43,26 +42,7 @@ main { max-width: 1200px; margin: auto; padding: 16px 28px 52px; }
 #status { font-variant-numeric: tabular-nums; }
 #rotation-brief { display: none; }
 .tabs { display: flex; gap: 6px; border-bottom: 1px solid #d4ded6; margin-bottom: 20px; }
-.status-bar {
-  position: sticky; top: 0; z-index: 5;
-  display: flex; align-items: stretch; gap: 4px; margin-bottom: 16px; padding: 10px 18px;
-  border: 1px solid var(--border); border-radius: 8px;
-  background: rgba(255,255,255,.94); backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-sticky);
-}
-.status-bar-item { display: flex; align-items: baseline; gap: 9px; min-width: 0; padding: 2px 16px; border-left: 1px solid var(--border-subtle); }
-.status-bar-item:first-child { border-left: 0; padding-left: 0; }
-.status-bar-item span { flex-shrink: 0; color: var(--muted); font-size: 11px; letter-spacing: .02em; }
-.status-bar-item b { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--green-deep); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.status-bar-item small, .stat small { display: block; color: var(--muted); font-size: 11px; }
-.status-bar-item b.is-gain { color: var(--gain); }
-.status-bar-item b.is-loss { color: var(--loss); }
-@media (max-width: 680px) {
-  .status-bar { flex-wrap: wrap; gap: 4px 0; padding: 8px 14px; row-gap: 8px; }
-  .status-bar-item { flex: 1 1 40%; padding: 0 10px; }
-  .status-bar-item:nth-child(odd) { border-left: 0; padding-left: 0; }
-  .status-bar-item b { font-size: 13px; }
-}
+.stat small { display: block; color: var(--muted); font-size: 11px; }
 .tabs button { position: relative; border: 0; border-radius: 6px 6px 0 0; padding: 8px 14px 12px; background: none; color: var(--muted); font-size: 14px; white-space: nowrap; transition: color .15s ease, background-color .15s ease; }
 .tabs button:hover { color: var(--green-deep); background: rgba(36,102,82,.05); }
 .tabs button:after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2.5px; border-radius: 2px 2px 0 0; background: var(--bronze); transform: scaleX(0); transition: transform .2s ease; }

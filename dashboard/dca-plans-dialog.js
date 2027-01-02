@@ -69,6 +69,7 @@ export function createDcaPlansDialog({
       frequencySelect.value = plan.frequency;
       fillAnchors();
       if (!anchorSelect.disabled) anchorSelect.value = plan.anchor;
+      form.elements.namedItem('market').value = plan.market || '';
       form.elements.namedItem('note').value = plan.note || '';
       nameState.code = plan.code;
       nameHint.textContent = fundDisplayName(plan.code) || '';
@@ -79,11 +80,13 @@ export function createDcaPlansDialog({
       plansBox.innerHTML = plans.length ? `<table><thead><tr><th scope="col">基金</th><th scope="col">计划</th><th scope="col">状态</th><th scope="col">下次扣款日</th><th scope="col">操作</th></tr></thead><tbody>${plans.map(plan => {
         const name = fundDisplayName(plan.code);
         const ownerLabel = strategyName(plan.strategy || 'core');
+        const MARKET_LABELS = {cn: 'A股', us: '美股', eu: '欧股'};
         let cadence = '每个交易日';
         if (plan.frequency === 'monthly') cadence = `每月 ${plan.anchor} 日`;
         if (plan.frequency === 'weekly') cadence = `每周${FREQUENCY_ANCHORS.weekly[plan.anchor - 1][1].slice(1)}`;
+        const marketNote = plan.effective_market && plan.effective_market !== 'cn' ? ` · ${MARKET_LABELS[plan.effective_market] || plan.effective_market}休市跳过` : '';
         const detail = [name && plan.code, !code && ownerLabel].filter(Boolean).join(' · ');
-        return `<tr><td>${esc(name || plan.code)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${cadence} · ${money(plan.amount)} 元${account.trading_accounts ? `<small>${plan.trading_account ? esc(custodyName(account, plan.trading_account)) : '跟随默认账户'}</small>` : ''}${plan.note ? `<small>${esc(plan.note)}</small>` : ''}</td><td>${plan.enabled ? '启用中' : '已停用'}</td><td>${plan.next_due ? esc(plan.next_due) : '—'}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" aria-controls="dca-installments" aria-expanded="${selectedPlan === plan}" data-dca-history="${esc(plan.id)}">每期记录</button><button type="button" class="text-button" data-dca-edit="${esc(plan.id)}">修改</button><button type="button" class="text-button" data-dca-toggle="${esc(plan.id)}">${plan.enabled ? '停用' : '启用'}</button><button type="button" class="text-button" data-dca-delete="${esc(plan.id)}">删除计划</button></div></td></tr>`;
+        return `<tr><td>${esc(name || plan.code)}${detail ? `<small>${esc(detail)}</small>` : ''}</td><td>${cadence}${esc(marketNote)} · ${money(plan.amount)} 元${account.trading_accounts ? `<small>${plan.trading_account ? esc(custodyName(account, plan.trading_account)) : '跟随默认账户'}</small>` : ''}${plan.note ? `<small>${esc(plan.note)}</small>` : ''}</td><td>${plan.enabled ? '启用中' : '已停用'}</td><td>${plan.next_due ? esc(plan.next_due) : '—'}</td><td><div class="pending-fund-actions"><button type="button" class="text-button" aria-controls="dca-installments" aria-expanded="${selectedPlan === plan}" data-dca-history="${esc(plan.id)}">每期记录</button><button type="button" class="text-button" data-dca-edit="${esc(plan.id)}">修改</button><button type="button" class="text-button" data-dca-toggle="${esc(plan.id)}">${plan.enabled ? '停用' : '启用'}</button><button type="button" class="text-button" data-dca-delete="${esc(plan.id)}">删除计划</button></div></td></tr>`;
       }).join('')}</tbody></table>` : '<div class="empty">暂无定投计划。请在基金 App 设定自动扣款后，把计划录到这里。</div>';
       plansBox.querySelectorAll('[data-dca-edit]').forEach(button => button.onclick = () => {
         const plan = plans.find(row => row.id === button.dataset.dcaEdit);
@@ -188,6 +191,7 @@ export function createDcaPlansDialog({
         strategy: planOwner.value,
         amount: Number(form.elements.namedItem('amount').value),
         frequency: frequencySelect.value,
+        market: form.elements.namedItem('market').value,
         note: form.elements.namedItem('note').value.trim(),
         enabled: editing?.enabled ?? true,
       };

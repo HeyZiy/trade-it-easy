@@ -2,7 +2,7 @@ import { esc, finite, sortTh, nextSort, sortRows } from './ui-core.js';
 
 import { API } from './endpoints.js';
 
-import { number, price, money, amount, signed, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, STRATEGY_LABELS, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
+import { number, price, money, amount, percent, ratio, isAllocation, acceptsFunds, HOLDING_NAMES, ASSET_NAMES, STRATEGY_LABELS, fundShares, quotePrice, valuationLabel, includedPending } from './dashboard-format.js';
 
 
 
@@ -384,18 +384,6 @@ export function createPortfolioView({
     return `${status}<div class="table-wrap"><table class="allocation-table rotation-allocation-table${strategy.id==='rotation' ? ' rotation-orders' : ''}"><thead><tr>${sortTh('标的','name',sorts.rotation)}${sortTh('持有份额','qty',sorts.rotation,true)}${sortTh('参考价 / 元','price',sorts.rotation,true)}${sortTh('持仓市值 / 元','amount',sorts.rotation,true)}${sortTh('20日斜率','score',sorts.rotation,true)}${sortTh('R²','r2',sorts.rotation,true)}${sortTh('近5日','ret5',sorts.rotation,true)}<th scope="col">本轮信号 / 提示</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>row.html).join('')}</tbody></table></div>${crossSectionPanel}`;
   }
 
-  function statusBar(account) {
-    if (!account?.can_record) return '';
-    const value = amount => finite(amount) ? money(amount) : '待估值';
-    const latest = (account.history || []).filter(row => finite(row.nav) && row.nav > 0).at(-1);
-    const gain = latest ? `${signed((latest.nav - 1) * 100)}%` : '—';
-    const pnl = finite(account.pnl) ? `${account.pnl > 0 ? '+' : ''}${value(account.pnl)}` : '—';
-    return `<div class="status-bar-item"><span>总资产</span><div><b>${value(account.equity)}</b>${pendingNote(account.pending_fund_value)}</div></div>
-      <div class="status-bar-item"><span>累计盈亏</span><b class="${account.pnl > 0 ? 'is-gain' : account.pnl < 0 ? 'is-loss' : ''}">${pnl}</b></div>
-      <div class="status-bar-item"><span>累计收益率</span><b>${gain}</b></div>
-      <div class="status-bar-item"><span>现金</span><b>${value(account.cash)}</b></div>`;
-  }
-
   function bindReconciliation(account) {
     const filter = document.querySelector('#holding-filter');
     const rows = [...document.querySelectorAll('[data-holding-kind]')];
@@ -605,5 +593,5 @@ export function createPortfolioView({
     return `<div class="table-wrap"><table class="allocation-table core-allocation-table"><thead><tr>${sortTh('产品与配置','name',sorts.core)}${sortTh('份额','qty',sorts.core,true)}${sortTh('价格 / 元','price',sorts.core,true)}${sortTh('当前金额 / 元','market_value',sorts.core,true)}${sortTh('目标金额 / 元','weight',sorts.core,true)}${sortTh('配比偏离','absolute_deviation',sorts.core,true)}<th scope="col">操作</th></tr></thead><tbody>${rows}</tbody></table></div><details class="calculation-note"><summary>配比说明</summary><p>${basisNote}未达到重点高亮阈值时，${allocationToleranceNote}。${thresholdNote} 多产品配置按组内合计金额判断偏离。</p></details>`;
   }
 
-  return { summaryPage, fundedStrategyPage, rotationBrief, statusBar, bindSort, bindReconciliation };
+  return { summaryPage, fundedStrategyPage, rotationBrief, bindSort, bindReconciliation };
 }

@@ -1,7 +1,7 @@
 # 看板部署与排障
 
 - 服务器连接参数见本地 `deploy/server_ssh.md`，迁移范围见[运行数据清单](data_manifest.md)。
-- 账户盈亏与配比口径见看板内的「盈亏对账」和「配比说明」，看板操作规则见 [PRODUCT.md](../docs/PRODUCT.md)，策略规则见 [ALLOCATION.md](../docs/ALLOCATION.md)，定时任务见 [crontab.server](crontab.server)。
+- 账户盈亏与配比口径见看板内的「盈亏对账」和「配比说明」，策略规则见 [ALLOCATION.md](../docs/ALLOCATION.md)，定时任务见 [crontab.server](crontab.server)。
 
 ## 服务配置
 
@@ -13,7 +13,7 @@
 ## 发布与验证
 
 1. 在本地和服务器的项目环境验证 `tests/test_dashboard.py`、`tests/test_dashboard_quotes.py`、`tests/test_strategy_jobs.py` 和 `tests/test_etf_account.py`。
-2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。涉及 `src/account_replay.py`、`src/strategy_jobs.py` 等共享代码时，同时重启已安装的 `trade-feishu-book`，确保两侧使用同一套代码；并执行 `crontab deploy/crontab.server` 同步定时任务入口。
+2. 更新服务器代码后立即执行 `systemctl restart trade-dashboard`。涉及 `src/portfolio_ledger/`、`src/strategy_jobs.py` 等共享代码时，同时重启已安装的 `trade-feishu-book`，确保两侧使用同一套代码。执行 `crontab deploy/crontab.server` 同步定时任务入口。
 3. 执行 `systemctl is-active trade-dashboard`，确认服务运行。用本机地址请求 `/api/overview`，未登录应返回 `401`。从访问入口登录后，检查账户总览、估值刷新和策略报告。
 
 ## 飞书机器人
@@ -25,7 +25,13 @@
 1. 在仓库根目录运行 `python feishu_book.py --identify`。程序连接后，在飞书开放平台的「事件与回调」选择长连接，添加「接收消息」（`im.message.receive_v1`）并发布应用。
 2. 私聊机器人发「身份」，把回执里的 Open ID 填入 `.env` 的 `FEISHU_OPEN_ID`。退出身份模式，使用项目环境从仓库根目录常驻运行 `python feishu_book.py`。
 3. 私聊发 `help` 查看当前指令与参数格式；账户建议里会附带记账指令模板，成交价等待成交后填写。场内买卖填份额和成交价；场外基金填申购金额或赎回份额（如 `buy c 110020 2500`、`sell c 020884 434.98`），申购按公布净值自动确认，赎回默认按 0% 费率自动确认并在预计到账日（默认 T+1 交易日）结转成可用现金，有差异可在看板调整费率、到账日或更正实收。推送和记账落在同一个会话：日报、再平衡提醒和日志告警直接发在这个私聊里，不需要看群。`FEISHU_OPEN_ID` 既是记账的鉴权白名单，也是推送的收件人。
-4. 飞书私聊指令支持启动策略和查询任务。看板的手动入口在对应策略的「持仓与调仓建议」区，预览、正式重算与结果操作彼此独立，见 [看板操作](../docs/PRODUCT.md#看板操作)。手动与定时运行经 `src/strategy_jobs.py` 共用 `data/locks/` 下的文件锁；预览和正式状态分开写入 `data/strategy_jobs.json`。工作日 14:30–14:50 不接入手动任务，为 14:40 定时运行留出窗口。
+4. 飞书私聊指令支持启动策略和查询任务。看板只读预览不改正式建议，手动正式重算仅在交易日盘中开放。推送报告和同步自选股需另行确认。手动与定时运行经 `src/strategy_jobs.py` 共用 `data/locks/` 下的文件锁，预览和正式状态分开写入 `data/strategy_jobs.json`。工作日 14:30–14:50 不接入手动任务，为 14:40 定时运行留出窗口。
+
+## 账本更正与恢复
+
+- 验证记账提交时使用隔离的测试账本。更正导入的场内买入时，关联入金金额会随成交价款和费用更新，补录前先核对是否已有入金。
+- 看板更正历史流水或重算并覆盖收盘记录前，会将原账本保存在同目录的 `account_backups/`。恢复整份账本会回退备份后的所有流水，操作前先暂停写入并核对差异。备份含账户数据，不要提交到仓库。
+- 收益曲线断线时先查缺价日期。重算会复用已有收盘价和当时记录的基金净值，缺失的净值公告时间无法从净值日推断。日常收盘任务会重试未完成的历史重算，按指定日期运行 `portfolio_report.py --date` 时跳过这一步。
 
 ## 访问与排障
 

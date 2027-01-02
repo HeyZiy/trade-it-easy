@@ -15,9 +15,9 @@
 - 连续停止净申购天数 = 核心警报：国家队开始买入不是底部，但托底缺席时两融负反馈失去缓冲。
 
 用法（仓库根目录，项目 conda 解释器）：
-    python -m research.tools.national_team.national_team
-    python -m research.tools.national_team.national_team --start 20260901 --end 20261121
-    python -m research.tools.national_team.national_team --no-account
+    python -m research.studies.national_team.national_team
+    python -m research.studies.national_team.national_team --start 20260901 --end 20261121
+    python -m research.studies.national_team.national_team --no-account
 """
 from __future__ import annotations
 

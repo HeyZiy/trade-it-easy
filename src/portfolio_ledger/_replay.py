@@ -273,11 +273,8 @@ def _fund_event(payload: dict[str, Any], view: dict[str, Any], day: str, *, toda
         shortfall = amount - view["cash_by_strategy"][strategy]
         raise ValueError(f"{day} {portfolio_config.OWNER_NAMES[strategy]}现金不足，还差 {shortfall:.2f} 元")
     result: dict[str, Any] = {"code": code, "amount": amount, "strategy": strategy}
-    if side == "fund_buy" and payload.get("original_buy_date"):
-        original = validate_day(payload["original_buy_date"], today=today)
-        if original > day:
-            raise ValueError("原始买入日不能晚于纳入账户日")
-        result["original_buy_date"] = original
+    if side == "fund_buy" and "original_buy_date" in payload:
+        raise ValueError("请直接填写申购日期，不再单独登记原始买入日")
     if receipt_only and redemption:
         result.update(
             pending_id=redemption["id"],
@@ -409,8 +406,7 @@ def make_event(
     if side in FUND_TRADES:
         fund_payload = normalized
         fund_subscription_fee = (config or {}).get("fund_subscription_fee")
-        subscription = side == "fund_pending" or (side == "fund_buy" and not normalized.get("original_buy_date"))
-        if subscription and fund_subscription_fee is not None:
+        if side in {"fund_pending", "fund_buy"} and fund_subscription_fee is not None:
             fund_payload = {**normalized, "subscription_fee": fund_subscription_fee}
         event.update(_fund_event(fund_payload, view, day, today=today))
     elif side == "custody_transfer":
@@ -560,7 +556,11 @@ class _FundLots:
         account = event.get("trading_account", UNKNOWN)
         code = event["code"]
         qty = Decimal(str(event["qty"]))
-        buy_date = event.get("original_buy_date") or event.get("nav_date") or event["date"]
+        if event["side"] == "fund_buy":
+            # 旧账显式买入日仅供兼容读取，估值日期不代表申购日期。
+            buy_date = event.get("original_buy_date") or event["date"]
+        else:
+            buy_date = event.get("nav_date") or event["date"]
         self._queues.setdefault((strategy, code, account), []).append(
             {
                 "lot_id": event.get("pending_id") or event["id"],
@@ -1134,8 +1134,6 @@ def replay_edit(
         events[pending_index] = {**pending, "date": debit_day, "nav_date": payload.get("nav_date")}
     elif old["side"] in {"fund_pending", "fund_buy"}:
         events[index] = {**old, "date": day}
-        if "original_buy_date" in old and "original_buy_date" not in payload:
-            payload = {**payload, "original_buy_date": old["original_buy_date"]}
     elif not min_day <= day <= max_day:
         raise ValueError("更正日期须在相邻流水日期之间")
     if old["side"] in SUBSCRIPTION_EVENTS:
@@ -1206,6 +1204,8 @@ def _replay_correction(
             continue
         candidate = replacement if editing else stored
         assert candidate is not None
+        if not editing and "original_buy_date" in stored:
+            candidate = {k: v for k, v in stored.items() if k != "original_buy_date"}
         if (
             not editing
             and stored["side"] in {"assign", "cash_transfer"}

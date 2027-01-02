@@ -16,7 +16,6 @@
   <main>
     <div class="intro"><div class="intro-status"><p id="status" role="status">正在加载…</p><button id="overview-retry" type="button" class="secondary-button" hidden>重试</button></div></div>
     <div id="app" hidden>
-      <div id="status-bar" class="status-bar" hidden></div>
       <nav class="tabs" id="tabs" role="tablist" aria-label="账户与策略"></nav>
       <section id="rotation-brief" aria-label="跨资产动量信号" hidden></section>
       <div id="quote-panel" class="quote-panel" hidden>
@@ -109,7 +108,6 @@
             <label hidden>交易账户<select name="trading_account" disabled required></select></label>
             <label id="fund-code-field">基金代码<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
             <label id="fund-record-day-field"><span id="fund-record-day-label">申购日期</span><input name="date" type="date" required></label>
-            <label hidden>原始买入日<input name="original_buy_date" type="date" disabled required></label>
             <label><span id="fund-amount-label">实际扣款 / 元</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
             <label id="fund-qty-field"><span id="fund-qty-label">份额</span><input name="qty" type="number" min="0.000001" max="1000000000" step="0.000001" required></label>
             <label id="fund-fee-kind-field">申购费<select name="fee_kind"><option value="">选择费型</option><option value="none">免申购费</option><option value="rate">按比例</option><option value="fixed">固定金额</option></select></label>
@@ -131,14 +129,13 @@
             </div>
           </details>
           <details id="fund-buy-tools">
-            <summary id="fund-buy-tools-label">高级选项</summary>
+            <summary>高级选项</summary>
             <div class="entry-grid">
-              <label><span id="fund-nav-day-label">适用净值日</span><input name="nav_date" type="date"></label>
+              <label>适用净值日<input name="nav_date" type="date"></label>
               <label id="fund-nav-field">单位净值 / 元<input name="nav" type="number" min="0.00000001" max="100000000" step="0.00000001"></label>
             </div>
             <button type="button" class="text-button" id="fund-fetch-nav">查该日净值</button>
             <button type="button" class="text-button" id="fund-recalc-qty" hidden>按净值重算份额</button>
-            <button type="button" class="text-button" id="fund-switch-mode" hidden>登记已有持仓</button>
           </details>
           <p id="fund-preview" class="entry-preview"></p>
         </fieldset>
@@ -205,6 +202,7 @@
             <label hidden>扣款账户<select name="trading_account" disabled></select></label>
             <label>扣款周期<select name="frequency"><option value="monthly">每月</option><option value="weekly">每周</option><option value="daily">每日（交易日）</option></select></label>
             <label id="dca-anchor-label">扣款日<select name="anchor"></select></label>
+            <label>交易市场<select name="market"><option value="">自动识别</option><option value="cn">A股</option><option value="us">美股（QDII）</option><option value="eu">欧股（QDII）</option></select></label>
             <label>备注<input name="note" maxlength="50" placeholder="可选"></label>
           </div>
         </fieldset>

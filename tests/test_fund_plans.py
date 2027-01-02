@@ -605,3 +605,58 @@ def test_calendar_unavailable_skips_recording(account, weekend_calendar, monkeyp
     assert _record_due(account) == []
     assert not [e for e in PortfolioLedger(account).snapshot().events if e["side"] == "fund_pending"]
     assert _dca_status(account)["plans"][0]["next_due"] is None
+
+
+def test_us_qdii_plan_skips_christmas_even_when_a_share_is_open(tmp_path, monkeypatch):
+    path = tmp_path / "data" / "etf_account.json"
+    cal = WeekdayCalendar()
+    monkeypatch.setattr("src.portfolio_ledger._ports.TradingCalendarAdapter.trading_dates", lambda self, s, e: cal.trading_dates(s, e))
+    monkeypatch.setattr("src.portfolio_ledger._ports.TradingCalendarAdapter.trading_days_lag", lambda self, s, e: cal.trading_days_lag(s, e))
+    monkeypatch.setattr("data_provider.fund_names.names_for", lambda codes: {code: "摩根纳斯达克100指数(QDII)人民币C" for code in codes if code == "019173"})
+    adapters = build_production_adapters(path, clock=FixedClock(date(2026, 12, 24)), close_prices=_CloseFeed())
+    ledger = PortfolioLedger.initialize(
+        path,
+        asof="2026-12-20",
+        cash=1000,
+        positions=[dict(code="588000", name="ETF", count=1000, price=2, strategy="core")],
+        targets={"588000": 0.4},
+        budgets={"core": 1},
+        cash_allocations={"core": 1000},
+        adapters=adapters,
+    )
+    cfg = ledger.snapshot().config
+    portfolio_config.update(path, {"config": {**cfg, "fund_subscription_fee": {"kind": "none", "value": 0}}, "revision": portfolio_config.revision(cfg)})
+    ledger.apply(SaveDcaPlan(dict(code="019173", amount=50.0, frequency="daily", enabled=True, note="")))
+    ledger.apply(SaveDcaPlan(dict(code="019173", strategy="holding_area", amount=50.0, frequency="daily", market="cn", enabled=True, note="")))
+    ledger.apply(SaveDcaPlan(dict(code="006282", amount=50.0, frequency="monthly", anchor=25, market="eu", enabled=True, note="")))
+
+    # Christmas Day 2026-12-25 (Friday): A-share open, US/EU closed.
+    dec25 = PortfolioLedger(path, adapters=build_production_adapters(path, clock=FixedClock(date(2026, 12, 25))))
+    dec25.apply(RecordEvent(dict(date="2026-12-24", side="cash_transfer", from_strategy="core", strategy="holding_area", amount=200), request_id=str(uuid4()), revision=dec25.snapshot().revision))
+    recorded = dec25.reconcile({"dca"}, asof="2026-12-25").dca_recorded
+    assert [(row["code"], row["strategy"]) for row in recorded] == [("019173", "holding_area")]
+
+    status = dec25.valuation(include_dca=True).payload["dca"]
+    by_key = {(plan["code"], plan["strategy"]): plan for plan in status["plans"]}
+    # Auto-detected US plan jumps from Dec 25 to Monday Dec 28.
+    assert by_key[("019173", "core")]["effective_market"] == "us"
+    assert by_key[("019173", "core")]["next_due"] == "2026-12-28"
+    # Explicit market="cn" override records on Christmas.
+    assert by_key[("019173", "holding_area")]["effective_market"] == "cn"
+    # EU monthly plan anchored on 25 postpones to Dec 28.
+    assert by_key[("006282", "core")]["effective_market"] == "eu"
+    assert by_key[("006282", "core")]["next_due"] == "2026-12-28"
+
+    # Monday Dec 28 records both the daily US plan and the postponed EU monthly plan.
+    dec28 = PortfolioLedger(path, adapters=build_production_adapters(path, clock=FixedClock(date(2026, 12, 28))))
+    dec28_recorded = dec28.reconcile({"dca"}, asof="2026-12-28").dca_recorded
+    assert {(row["code"], row["strategy"]) for row in dec28_recorded} == {
+        ("019173", "core"),
+        ("019173", "holding_area"),
+        ("006282", "core"),
+    }
+
+
+def test_invalid_market_rejected(account):
+    with pytest.raises(ValueError, match="交易市场"):
+        save(account, market="jp")

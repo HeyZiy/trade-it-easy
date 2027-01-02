@@ -77,24 +77,11 @@ const strategyJobs = createStrategyJobs({
   },
 });
 
-// 窄屏把账户摘要放到策略导航之后，便于在策略间切换。
-const compactScreen = window.matchMedia('(max-width: 680px)');
-function arrangeHeader() {
-  const bar = document.querySelector('#status-bar');
-  if (compactScreen.matches) document.querySelector('#rotation-brief').after(bar);
-  else document.querySelector('#app').prepend(bar);
-}
-compactScreen.addEventListener('change', arrangeHeader);
-
 function render() {
   fundOrders.refresh();
   updateQuoteControls();
   const statusAccount = data.accounts[0];
   document.querySelector('#account-settings').hidden=!statusAccount.can_record;
-  const bar = document.querySelector('#status-bar');
-  const barHtml = selected === 0 ? '' : portfolio.statusBar(statusAccount);
-  bar.innerHTML = barHtml;
-  bar.hidden = !barHtml;
   const tabs = [{id:'etf',name:'账户总览'},...ownerViews()];
   document.querySelector('#tabs').innerHTML = tabs.map((tab,index) => `<button type="button" role="tab" id="tab-${esc(tab.id)}" class="${index===selected ? 'active' : ''}" aria-selected="${index===selected}" aria-controls="account" tabindex="${index===selected ? 0 : -1}" data-index="${index}">${esc(accountName(tab))}</button>`).join('');
   function activateTab(index) {
@@ -114,7 +101,6 @@ function render() {
   const brief = document.querySelector('#rotation-brief');
   brief.hidden = account.id !== 'rotation';
   brief.innerHTML = brief.hidden ? '' : portfolio.rotationBrief(account);
-  arrangeHeader();
   document.querySelector('#account').innerHTML = selected===0 ? portfolio.summaryPage() : portfolio.fundedStrategyPage(account);
   strategyJobs.mount();
   bindPerformance(account, data.reports);

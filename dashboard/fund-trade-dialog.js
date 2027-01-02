@@ -7,7 +7,7 @@ import { createDialogSession, fillFundName } from './draft-dialog.js';
 export function createFundTradeDialog({
   ownerViews, strategyOptions, strategyName, fundDisplayName, reloadAccount, showEntryReceipt, openSellReminder,
 }) {
-  function openFundTrade(account, side, code, strategy, edit = null, receipt = null, installment = null, reminder = null, accountHint = '', existingHolding = false) {
+  function openFundTrade(account, side, code, strategy, edit = null, receipt = null, installment = null, reminder = null, accountHint = '') {
     const dialog = document.querySelector('#fund-dialog');
     const form = document.querySelector('#fund-form');
     const fields = document.querySelector('#fund-fields');
@@ -19,10 +19,9 @@ export function createFundTradeDialog({
     const registerRedemption = !buy && !edit && !receipt;
     const linkedRedemption = receipt || (edit?.receipt_only ? account.fund_redeem_receivables?.[edit.pending_id] : null);
     const confirmedRedemption = !!linkedRedemption?.confirmed_date;
-    const historical = side === 'fund_buy' && (!!edit || existingHolding);
-    const pending = side === 'fund_pending' || (side === 'fund_buy' && !historical);
+    const directBuy = side === 'fund_buy' && !!edit;
+    const pending = side === 'fund_pending' || (side === 'fund_buy' && !edit);
     const confirming = side === 'fund_confirm';
-    const originalDay = field('original_buy_date');
     const navDay = field('nav_date');
     let manualNavDay = !!edit?.nav_date || !!installment;
     const accountFee = pending && !edit ? account.fund_subscription_fee : null;
@@ -46,13 +45,6 @@ export function createFundTradeDialog({
     const session = createDialogSession(dialog);
     form.reset();
     for (const input of form.querySelectorAll('input')) input.setCustomValidity('');
-    const switchMode = document.querySelector('#fund-switch-mode');
-    switchMode.hidden = !buy || !!edit || !!installment;
-    switchMode.textContent = historical ? '改为普通申购' : '登记已有持仓';
-    switchMode.onclick = () => {
-      dialog.close();
-      openFundTrade(account, 'fund_buy', code, strategy, null, null, null, null, accountHint, !historical);
-    };
     field('trading_account').replaceChildren();
     field('trading_account').value = '';
     const owner = field('strategy');
@@ -70,11 +62,10 @@ export function createFundTradeDialog({
     error.hidden = true;
     const installmentTitle = installment?.row.restoration_terms ? '重新补记定投' : '手动补记定投';
     document.querySelector('#fund-title').textContent = installment ? installmentTitle : edit?.receipt_only ? '更正赎回实收'
-      : historical ? (edit ? '修改已有持仓' : '登记已有持仓')
-      : confirming ? '修改已确认申购' : edit ? `修改${SIDES[side]}` : receipt ? '登记赎回实收' : SIDES[side];
+      : directBuy || confirming ? '修改已确认申购' : edit ? `修改${SIDES[side]}` : receipt ? '登记赎回实收' : SIDES[side];
     document.querySelector('#fund-help').textContent = installment
       ? (installment.row.possible_manual ? '账本已有同日同额的手动申购。请核对基金 App，确认这笔扣款尚未登记后再补记。' : '请先核对基金 App 的实际扣款。扣款计入在途资金，之后按公布净值确认份额。')
-      : historical ? '纳入账户当天扣减现金并计入份额。原始买入日用于计算持有期。'
+      : directBuy ? '申购当天扣款并计入份额。修改申购日期会同时移动扣款和份额。'
       : pending ? '按申购日期扣款。到确认日且查到对应净值后自动入账。跨日受理可调整净值日。'
       : confirming ? `份额已于 ${edit.date} 入账。修改申购日期会移动扣款流水，确认份额默认保留。` : reminder
       ? `由预约卖出转入赎回（买入 ${reminder.buy_date} · 目标满 ${reminder.target_days} 天）；保存后将自动完结该预约提醒。`
@@ -90,13 +81,12 @@ export function createFundTradeDialog({
     redemptionCashDate.oninvalid = () => { redemptionOptions.open = true; };
     field('redemption_rate').parentElement.hidden = !registerRedemption;
     field('redemption_rate').disabled = !registerRedemption;
-    document.querySelector('#fund-amount-label').textContent = historical ? '纳入金额 / 元' : buy ? '实际扣款 / 元' : '实际到账 / 元';
+    document.querySelector('#fund-amount-label').textContent = buy ? '实际扣款 / 元' : '实际到账 / 元';
     field('amount').parentElement.hidden = registerRedemption;
     field('amount').disabled = registerRedemption;
-    document.querySelector('#fund-qty-label').textContent = historical ? '持有份额' : buy ? '确认份额' : '赎回份额';
+    document.querySelector('#fund-qty-label').textContent = buy ? '确认份额' : '赎回份额';
     options.hidden = !buy || !!installment;
     options.open = false;
-    document.querySelector('#fund-buy-tools-label').textContent = historical ? '纳入时估值' : '高级选项';
     document.querySelector('#fund-fee-kind-field').hidden = !pending || !!accountFee;
     summary.hidden = !pending && !confirming;
     redeemSummary.hidden = !registerRedemption;
@@ -105,13 +95,10 @@ export function createFundTradeDialog({
     redeemLotsBox.hidden = true;
     switchRemindBtn.hidden = true;
     document.querySelector('#fund-code-field').hidden = (pending || registerRedemption) && !!code && !edit;
-    document.querySelector('#fund-record-day-label').textContent = historical ? '纳入账户日' : installment ? '定投扣款日'
+    document.querySelector('#fund-record-day-label').textContent = installment ? '定投扣款日'
       : buy ? '申购日期' : linkedRedemption ? '到账日期' : '赎回日期';
-    originalDay.disabled = !historical;
-    originalDay.parentElement.hidden = !historical;
     document.querySelector('#fund-qty-field').hidden = pending || confirmedRedemption;
     document.querySelector('#fund-nav-field').hidden = pending;
-    document.querySelector('#fund-nav-day-label').textContent = historical ? '估值对应日期' : '适用净值日';
     navDay.parentElement.hidden = !!installment;
     navDay.oninvalid = () => { options.open = true; };
     field('nav').oninvalid = () => { options.open = true; };
@@ -134,7 +121,6 @@ export function createFundTradeDialog({
     field('date').min = account.min_date || (buy ? account.start_date || account.trades.at(-1)?.date : account.trades[0]?.date || receipt?.date) || '';
     field('date').max = account.max_date || today;
     field('date').value = edit?.subscription_date || edit?.date || installment?.row.due_date || today;
-    originalDay.value = historical ? edit?.original_buy_date || edit?.nav_date || edit?.date || '' : '';
     field('nav').value = edit?.nav ?? '';
     navDay.value = edit?.nav_date || installment?.row.due_date || '';
     navDay.readOnly = !!installment;
@@ -147,7 +133,7 @@ export function createFundTradeDialog({
     if (edit?.nav) fetchedNavKey = navKey();
 
     function draftFeeObject() {
-      if (historical) return edit?.subscription_fee || null;
+      if (directBuy) return edit.subscription_fee || null;
       if (accountFee) return accountFee;
       const kind = field('fee_kind').value;
       if (kind === 'none') return {kind, value: 0};
@@ -197,7 +183,6 @@ export function createFundTradeDialog({
       } else if (buy) {
         if (field('nav').value !== '') payload.nav = Number(field('nav').value);
         if (manualNavDay) payload.nav_date = navDay.value;
-        if (historical) payload.original_buy_date = originalDay.value;
         if (confirming) {
           payload.subscription_date = field('date').value;
           payload.date = edit.date;
@@ -223,8 +208,7 @@ export function createFundTradeDialog({
       document.querySelector('#fund-fee-field').hidden = !usesFee;
       document.querySelector('#fund-fee-label').textContent = kind === 'rate' ? '实际费率 / %' : '申购费 / 元';
       field('fee').disabled = !usesFee || confirming;
-      originalDay.max = field('date').value;
-      navDay.max = confirming ? edit.date : historical ? field('date').value : '';
+      navDay.max = confirming ? edit.date : directBuy ? field('date').value : '';
     }
 
     function applyPreview(data) {
@@ -248,8 +232,8 @@ export function createFundTradeDialog({
       field('qty').max = buy ? '1000000000' : String(linkedRedemption?.qty ?? available);
       const estimate = data.fund?.estimated_qty;
       if (buy && !pending) {
-        if (!historical && !manualQty) field('qty').value = estimate || '';
-        recalcQty.hidden = historical || !manualQty || !estimate;
+        if (confirming && !manualQty) field('qty').value = estimate || '';
+        recalcQty.hidden = directBuy || !manualQty || !estimate;
       } else {
         recalcQty.hidden = true;
       }
@@ -418,6 +402,11 @@ export function createFundTradeDialog({
         manualNavDay = false;
         navDay.value = '';
       }
+      if (event?.target === field('date') && directBuy && navDay.value > field('date').value) {
+        navDay.value = field('date').value;
+        manualNavDay = !!navDay.value;
+        options.open = true;
+      }
       if (event?.target === navDay) manualNavDay = !!navDay.value;
       if (event?.target === field('nav')) fetchedNavKey = field('nav').value ? navKey() : undefined;
       if (fetchedNavKey && fetchedNavKey !== navKey()) {
@@ -489,10 +478,11 @@ export function createFundTradeDialog({
       error.hidden = true;
       try {
         if (!session.saved) {
-          if (confirming && !field('nav').value) {
+          const refreshQuote = directBuy && edit.nav && navDay.value && navDay.value !== edit.nav_date;
+          if ((confirming || refreshQuote) && !field('nav').value) {
             options.open = true;
-            if (!navDay.value || navDay.value > edit.date) return showError('净值日不能晚于份额确认日。');
-            const quote = await accountRequest(API.etf.fundNav, {code: edit.code, date: navDay.value});
+            if (confirming && (!navDay.value || navDay.value > edit.date)) return showError('净值日不能晚于份额确认日。');
+            const quote = await accountRequest(API.etf.fundNav, {code: field('code').value, date: navDay.value});
             field('nav').value = quote.nav;
             fetchedNavKey = navKey();
           }
@@ -529,7 +519,6 @@ export function createFundTradeDialog({
             if (!accountFee) payload.subscription_fee = draftFeeObject();
             delete payload.qty;
           } else if (buy) {
-            if (historical) payload.original_buy_date = originalDay.value;
             if (confirming) {
               payload.subscription_date = field('date').value;
               payload.date = edit.date;

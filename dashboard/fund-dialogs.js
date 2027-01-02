@@ -83,7 +83,7 @@ export function createFundDialogs({
     const strategy = strategyName(order.strategy);
     const dcaSource = deleting && account.dca?.sources?.[order.pending_id || order.id];
     const date = deleting
-      ? `${dcaSource ? '扣款日' : order.side === 'fund_buy' ? '纳入账户日' : '申购日'} ${order.subscription_date || order.date}`
+      ? `${dcaSource ? '扣款日' : '申购日'} ${order.subscription_date || order.date}`
       : `申请日 ${order.date}`;
     const type = deleting ? '申购' : '赎回预登记';
     const amount = deleting ? `${money(order.amount)} 元` : `${fundShares(order.qty)} 份`;

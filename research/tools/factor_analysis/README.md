@@ -70,7 +70,6 @@ SDK 模块只提供函数调用，不维护第二套自实现兜底算法。IC/�
 
 ## 研究与来源
 
-ROE 专用流程在 [roe_quality](../../studies/roe_quality/README_factor_study.md)，价值/营收和低预期研究各自维护数据准备与研究规则。现有 `Config/run_study/report` 可以在项目环境中按函数调用，收益端点仍为下一交易日开盘到下一轮下一交易日开盘；配置与回调的时间约定见 `study.py`。
+现有 `Config/run_study/report` 可以在项目环境中按函数调用，收益端点仍为下一交易日开盘到下一轮下一交易日开盘；配置与回调的时间约定见 `study.py`。
 
-[原始笔记](../../references/factor_analysis/original_note.md) 和 [原始示例](../../references/factor_analysis/original_code.py.txt) 保留在资料目录，不参与运行。
 [官方算法参考](references/factor_analysis_algorithms.md) 是来源说明，具体执行口径以本包接口为准。

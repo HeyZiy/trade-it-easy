@@ -9,6 +9,7 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from src.market_calendars import CN, MARKETS, infer_market, is_market_open
 from src.portfolio_ledger._custody import UNKNOWN
 from src.portfolio_ledger._ports import ConfigSnapshot, TradingCalendar
 from src.portfolio_ledger._replay import (
@@ -27,8 +28,8 @@ logger = logging.getLogger(__name__)
 DCA_REQUEST_PREFIX = "dca-"
 FREQUENCIES = ("monthly", "weekly", "daily")
 HISTORY_DAYS = 60
-PLAN_TERMS = ("code", "strategy", "amount", "frequency", "anchor", "trading_account")
-POSTPONE_MAX_DAYS = 10
+PLAN_TERMS = ("code", "strategy", "amount", "frequency", "anchor", "trading_account", "market")
+POSTPONE_MAX_DAYS = 15
 AGING_TRADING_DAYS = 5
 NEXT_DUE_WINDOW_DAYS = 31 + POSTPONE_MAX_DAYS
 
@@ -86,7 +87,12 @@ def validated_plan(payload: Any) -> dict[str, Any]:
     plan_id = str(payload.get("id") or "").strip()
     if plan_id and not _PLAN_ID_RE.fullmatch(plan_id):
         raise ValueError("定投计划标识无效")
-    return {
+    market = payload.get("market")
+    if market in (None, ""):
+        market = None
+    elif market not in MARKETS:
+        raise ValueError("交易市场只支持 A股、美股或欧股")
+    result = {
         "id": plan_id,
         "code": code,
         "strategy": fund_strategy(payload),
@@ -96,6 +102,9 @@ def validated_plan(payload: Any) -> dict[str, Any]:
         "enabled": enabled,
         "note": note,
     }
+    if market is not None:
+        result["market"] = market
+    return result
 
 
 def save_plan_in_state(
@@ -121,6 +130,8 @@ def save_plan_in_state(
         previous = plans[index]
         if "trading_account" not in payload and "trading_account" in previous:
             plan["trading_account"] = previous["trading_account"]
+        if "market" not in payload and "market" in previous:
+            plan["market"] = previous["market"]
         if "strategy" not in payload:
             plan["strategy"] = fund_strategy(previous)
         plan["created_on"] = previous.get("created_on") or today.isoformat()
@@ -150,6 +161,48 @@ def delete_plan_in_state(plans_state: dict[str, Any], plan_id: str) -> bool:
         logger.info("[定投] 计划已删除：%s", plan_id)
         return True
     return False
+
+
+class _MarketCalendar:
+    """Intersect the A-share trading calendar with an underlying foreign market's open days."""
+
+    def __init__(self, base: TradingCalendar, market: str) -> None:
+        self._base = base
+        self._market = market
+
+    def trading_dates(self, start: date, end: date) -> list[date]:
+        return [day for day in self._base.trading_dates(start, end) if is_market_open(self._market, day)]
+
+    def latest_trading_day_on_or_before(self, day: date, *, fallback: date | None = None) -> date | None:
+        days = self.trading_dates(day - timedelta(days=30), day)
+        return days[-1] if days else fallback
+
+    def trading_days_lag(self, start: date, end: date) -> int | None:
+        days = self.trading_dates(start, end)
+        return len(days) - 1 if days else None
+
+
+def _market_names(codes: set[str], catalog: Catalog | None) -> dict[str, str]:
+    if not codes or catalog is None:
+        return {}
+    try:
+        return catalog.fund_names_for(codes)
+    except Exception:
+        logger.warning("读取基金简称失败，定投按 A 股交易日历处理", exc_info=True)
+        return {}
+
+
+def _effective_market(plan: dict[str, Any], names: dict[str, str]) -> str:
+    explicit = plan.get("market")
+    if explicit in MARKETS:
+        return explicit
+    return infer_market(names.get(plan["code"]))
+
+
+def _market_calendar(base: TradingCalendar, market: str) -> TradingCalendar:
+    if market == CN:
+        return base
+    return _MarketCalendar(base, market)
 
 
 def _postponed(day: date, calendar: TradingCalendar) -> date | None:
@@ -226,10 +279,22 @@ def _warn_aging_pendings(
     config: dict[str, Any],
     catalog: Catalog,
     calendar: TradingCalendar,
+    plans: list[dict[str, Any]] = (),  # type: ignore[assignment]
 ) -> list[str]:
     warnings: list[str] = []
-    for pending in replay_snapshot(state, run_day.isoformat(), config=config, catalog=catalog)["fund_pending"].values():
-        lag = calendar.trading_days_lag(date.fromisoformat(pending["nav_date"]), run_day)
+    pendings = list(replay_snapshot(state, run_day.isoformat(), config=config, catalog=catalog)["fund_pending"].values())
+    if not pendings:
+        return warnings
+    names = _market_names({pending["code"] for pending in pendings}, catalog)
+    plan_markets = {
+        (row.get("code"), row.get("strategy", "core")): row["market"]
+        for row in plans
+        if row.get("market") in MARKETS
+    }
+    for pending in pendings:
+        market = plan_markets.get((pending["code"], pending.get("strategy", "core"))) or infer_market(names.get(pending["code"]))
+        cal = _market_calendar(calendar, market)
+        lag = cal.trading_days_lag(date.fromisoformat(pending["nav_date"]), run_day)
         if lag is not None and lag > AGING_TRADING_DAYS:
             msg = f"[定投] {pending['code']} {pending['nav_date']} 扣款已 {lag} 个交易日未确认份额，请检查该日净值是否公布"
             logger.warning(msg)
@@ -328,8 +393,10 @@ def record_due_in_state(
     failures: dict[str, dict[str, Any]] = {}
     last_day = events[-1]["date"] if events else ""
     run_iso = run_day.isoformat()
+    names = _market_names({plan["code"] for plan in plans if not plan.get("market")}, catalog)
     for plan in plans:
-        if not plan.get("enabled", True) or run_day not in due_dates(plan, run_day, run_day, calendar=calendar):
+        plan_cal = _market_calendar(calendar, _effective_market(plan, names))
+        if not plan.get("enabled", True) or run_day not in due_dates(plan, run_day, run_day, calendar=plan_cal):
             continue
         req_id = _request_id(plan, run_day)
         if req_id in known_ids:
@@ -368,7 +435,7 @@ def record_due_in_state(
             }
             logger.warning("[定投] %s %s 扣款 %.2f 元记账失败：%s", plan["code"], run_day, plan["amount"], error)
     plans_dirty = _record_failures(plans_state, failures) if failures else False
-    warnings = _warn_aging_pendings(state, run_day, config=config, catalog=catalog, calendar=calendar)
+    warnings = _warn_aging_pendings(state, run_day, config=config, catalog=catalog, calendar=calendar, plans=plans)
     return recorded, warnings, bool(recorded), plans_dirty
 
 
@@ -380,6 +447,7 @@ def build_installment_request(
     today: date,
     calendar: TradingCalendar,
     request_id: str,
+    catalog: Catalog | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any], dict[str, Any] | None]:
     """Validate manual DCA installment and return (existing_event, event_payload, dca_meta)."""
     date_text = payload.get("due_date")
@@ -424,10 +492,12 @@ def build_installment_request(
     ):
         raise ValueError("该次补记已撤销或删除，请重新发起补记")
     terms = {**plan, **_restoration_terms(existing)} if existing else plan
+    names = _market_names({plan["code"]} if not plan.get("market") else set(), catalog)
+    plan_cal = _market_calendar(calendar, _effective_market(plan, names))
     start = max(today - timedelta(days=HISTORY_DAYS - 1), date.fromisoformat(first_date(state)) if state["events"] else today)
     if (
         not start <= due <= today
-        or (existing is None and (not plan.get("enabled", True) or due not in due_dates(plan, due, due, calendar=calendar)))
+        or (existing is None and (not plan.get("enabled", True) or due not in due_dates(plan, due, due, calendar=plan_cal)))
         or (payload.get("code"), payload.get("strategy"), payload.get("plan_amount"), payload.get("plan_account"))
         != (terms["code"], fund_strategy(terms), terms["amount"], terms.get("trading_account"))
     ):
@@ -461,6 +531,7 @@ def compute_dca_status(
     today: date,
     config: dict[str, Any],
     calendar: TradingCalendar,
+    catalog: Catalog | None = None,
 ) -> dict[str, Any]:
     """Derive 60-day DCA Plan installment status and next due dates."""
     if plans_state is None:
@@ -525,12 +596,15 @@ def compute_dca_status(
             recorded_today.append(nav_date)
             by_strategy.setdefault(event.get("strategy", "core"), []).append(nav_date)
     views: list[dict[str, Any]] = []
+    names = _market_names({plan["code"] for plan in plans if not plan.get("market")}, catalog)
     for plan in plans:
+        market = _effective_market(plan, names)
+        plan_cal = _market_calendar(calendar, market)
         rows = installments.get(plan["id"], {})
         try:
-            next_due = _next_due(plan, today, known_ids, calendar=calendar)
+            next_due = _next_due(plan, today, known_ids, calendar=plan_cal)
             if plan.get("enabled", True) and start <= today:
-                for due in due_dates(plan, start, today, calendar=calendar):
+                for due in due_dates(plan, start, today, calendar=plan_cal):
                     day = due.isoformat()
                     if day in rows:
                         continue
@@ -549,6 +623,7 @@ def compute_dca_status(
         views.append(
             {
                 **plan,
+                "effective_market": market,
                 "next_due": next_due,
                 "latest_result": latest.get(plan["id"]),
                 "installments": [rows[day] for day in sorted(rows, reverse=True)],
